@@ -4,6 +4,7 @@
 //! Concatenated GZIP member validation, scheduling, and wrapper reconstruction.
 
 use crate::checksum::crc32_update;
+use std::thread;
 use std::time::Duration;
 
 use crate::deflate::{
@@ -26,6 +27,11 @@ const OUTPUT_ALLOCATION: &str = "GZIP output";
 /// Bounds per-member parser and checksum work: RFC 1952 allows any number of
 /// members, and an empty member is only 20 bytes.
 const MAX_GZIP_MEMBERS: usize = 16_384;
+/// Limits for Default member lanes, as for ZIP member lanes and PNG image jobs:
+/// lanes hold several members' models at once.
+const PARALLEL_MEMBERS_INPUT: usize = 8 * 1_024 * 1_024;
+const PARALLEL_MEMBERS_DECODED: u64 = 64 * 1_024 * 1_024;
+const PARALLEL_MEMBER_WORKERS: usize = 8;
 
 #[derive(Clone, Copy)]
 pub(super) struct Member {
@@ -107,39 +113,63 @@ pub(super) fn optimize_preflight(
         .try_reserve_exact(members.len())
         .map_err(|_| Error::allocation("GZIP member schedule"))?;
 
-    for (position, &index) in order.iter().enumerate() {
+    let lanes = default_member_lanes(input, members, options, &deadline);
+    if lanes > 1 {
+        // Each member gets the timeout the serial schedule gives it, so
+        // running in parallel does not change Default's search.
         let file_remaining = deadline.remaining();
-        let mut call_options = options.clone();
-        call_options.timeout = gzip_member_timeout(
-            options.timeout,
-            file_remaining,
-            members[index].decoded_size.max(1),
-            total_weight,
-            position + 1 == order.len(),
-        );
-        // Members share the file's grace, as ZIP members do, so a file of
-        // many short slices cannot run past its own hard stop.
-        let grace = deadline.grace_for_call(call_options.timeout);
-        let run = || {
-            optimize_member(
-                input,
-                members[index],
-                &call_options,
-                grace,
-                keep_default_endpoints,
-            )
-        };
-        let raw = if call_options.timeout < file_remaining {
-            crate::progress::with_stream_slice(index + 1, &[], None, run)?
-        } else {
-            crate::progress::with_stream_group(index + 1, &[], run)?
-        };
-        if raw.timed_out {
-            pending.push(index);
-        } else if options.verbose {
-            crate::progress::complete_stream_group(index + 1, &[]);
+        let mut calls = Vec::new();
+        calls
+            .try_reserve_exact(order.len())
+            .map_err(|_| Error::allocation("GZIP member schedule"))?;
+        for (position, &index) in order.iter().enumerate() {
+            calls.push(MemberCall::schedule(
+                members,
+                index,
+                position + 1 == order.len(),
+                options.timeout,
+                file_remaining,
+                total_weight,
+            ));
         }
-        results[index] = Some(raw);
+        for (index, raw) in
+            optimize_member_lanes(input, members, &calls, lanes, options, &deadline)?
+        {
+            results[index] = Some(raw);
+        }
+        // Timed-out members enter the reclaim pass in schedule order, as
+        // after the serial loop.
+        for call in &calls {
+            if results[call.index]
+                .as_ref()
+                .is_some_and(|raw| raw.timed_out)
+            {
+                pending.push(call.index);
+            }
+        }
+    } else {
+        for (position, &index) in order.iter().enumerate() {
+            let call = MemberCall::schedule(
+                members,
+                index,
+                position + 1 == order.len(),
+                options.timeout,
+                deadline.remaining(),
+                total_weight,
+            );
+            let raw = run_member_call(
+                input,
+                members,
+                call,
+                options,
+                &deadline,
+                keep_default_endpoints,
+            )?;
+            if raw.timed_out {
+                pending.push(index);
+            }
+            results[index] = Some(raw);
+        }
     }
 
     reclaim_timed_out_members(
@@ -538,6 +568,159 @@ fn optimize_member(
     }
     settle_default_endpoint(&mut raw, keep_default_endpoint);
     Ok(raw)
+}
+
+/// One member's place in the schedule: its timeout, and whether that timeout
+/// is a slice of the file time left.
+#[derive(Clone, Copy)]
+struct MemberCall {
+    index: usize,
+    timeout: Duration,
+    slice: bool,
+}
+
+impl MemberCall {
+    fn schedule(
+        members: &[Member],
+        index: usize,
+        reserved_largest: bool,
+        configured: Duration,
+        file_remaining: Duration,
+        total_weight: u64,
+    ) -> Self {
+        let timeout = gzip_member_timeout(
+            configured,
+            file_remaining,
+            members[index].decoded_size.max(1),
+            total_weight,
+            reserved_largest,
+        );
+        Self {
+            index,
+            timeout,
+            slice: timeout < file_remaining,
+        }
+    }
+}
+
+fn run_member_call(
+    input: &[u8],
+    members: &[Member],
+    call: MemberCall,
+    options: &Options,
+    deadline: &SearchDeadline,
+    keep_default_endpoint: bool,
+) -> Result<RawOptimization> {
+    let mut call_options = options.clone();
+    call_options.timeout = call.timeout;
+    // Members share the file's grace, as ZIP members do, so a file of many
+    // short slices cannot run past its own hard stop.
+    let grace = deadline.grace_for_call(call.timeout);
+    let run = || {
+        optimize_member(
+            input,
+            members[call.index],
+            &call_options,
+            grace,
+            keep_default_endpoint,
+        )
+    };
+    let raw = if call.slice {
+        crate::progress::with_stream_slice(call.index + 1, &[], None, run)?
+    } else {
+        crate::progress::with_stream_group(call.index + 1, &[], run)?
+    };
+    if !raw.timed_out && options.verbose {
+        crate::progress::complete_stream_group(call.index + 1, &[]);
+    }
+    Ok(raw)
+}
+
+/// How many lanes Default's members may use: one unless Default has at least
+/// two members, time left, at least 2 CPUs, and a file within the limits of
+/// PNG image and ZIP member lanes. Max keeps one lane, since its members'
+/// slices and Default endpoints follow the serial schedule's clock.
+fn default_member_lanes(
+    input: &[u8],
+    members: &[Member],
+    options: &Options,
+    deadline: &SearchDeadline,
+) -> usize {
+    if options.exhaustive
+        || members.len() < 2
+        || input.len() > PARALLEL_MEMBERS_INPUT
+        || deadline.remaining().is_zero()
+    {
+        return 1;
+    }
+    let decoded = members.iter().try_fold(0_u64, |total, member| {
+        total.checked_add(member.decoded_size)
+    });
+    if !decoded.is_some_and(|decoded| decoded <= PARALLEL_MEMBERS_DECODED) {
+        return 1;
+    }
+    thread::available_parallelism()
+        .map_or(1, |cpus| cpus.get())
+        .min(PARALLEL_MEMBER_WORKERS)
+        .min(members.len())
+}
+
+/// Run `calls`, in schedule order, on `lanes` worker threads. Lanes take
+/// balanced contiguous slices, and earlier slices take any extra calls, so the
+/// largest member, scheduled last, lands in a shorter final slice. A slice
+/// whose lane fails to spawn runs on the caller.
+fn optimize_member_lanes(
+    input: &[u8],
+    members: &[Member],
+    calls: &[MemberCall],
+    lanes: usize,
+    options: &Options,
+    deadline: &SearchDeadline,
+) -> Result<Vec<(usize, RawOptimization)>> {
+    let calls_per_lane = calls.len() / lanes;
+    let lanes_with_extra_call = calls.len() % lanes;
+    thread::scope(|scope| {
+        let mut workers = Vec::new();
+        workers
+            .try_reserve_exact(lanes)
+            .map_err(|_| Error::allocation("GZIP member workers"))?;
+        let mut completed = Vec::new();
+        completed
+            .try_reserve_exact(calls.len())
+            .map_err(|_| Error::allocation("GZIP member results"))?;
+        let mut start = 0_usize;
+        for lane in 0..lanes {
+            let count = calls_per_lane + usize::from(lane < lanes_with_extra_call);
+            let lane_calls = &calls[start..start + count];
+            start += count;
+            let run_lane = move || -> Result<Vec<(usize, RawOptimization)>> {
+                let mut results = Vec::new();
+                results
+                    .try_reserve_exact(lane_calls.len())
+                    .map_err(|_| Error::allocation("GZIP member results"))?;
+                for &call in lane_calls {
+                    let raw = run_member_call(input, members, call, options, deadline, false)?;
+                    results.push((call.index, raw));
+                }
+                Ok(results)
+            };
+            match thread::Builder::new()
+                .name(format!("columbo-gzip-members-{lane}"))
+                .spawn_scoped(scope, run_lane)
+            {
+                Ok(worker) => workers.push(worker),
+                Err(_) => completed.extend(run_lane()?),
+            }
+        }
+        for worker in workers {
+            let results = match worker.join() {
+                Ok(results) => results?,
+                Err(payload) => std::panic::resume_unwind(payload),
+            };
+            completed.extend(results);
+        }
+        Ok(completed)
+    })
 }
 
 /// Keep a member's Default endpoint only when `keep` asks for it and it

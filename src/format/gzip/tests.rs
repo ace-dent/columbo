@@ -670,3 +670,85 @@ fn members_keep_only_a_requested_default_endpoint_that_differs() {
     let raw = optimize_member(&input, members[0], &options, Duration::ZERO, true).unwrap();
     assert!(raw.default_endpoint.is_none());
 }
+
+#[test]
+fn default_member_lanes_need_default_several_members_and_time() {
+    let mut input = feedback_member();
+    input.extend(same_byte_bit_win_member());
+    let members = parse_members(&input, u64::MAX).unwrap();
+    let default = Options {
+        timeout: Duration::from_secs(10),
+        ..Options::default()
+    };
+    let deadline = SearchDeadline::new(&default);
+    let cpus = thread::available_parallelism().map_or(1, |cpus| cpus.get());
+    assert_eq!(
+        default_member_lanes(&input, &members, &default, &deadline),
+        cpus.min(2)
+    );
+
+    let maximum = Options {
+        exhaustive: true,
+        ..default.clone()
+    };
+    assert_eq!(
+        default_member_lanes(&input, &members, &maximum, &deadline),
+        1
+    );
+    assert_eq!(
+        default_member_lanes(&input, &members[..1], &default, &deadline),
+        1
+    );
+    let expired = SearchDeadline::new(&Options {
+        timeout: Duration::ZERO,
+        ..default
+    });
+    assert_eq!(
+        default_member_lanes(&input, &members, &default, &expired),
+        1
+    );
+}
+
+#[test]
+fn member_lanes_give_the_serial_schedules_results() {
+    let mut input = Vec::new();
+    for _ in 0..3 {
+        input.extend(feedback_member());
+        input.extend(same_byte_bit_win_member());
+    }
+    let members = parse_members(&input, u64::MAX).unwrap();
+    let options = Options {
+        timeout: Duration::from_secs(60),
+        ..Options::default()
+    };
+    let deadline = SearchDeadline::new(&options);
+    let total_weight = members
+        .iter()
+        .map(|member| member.decoded_size.max(1))
+        .sum();
+    let calls: Vec<_> = (0..members.len())
+        .map(|index| {
+            MemberCall::schedule(
+                &members,
+                index,
+                index + 1 == members.len(),
+                options.timeout,
+                deadline.remaining(),
+                total_weight,
+            )
+        })
+        .collect();
+
+    // Three lanes for six calls, whatever the host's CPU count.
+    let mut lanes =
+        optimize_member_lanes(&input, &members, &calls, 3, &options, &deadline).unwrap();
+    lanes.sort_by_key(|&(index, _)| index);
+    assert_eq!(lanes.len(), members.len());
+    for (call, (index, raw)) in calls.iter().zip(&lanes) {
+        let serial = run_member_call(&input, &members, *call, &options, &deadline, false).unwrap();
+        assert_eq!(*index, call.index);
+        assert!(!raw.timed_out);
+        assert_eq!(raw.data, serial.data);
+        assert_eq!(raw.info.deflate_bits, serial.info.deflate_bits);
+    }
+}

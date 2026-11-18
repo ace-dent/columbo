@@ -80,9 +80,10 @@ impl ZipOptimization {
     }
 }
 
-/// Which member sets may be built in parallel. The parallel Max build's Default
-/// branch uses `AnyIndependentWork` so its floor finishes sooner, leaving more
-/// time to refine it.
+/// Which member sets may be built in parallel. Default and the parallel Max
+/// build's Default branch use `AnyIndependentWork`: Default gives each member
+/// all the file time left, so lanes only finish sooner, which in the Max race
+/// leaves more time to refine the floor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ParallelMemberPolicy {
     UniformWorkOnly,
@@ -330,11 +331,13 @@ pub(super) fn optimize_preflight(
     let has_deflate_jobs = parsed.entries.iter().any(entry_is_optimizable);
     let optimized = if !options.exhaustive || !has_deflate_jobs {
         configure_stream_producers(options, &[ZIP_NORMAL_PRODUCER]);
+        // Default gives each member all the file time left wherever it runs,
+        // so lanes do not change its search.
         let optimized = optimize_once(
             input,
             options,
             DefaultFloor::Complete,
-            ParallelMemberPolicy::UniformWorkOnly,
+            ParallelMemberPolicy::AnyIndependentWork,
             ZIP_NORMAL_PRODUCER,
             parsed,
         )?;

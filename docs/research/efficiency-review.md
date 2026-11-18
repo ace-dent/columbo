@@ -99,6 +99,7 @@ gains where established.
 | 6 Nov 2026 | [`b35e8ee`](#b35e8ee-6-november-2026) | Boundary slide across finishing steps (`slide.rs`) | Each thread keeps the boundaries a stream's last slide left settled, with the left block's offset, both blocks' token buffers and trees; a later slide of the stream starts a pair settled when it matches one in full | Default CPU 1.012× (33 inputs, 2.11% fewer instructions, 1.42% fewer cycles); Partnership card 1.045× (5.87% fewer instructions); peak memory median unchanged, +6.2 MiB largest | 104 API (52 inputs; Default at the 180-second budget and zero-budget Max); 66 Default timing runs; 2 completing Max runs; 900 slides through the memo compared with fresh slides; 688 Rust, 7 Python tests |
 | 16 Nov 2026 | [`d366e34`](#d366e34-16-november-2026) | Boundary-slide memo (`slide.rs`) | The settled-boundary memo refers to its blocks' token buffers weakly, so a discarded slide's moved blocks are freed with its candidate | Peak footprint of a reported ZIP with a 68.9 MB member 17.5% lower (1,753 → 1,447 MB), and of one with a 788.9 MB member 11.7% lower (14,557 → 12,851 MB); Partnership card 1.3% lower; 367 corpus files 1.5% lower in sum; instructions unchanged, 1.37% fewer on the larger ZIP | 360 completing Default corpus runs; 30 repeated and 16 large-input runs; 2 completing Max runs; 1 new test; 767 Rust, 7 Python tests |
 | 16 Nov 2026 | [`f759457`](#f759457-16-november-2026) | Token model (`model.rs` and its users) | A match keeps its length, distance and two symbols; extra-bit counts and values are derived through 256-entry byte-indexed tables, so a token takes 8 bytes instead of 14; every limit, budget and gate still charges 14 bytes a token | Peak footprint 24.0% lower on the reported ZIP with a 68.9 MB member (1,447 → 1,100 MB), 20.2% on the one with a 788.9 MB member (12,470 → 9,951 MB), 34.0% on the Partnership card; 367 corpus files 8.2% lower in sum; 33 Default inputs 0.52% more instructions, 0.25% fewer cycles; large streams 0.4–1.8% more cycles | 363 completing Default corpus runs; 957 DeflOpt benchmark pairs in Default, and none worse in Max than Default; 33 Default inputs over two rounds; 16 large-input and 12 repeated runs; 2 completing Max runs; 767 Rust, 7 Python tests |
+| 18 Nov 2026 | [`de52071`](#de52071-18-november-2026) | GZIP and ZIP member scheduling (`gzip.rs`, `zip.rs`) | Default runs GZIP members on up to 8 lanes with the serial schedule's timeouts; ZIP Default uses member lanes for any 2 or more members, not only uniform archives | Wall time: 7 multi-member GZIP files 2.00× (31 BGZF-style members 2.8×), 60 ZIP archives 1.27×; CPU +16.5% and +4.4%; summed peak memory +46% and +20% | 7 GZIP files in Default, at 20 seconds, with `--strip` and with `--strict 0` (at 10 seconds the lanes finished where the serial schedule yielded); 60 ZIP archives; 7 single-member GZIP files; 2 new tests; 740 Rust, 7 Python tests |
 
 ## Entries
 
@@ -495,6 +496,89 @@ all-feature Clippy with warnings denied.
 
 Artifacts: `work/efficiency-review-header-plan-store/`,
 `target/efficiency-review-header-plan-store-baseline/`.
+
+### `de52071`, 18 November 2026
+
+Batches: wall time, CPU (user plus system), retired instructions, cycles and
+peak memory from `time -l`, baseline and candidate alternating per input: 7
+synthetic multi-member GZIP files in Default over two rounds, and one round
+each at 10 and 20 seconds, with `--strip` and with `--strict 0`; the corpus's 60
+ZIP archives in Default over two rounds; its 7 single-member GZIP files, one
+round. The GZIP files are built from the corpus's own GZIP data: three
+concatenated pairs of corpus members, 31 BGZF-style 64 KiB members, 11
+log-style appends at alternating levels and 100 members of 4 KiB. Both builds
+are distribution executables, the baseline built from an immutable Git archive
+of its commit; host load stayed at or below 4.3.
+
+A sampled profile of the 62 APNG inputs of
+[`58ccf01`](#58ccf01-3-november-2026) in Default put almost all of its 81,601
+CPU samples in each frame's own search. Work done once per stream was small:
+validating rewrites 1.5%, allocation about 3%, deadline clock reads 0.65%,
+checksums 0.27% and releasing the per-stream plan stores 0.04%. The time left
+to gain in files with several streams was wall time: GZIP members ran one after
+another, and ZIP Default used member lanes only for a uniform archive, a test
+that chooses between the two archive branches of ZIP Max.
+
+- **GZIP member lanes.** In Default, with at least 2 members, file time left,
+  at least 2 CPUs and the limits of ZIP member lanes and PNG image jobs (input
+  of at most 8 MiB, members decoding to at most 64 MiB), the members run on
+  min(members, CPUs, 8) lanes, in balanced contiguous slices of the
+  smallest-first schedule. Each member gets the timeout the serial schedule
+  gives it, computed when the lanes start, as APNG Default's lanes do, so a
+  member that finishes within it searches exactly as it would serially.
+  Members that yield rejoin the serial reclaim pass in schedule order. Max
+  keeps its members serial.
+- **ZIP Default lanes for any members.** Default gives each member all the
+  file time left wherever it runs, so it now uses member lanes for any 2 or
+  more members, as the Default branch of the ZIP Max race already did.
+
+| Measure | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| 7 GZIP files, Default, wall time over two rounds | 33.4 s | 16.7 s | −50.1% |
+| Same inputs, CPU | 32.9 s | 38.3 s | +16.5% |
+| Same inputs, instructions retired | 400.7 billion | 401.7 billion | +0.25% |
+| Same inputs, cycles | 103.3 billion | 110.5 billion | +6.9% |
+| Same inputs, summed peak memory | 883 MiB | 1,293 MiB | +46.4% |
+| 31 BGZF-style members, wall time per run | 7.96–8.09 s | 2.73–2.91 s | 2.8× |
+| 100 members of 4 KiB, wall time per run | 2.61–2.63 s | 0.85–0.86 s | 3.1× |
+| 60 ZIP archives, Default, wall time over two rounds | 29.4 s | 23.1 s | −21.5% |
+| Same inputs, CPU | 43.0 s | 44.8 s | +4.4% |
+| Same inputs, instructions retired | 469.7 billion | 470.6 billion | +0.20% |
+| Same inputs, summed peak memory | 4,364 MiB | 5,218 MiB | +19.6% |
+| `samples.zip` (25 members), wall time per run | 1.16–1.18 s | 0.32–0.33 s | 3.6× |
+
+CPU rises because lanes share the performance and efficiency cores and each
+lane fills its own per-thread caches, so plans one member built no longer
+serve the next on another lane: 0.2–0.25% more instructions and more cycles
+per instruction. Each lane's caches (the 1.8 MiB code-length tree cache and
+the header-plan and block-plan stores, which grow with use) also raise peak
+memory: 100 members of 4 KiB peaked at 171–175 MiB instead of 66 MiB.
+
+Equivalence: all 14 GZIP runs in Default, both rounds at 20 seconds, with
+`--strip` (member merging) and with `--strict 0`, the 120 ZIP runs and the 7
+single-member GZIP runs matched byte for byte, and a verbose report of the
+11-member file listed the same lines in the same order, apart from timings. At 10 seconds the serial
+baseline yielded on the BGZF-style file and kept a cut result, 906,701 bytes,
+while the lanes finished within their slices and wrote 906,053 bytes, what both
+builds write at 20 and 180 seconds. New tests check the lane gate and that
+three lanes give each member of a six-member file the serial call's result.
+Rust tests, including the private corpus, passed in release and debug modes,
+with documentation and Python tests, a locked build, formatting and all-target
+Clippy with warnings denied. The shipped executable grew from 1,040,896 to 1,040,912 bytes
+and `__text` from 950,280 to 956,880 bytes; the final source builds the tested
+executable byte for byte.
+
+Not changed in the same review:
+
+- APNG lanes: frames already run on up to 8 lanes, and the work done once per
+  stream is the small share above. A largest-first queue in place of
+  contiguous lanes was measured and rejected in
+  [`58ccf01`](#58ccf01-3-november-2026) for its peak memory.
+- GZIP Max members stay serial: lanes would give each member's slice more
+  wall time and move the endpoints of deadline-bound members, a change of
+  results rather than of speed.
+
+Artifacts: `work/efficiency-review-multistream-20261118/`.
 
 ### `f759457`, 16 November 2026
 

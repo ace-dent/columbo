@@ -1915,7 +1915,7 @@ The terminal methods R1–R19 close the second table in label order; the
 | [GZIP member merging](#gzip) | Under `--strip`, joins consecutive members' optimized streams into one member within the parser's single-stream limits, then runs R16 at the former boundaries in balanced rounds; Max also merges the members' Default endpoints and keeps the smaller file. | Both | 🟢–🔴 | **RFC 1952** / **Columbo** |
 | [ZIP members and Store](#zip) | Optimizes unencrypted method-8 members; members decoding to 0–4 bytes always become Store; Max stores larger ones only at a ≥10% payload saving. | Both | 🟡–🔴 | **Columbo** |
 | [zlib header normalization](#zlib-and-raw-deflate) | Rebuilds the header: FLEVEL 3, smallest CINFO covering the output's largest distance, valid FCHECK; rejects preset dictionaries; without `--strip`, the CLI writes no header-only change. | Both | 🟢 | **RFC 1950** / **Columbo** |
-| [GZIP member scheduling](#gzip) | Optimizes members serially, smallest compressed member first, with decoded-size-weighted slices and reclaim; writes them in physical order; `--strip` drops optional header fields. | Both | 🟡 | **RFC 1952** / **Columbo** |
+| [GZIP member scheduling](#gzip) | Optimizes members smallest compressed member first, with decoded-size-weighted slices and reclaim, on parallel lanes in Default; writes them in physical order; `--strip` drops optional header fields. | Both | 🟡 | **RFC 1952** / **Columbo** |
 
 ### Block, Huffman, and token methods
 
@@ -7326,9 +7326,10 @@ it merges the members.
 2. After the last member, data that contains `1F 8B`, or ends with `1F`, is
    rejected, since it may hide a damaged or partial member; other trailing data
    is kept unless `--strip`.
-3. Optimize the members' Deflate streams one at a time, each in a slice of the
-   file time, and retry those that yield in the reclaim pass. Their order,
-   slices and floor policies are under **GZIP** in
+3. Optimize the members' Deflate streams, each in a slice of the file time:
+   one at a time in Max, and on parallel lanes in Default when the file
+   qualifies. Retry those that yield in the reclaim pass. Their order, slices
+   and floor policies are under **GZIP** in
    [Wrapper and floor-policy routing](#wrapper-and-floor-policy-routing).
 4. Rebuild the file in physical member order. In relaxed mode without `--strip`,
    a result larger than the input returns the input.
@@ -8423,7 +8424,7 @@ would only take time from the continuation
 | Wrapper route | Default policy | Max policy | Order and time |
 | --- | --- | --- | --- |
 | Raw Deflate, top-level zlib | `Complete` | `Complete` | One stream; every route family runs serially |
-| GZIP members | `Shared` | `SharedExact` | Serial, smallest compressed payload first; decoded-weighted slices; reclaim |
+| GZIP members | `Shared` | `SharedExact` | Smallest compressed payload first; decoded-weighted slices; Default lanes; reclaim |
 | PNG compressed metadata | `Shared` | Cached `MandatoryComplete` floors refined by `Established`; `SharedExact` above 64 MiB of compressed metadata in total | After the images, in chunk order |
 | PNG single image job | `CompleteThenBounded` | `CompleteThenBounded`, raced by an early lineage when IDAT is within 8 MiB compressed and 64 MiB decoded and the source qualifies | The whole image allowance |
 | APNG image jobs | `ApngDefault` | `ApngMax`, raced by a whole-file Default pass when the timeout is nonzero, 2+ CPUs exist and image data is within 8 MiB / 64 MiB | Small to large; compressed-weighted slices; lanes; reclaim |
@@ -8447,14 +8448,19 @@ input while `--raw` keeps trailing data.
 
 **GZIP** (member limit, preflight and rebuild in [GZIP](#gzip)):
 
-- Members are optimized serially from smallest to largest compressed payload
-  (index breaks ties), under one file deadline, with `Shared` in Default and
-  `SharedExact` in Max. A Max member may still overlap its own routes under M5.
+- Members are scheduled from smallest to largest compressed payload (index
+  breaks ties), under one file deadline, with `Shared` in Default and
+  `SharedExact` in Max. Max optimizes them serially, and a Max member may still
+  overlap its own routes under M5. Default may run them on member lanes
+  ([Multithreading](#multithreading)).
 - Each member but the last in that order gets min(0.90 × timeout × its decoded
   share, 0.98 × remaining file time), where a member's weight is its decoded
   size (at least 1). The last, largest member gets 0.98 × the remaining time.
-  Yielded members get the reclaim pass above; one whose retry slice rounds to
-  zero stays pending for the next round.
+  On lanes, every member's timeout is computed from the time remaining when
+  the lanes start, as the serial schedule would give it, so a member that
+  finishes within its timeout has the same search either way. Yielded members
+  get the reclaim pass above, in schedule order; one whose retry slice rounds
+  to zero stays pending for the next round.
 - Grace: members share the file's grace as ZIP members do (**ZIP member
   scheduling** below), reclaim retries included. With the raw optimizer's own
   grace of 1 second plus 10% of each slice, a file of many short members could
@@ -10681,8 +10687,8 @@ before the wrapper is rebuilt.
 
 Some work never overlaps. A standalone raw or zlib stream uses the `Complete`
 floor policy, which has no bounded phase, so it starts no worker at all. GZIP
-members run one after another; inside a GZIP Max member (`SharedExact`), only
-the deft4j route (M1) may overlap the floor lineage, under
+Max members run one after another; inside a GZIP Max member (`SharedExact`),
+only the deft4j route (M1) may overlap the floor lineage, under
 [M5: route-level parallel cap](#m5-route-level-parallel-cap), and floor-seeded
 bounded grouping may price its ranges on workers. Broad route overlap inside one
 raw stream needs every condition of M5, whose model estimate charges token
@@ -10695,7 +10701,8 @@ The Speed column rates the work each site runs, in the classes of the
 | Thread site | Runs when | Threads | Speed |
 | --- | --- | --- | --- |
 | [ZIP archive lineages](#zip) | ZIP Max race: ≥1 job, nonuniform members, input ≤8 MiB, jobs ≤64 MiB decoded ([ZIP Max archive lineages](#wrapper-and-floor-policy-routing)). | 1 worker beside the caller | slow |
-| [ZIP member lanes](#zip) | Uniform archive, or ≥2 members in the race's Default branch; input ≤8 MiB; ≤64 MiB decoded. | ≤8 lanes | medium to slow |
+| [ZIP member lanes](#zip) | Default, or the race's Default branch, with ≥2 members; uniform archive in sequential Max; input ≤8 MiB; ≤64 MiB decoded. | ≤8 lanes | medium to slow |
+| [GZIP member lanes](#gzip) | Default; ≥2 members; time remains; ≥2 CPUs; input ≤8 MiB; ≤64 MiB decoded. | min(members, CPUs, 8) lanes | medium to slow |
 | [Single-image PNG lineages](#png-and-apng) | Max; one image job; IDAT ≤8 MiB compressed and ≤64 MiB decoded; early lineage eligible ([PNG single-image Max](#wrapper-and-floor-policy-routing)). | 1 worker beside the caller | slow |
 | [APNG whole-file race](#png-and-apng) | Max; ≥1 fdAT frame; ≥2 CPUs; nonzero timeout; image data ≤8 MiB compressed and ≤64 MiB decoded. | 1 worker beside the caller | slow |
 | [Multi-image PNG jobs](#png-and-apng) | ≥2 unique jobs; time remains; ≤8 MiB compressed and ≤64 MiB decoded; Default also ≥2 CPUs. | min(jobs, 8) lanes; Default also ≤ CPU count | slow |
@@ -10714,12 +10721,18 @@ The Speed column rates the work each site runs, in the classes of the
   builds and refines the Default archive. If the worker fails to spawn, the
   caller only refines the Default archive.
 - **ZIP member lanes.**
-  - When: a uniform archive uses lanes in any mode and, in sequential ZIP Max,
-    in all three phases (floor, direct and refinement). The Default branch of a
-    ZIP Max race uses them for any 2 or more members. The uniform test is under
+  - When: Default and the Default branch of a ZIP Max race use lanes for any 2
+    or more members, because Default gives each member all the file time left
+    wherever it runs, so lanes only shorten the wall time. Sequential ZIP Max
+    uses them for a uniform archive, in all three phases (floor, direct and
+    refinement); the uniform test is under
     [ZIP Max archive lineages](#wrapper-and-floor-policy-routing). Lanes also
     need an input of at most 8 MiB and at most 64 MiB of decoded unencrypted
     stored and Deflate entries.
+  - Before 18 November 2026, Default used lanes only for a uniform archive. On
+    the 60 ZIP archives of the corpus, lanes for every Default archive with 2 or
+    more members kept all outputs identical and cut wall time 21.5% in sum,
+    for 4.4% more CPU ([efficiency review](research/efficiency-review.md)).
   - Slices: the optimizable members, in the mode's build order (Default largest
     first, Max smallest first), are split into at most 8 balanced contiguous
     slices. Each lane clones its members' records and returns them for merging
@@ -10730,6 +10743,29 @@ The Speed column rates the work each site runs, in the classes of the
     serial weighted reclaim pass;
     [ZIP member scheduling](#wrapper-and-floor-policy-routing) gives each mode's
     member time.
+  - Spawn failure: the caller runs that lane's slice.
+- **GZIP member lanes.**
+  - When: Default, at least 2 members, file time left, at least 2 CPUs, an
+    input of at most 8 MiB and members decoding to at most 64 MiB in total,
+    the limits of ZIP member lanes and PNG image jobs. Max keeps its members
+    serial, since their slices, reclaim retries and Default endpoints follow
+    the serial schedule's clock.
+  - Slices: the members, in schedule order (smallest compressed payload
+    first), are split into min(members, CPUs, 8) balanced contiguous slices;
+    earlier slices take any extra members, so the largest member lands in a
+    shorter final slice, as with PNG image jobs.
+  - Time: each member gets the timeout the serial schedule gives it, computed
+    from the time remaining when the lanes start
+    ([GZIP](#wrapper-and-floor-policy-routing)), so a member that finishes
+    within it searches exactly as it would serially. Members that yield rejoin
+    the serial reclaim pass in schedule order.
+  - Measured on 18 November 2026, on 7 synthetic multi-member files: outputs
+    identical in Default, with `--strip` and with `--strict 0`, and wall time
+    halved in sum (8.0 → 2.8 seconds for 31 BGZF-style members), for 16% more
+    CPU and more peak memory from each lane's per-thread caches
+    ([efficiency review](research/efficiency-review.md)). At a 10-second
+    timeout the serial schedule's BGZF-style file yielded and kept a cut result,
+    648 bytes larger; its lanes finished within their slices.
   - Spawn failure: the caller runs that lane's slice.
 - **Single-image PNG lineages.** The worker runs the early lineage of
   [PNG single-image Max](#wrapper-and-floor-policy-routing) while the caller
