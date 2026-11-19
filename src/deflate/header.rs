@@ -278,12 +278,13 @@ pub(crate) fn best_dynamic_plan_cached(
                 extra_bits,
             );
             if let Some(data_bits) = data_bits {
-                if let Some(repacked) = plan_for_explicit_lengths_with_cost_cached(
+                if let Some(repacked) = plan_for_explicit_lengths_with_cost_cached_below(
                     &source.literal_lengths,
                     &source.distance_lengths,
                     data_bits,
                     exhaustive,
                     header_cache,
+                    best.as_ref(),
                 ) {
                     keep_better(&mut best, repacked);
                 }
@@ -326,12 +327,13 @@ pub(crate) fn best_dynamic_plan_cached(
                 extra_bits,
             );
             if let Some(data_bits) = data_bits {
-                if let Some(candidate) = plan_for_explicit_lengths_with_cost_cached(
+                if let Some(candidate) = plan_for_explicit_lengths_with_cost_cached_below(
                     literal,
                     distance,
                     data_bits,
                     exhaustive,
                     header_cache,
+                    best.as_ref(),
                 ) {
                     keep_better(&mut best, candidate);
                 }
@@ -531,38 +533,34 @@ pub(crate) fn estimate_boundary_block_bits(
     }
     ensure_distance_symbols(&mut build_distance_frequencies, strict);
 
-    let mut literal_lengths = [0_u8; 286];
-    let mut distance_lengths = [0_u8; 30];
-    let mut heap_scratch = TreeBuildScratch::default();
-    make_lengths_deflopt_heap_into_with_scratch(
-        &build_literal_frequencies,
-        &mut literal_lengths,
-        15,
-        0,
-        false,
-        &mut heap_scratch,
-    );
-    make_lengths_deflopt_heap_into_with_scratch(
-        &build_distance_frequencies,
-        &mut distance_lengths,
-        15,
-        0,
-        false,
-        &mut heap_scratch,
-    );
-    let data_bits = token_bits_from_frequencies(
-        literal_frequencies,
-        distance_frequencies,
-        &literal_lengths,
-        &distance_lengths,
-        extra_bits,
-    )?;
-    let dynamic_bits = greedy_dynamic_header_bits(
-        &literal_lengths,
-        &distance_lengths,
-        data_bits,
-        &mut heap_scratch,
-    )?;
+    let dynamic_bits = payload_trees::with_payload_tree_scratch(|heap_scratch| {
+        let mut literal_lengths = [0_u8; 286];
+        let mut distance_lengths = [0_u8; 30];
+        make_lengths_deflopt_heap_into_with_scratch(
+            &build_literal_frequencies,
+            &mut literal_lengths,
+            15,
+            0,
+            false,
+            heap_scratch,
+        );
+        make_lengths_deflopt_heap_into_with_scratch(
+            &build_distance_frequencies,
+            &mut distance_lengths,
+            15,
+            0,
+            false,
+            heap_scratch,
+        );
+        let data_bits = token_bits_from_frequencies(
+            literal_frequencies,
+            distance_frequencies,
+            &literal_lengths,
+            &distance_lengths,
+            extra_bits,
+        )?;
+        greedy_dynamic_header_bits(&literal_lengths, &distance_lengths, data_bits, heap_scratch)
+    })?;
 
     let fixed_bits = token_bits_from_frequencies(
         literal_frequencies,
@@ -684,6 +682,27 @@ fn plan_for_explicit_lengths_with_cost_cached(
     exhaustive: bool,
     cache: &mut HeaderPlanCache,
 ) -> Option<DynamicPlan> {
+    plan_for_explicit_lengths_with_cost_cached_below(
+        literal_lengths,
+        distance_lengths,
+        data_bits,
+        exhaustive,
+        cache,
+        None,
+    )
+}
+
+/// [`plan_for_explicit_lengths_with_cost_cached`], returning a plan only when
+/// it costs fewer bits than `best`, the plan [`keep_better`] would keep it
+/// over: a cached plan that would lose is not copied.
+fn plan_for_explicit_lengths_with_cost_cached_below(
+    literal_lengths: &[u8],
+    distance_lengths: &[u8],
+    data_bits: u64,
+    exhaustive: bool,
+    cache: &mut HeaderPlanCache,
+    best: Option<&DynamicPlan>,
+) -> Option<DynamicPlan> {
     let hlit = trim_literal(literal_lengths);
     let hdist = trim_distance(distance_lengths);
     let literal_lengths = &literal_lengths[..hlit];
@@ -699,6 +718,7 @@ fn plan_for_explicit_lengths_with_cost_cached(
         data_bits,
         exhaustive,
         0xff,
+        best.map(|plan| plan.bits),
     )
 }
 

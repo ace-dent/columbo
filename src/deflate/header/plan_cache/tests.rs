@@ -81,13 +81,13 @@ fn saturated_header_cache_returns_exact_plans_without_retaining_misses() {
     for limit in [0, 1] {
         let mut cache = HeaderPlanCache::with_limit(limit);
         for data_bits in [0, 10, 25] {
-            let actual = cache.price(&literal, &distance, data_bits, false, 0xff);
+            let actual = cache.price(&literal, &distance, data_bits, false, 0xff, None);
             let expected =
                 plan_for_trimmed_lengths_uncached(&literal, &distance, data_bits, false, 0xff);
             assert_eq!(actual, expected);
         }
         // An exhaustive miss has a different cache key even if its plan ties.
-        let actual = cache.price(&literal, &distance, 17, true, 0xff);
+        let actual = cache.price(&literal, &distance, 17, true, 0xff, None);
         let expected = plan_for_trimmed_lengths_uncached(&literal, &distance, 17, true, 0xff);
         assert_eq!(actual, expected);
         assert_eq!(cache.entries.len(), limit);
@@ -96,7 +96,7 @@ fn saturated_header_cache_returns_exact_plans_without_retaining_misses() {
         assert_eq!(cache.stats().saturated, 4 - 3 * limit);
         let before = cache.stats();
         assert!(cache
-            .price(&literal, &distance, u64::MAX, true, 0xff)
+            .price(&literal, &distance, u64::MAX, true, 0xff, None)
             .is_none());
         assert_eq!(cache.stats().inserts, before.inserts);
         assert_eq!(cache.stats().saturated, before.saturated);
@@ -385,4 +385,42 @@ fn max_block_planning_keeps_more_header_plans_until_released() {
     }
     release_thread_header_plans();
     assert_eq!(budget(), MAX_THREAD_HEADER_PLAN_BYTES);
+}
+
+#[test]
+fn header_plan_cache_returns_only_plans_below_the_bound() {
+    let mut literal = [0_u8; 257];
+    literal[0] = 1;
+    literal[256] = 1;
+    let distance = [1_u8];
+    let expected = plan_for_trimmed_lengths_uncached(&literal, &distance, 10, false, 0xff).unwrap();
+    let mut cache = HeaderPlanCache::new();
+    // A miss plans and stores the header even when the plan does not beat
+    // the bound.
+    assert!(cache
+        .price(&literal, &distance, 10, false, 0xff, Some(expected.bits))
+        .is_none());
+    assert_eq!(cache.stats().misses, 1);
+    assert_eq!(cache.stats().inserts, 1);
+    // A hit returns the plan only below the bound, and counts either way.
+    assert!(cache
+        .price(&literal, &distance, 10, false, 0xff, Some(expected.bits))
+        .is_none());
+    assert_eq!(
+        cache.price(
+            &literal,
+            &distance,
+            10,
+            false,
+            0xff,
+            Some(expected.bits + 1)
+        ),
+        Some(expected.try_clone().unwrap())
+    );
+    assert_eq!(
+        cache.price(&literal, &distance, 10, false, 0xff, None),
+        Some(expected)
+    );
+    assert_eq!(cache.stats().hits, 3);
+    assert_eq!(cache.stats().misses, 1);
 }

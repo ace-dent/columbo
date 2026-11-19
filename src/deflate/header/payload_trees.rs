@@ -24,6 +24,14 @@ use crate::deflate::huffman::{
 use crate::deflate::model::{token_extra_bits, DynamicPlan, Token};
 use crate::deflate::stop::SearchStop;
 use crate::sort::SortShared;
+use std::cell::RefCell;
+
+/// [`push_unique`] for a borrowed tree: copied only when not yet listed.
+fn push_unique_copy(candidates: &mut Vec<Vec<u8>>, lengths: &[u8]) {
+    if !candidates.iter().any(|listed| listed.as_slice() == lengths) {
+        candidates.push(lengths.to_vec());
+    }
+}
 
 const MAX_RESTRICTED_PAYLOAD_TREE_DEPTH: u8 = 14;
 
@@ -39,9 +47,47 @@ fn minimum_complete_tree_depth(frequencies: &[u32]) -> u8 {
     }
 }
 
+thread_local! {
+    /// Tree-building buffers for this thread's payload tree lists and boundary
+    /// estimates, kept between calls. Every build writes the slots it reads.
+    static PAYLOAD_TREE_SCRATCH: RefCell<TreeBuildScratch> =
+        RefCell::new(TreeBuildScratch::default());
+}
+
+/// Run `build` with this thread's payload tree scratch, or with a fresh one
+/// when that is already in use.
+pub(super) fn with_payload_tree_scratch<T>(build: impl FnOnce(&mut TreeBuildScratch) -> T) -> T {
+    let mut build = Some(build);
+    let kept = PAYLOAD_TREE_SCRATCH
+        .try_with(|scratch| {
+            let mut scratch = scratch.try_borrow_mut().ok()?;
+            let build = build.take().expect("the build runs once");
+            Some(build(&mut scratch))
+        })
+        .ok()
+        .flatten();
+    match kept {
+        Some(result) => result,
+        None => (build.take().expect("the build has not run"))(&mut TreeBuildScratch::default()),
+    }
+}
+
 pub(super) fn tree_candidates(frequencies: &[u32], max_bits: u8, exhaustive: bool) -> Vec<Vec<u8>> {
+    with_payload_tree_scratch(|heap_scratch| {
+        tree_candidates_with_scratch(frequencies, max_bits, exhaustive, heap_scratch)
+    })
+}
+
+fn tree_candidates_with_scratch(
+    frequencies: &[u32],
+    max_bits: u8,
+    exhaustive: bool,
+    heap_scratch: &mut TreeBuildScratch,
+) -> Vec<Vec<u8>> {
     let mut candidates = Vec::with_capacity(if exhaustive { 16 } else { 8 });
-    let mut heap_scratch = TreeBuildScratch::default();
+    // Each heap build fills these lengths; only a tree not yet listed is
+    // copied into the list.
+    let mut lengths = vec![0_u8; frequencies.len()];
     // Family order matters: of two equal complete plans, the earlier wins.
     // Without `exhaustive`, only the DeflOpt and order-key heaps run (at most
     // seven trees per alphabet, so 49 pairs). A variant a build shows to build
@@ -53,16 +99,15 @@ pub(super) fn tree_candidates(frequencies: &[u32], max_bits: u8, exhaustive: boo
         if listed[0] & 1 << variant != 0 {
             continue;
         }
-        let mut lengths = vec![0_u8; frequencies.len()];
         let build = make_lengths_deflopt_heap_into_with_scratch(
             frequencies,
             &mut lengths,
             max_bits,
             variant,
             variant == 0,
-            &mut heap_scratch,
+            heap_scratch,
         );
-        push_unique(&mut candidates, lengths);
+        push_unique_copy(&mut candidates, &lengths);
         listed[0] |= build.deflopt_variants;
         listed[1] |= build.order_variants;
     }
@@ -72,16 +117,15 @@ pub(super) fn tree_candidates(frequencies: &[u32], max_bits: u8, exhaustive: boo
         if listed[1] & 1 << variant != 0 {
             continue;
         }
-        let mut lengths = vec![0_u8; frequencies.len()];
         let build = make_lengths_order_heap_into_with_scratch(
             frequencies,
             &mut lengths,
             max_bits,
             variant,
             variant == 0,
-            &mut heap_scratch,
+            heap_scratch,
         );
-        push_unique(&mut candidates, lengths);
+        push_unique_copy(&mut candidates, &lengths);
         listed[1] |= build.order_variants;
     }
 
@@ -91,13 +135,8 @@ pub(super) fn tree_candidates(frequencies: &[u32], max_bits: u8, exhaustive: boo
         let mut unlimited = None;
         for variant in 0..4 {
             let mut lengths = vec![0_u8; frequencies.len()];
-            let repaired = make_lengths_into(
-                frequencies,
-                &mut lengths,
-                max_bits,
-                variant,
-                &mut heap_scratch,
-            );
+            let repaired =
+                make_lengths_into(frequencies, &mut lengths, max_bits, variant, heap_scratch);
             if variant == 0 && !repaired {
                 unlimited = Some(lengths.clone());
             }

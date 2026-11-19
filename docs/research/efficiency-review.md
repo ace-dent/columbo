@@ -100,6 +100,7 @@ gains where established.
 | 16 Nov 2026 | [`d366e34`](#d366e34-16-november-2026) | Boundary-slide memo (`slide.rs`) | The settled-boundary memo refers to its blocks' token buffers weakly, so a discarded slide's moved blocks are freed with its candidate | Peak footprint of a reported ZIP with a 68.9 MB member 17.5% lower (1,753 → 1,447 MB), and of one with a 788.9 MB member 11.7% lower (14,557 → 12,851 MB); Partnership card 1.3% lower; 367 corpus files 1.5% lower in sum; instructions unchanged, 1.37% fewer on the larger ZIP | 360 completing Default corpus runs; 30 repeated and 16 large-input runs; 2 completing Max runs; 1 new test; 767 Rust, 7 Python tests |
 | 16 Nov 2026 | [`f759457`](#f759457-16-november-2026) | Token model (`model.rs` and its users) | A match keeps its length, distance and two symbols; extra-bit counts and values are derived through 256-entry byte-indexed tables, so a token takes 8 bytes instead of 14; every limit, budget and gate still charges 14 bytes a token | Peak footprint 24.0% lower on the reported ZIP with a 68.9 MB member (1,447 → 1,100 MB), 20.2% on the one with a 788.9 MB member (12,470 → 9,951 MB), 34.0% on the Partnership card; 367 corpus files 8.2% lower in sum; 33 Default inputs 0.52% more instructions, 0.25% fewer cycles; large streams 0.4–1.8% more cycles | 363 completing Default corpus runs; 957 DeflOpt benchmark pairs in Default, and none worse in Max than Default; 33 Default inputs over two rounds; 16 large-input and 12 repeated runs; 2 completing Max runs; 767 Rust, 7 Python tests |
 | 18 Nov 2026 | [`de52071`](#de52071-18-november-2026) | GZIP and ZIP member scheduling (`gzip.rs`, `zip.rs`) | Default runs GZIP members on up to 8 lanes with the serial schedule's timeouts; ZIP Default uses member lanes for any 2 or more members, not only uniform archives | Wall time: 7 multi-member GZIP files 2.00× (31 BGZF-style members 2.8×), 60 ZIP archives 1.27×; CPU +16.5% and +4.4%; summed peak memory +46% and +20% | 7 GZIP files in Default, at 20 seconds, with `--strip` and with `--strict 0` (at 10 seconds the lanes finished where the serial schedule yielded); 60 ZIP archives; 7 single-member GZIP files; 2 new tests; 740 Rust, 7 Python tests |
+| 18 Nov 2026 | [`1c5ffbd`](#1c5ffbd-18-november-2026) | Payload tree lists, boundary estimates and route header caches (`header.rs`, `payload_trees.rs`, `plan_cache.rs`) | Tree-building buffers kept per thread for payload tree lists and boundary estimates; a heap build's tree copied into the list only when not yet listed; a cached header plan copied out only when it beats the plan it would replace | APNG Default CPU 1.013× (62 inputs, 0.29% fewer instructions, 1.08% fewer cycles); 107 Default corpus inputs 1.18% fewer cycles; completing Max runs 0.81% fewer instructions | 124 APNG Default runs; 107 Default corpus inputs; 2 completing Max runs, twice; 1 new test; 741 Rust, 7 Python tests |
 
 ## Entries
 
@@ -496,6 +497,90 @@ all-feature Clippy with warnings denied.
 
 Artifacts: `work/efficiency-review-header-plan-store/`,
 `target/efficiency-review-header-plan-store-baseline/`.
+
+### `1c5ffbd`, 18 November 2026
+
+Batches: retired instructions, cycles, CPU and peak memory from `time -l` over
+the 62 APNG inputs of [`58ccf01`](#58ccf01-3-november-2026) in Default, two
+rounds alternating the baseline and two candidates; every ninth Default row of
+the [DeflOpt benchmark](../deflopt-benchmark.md) (107 PNG, ZIP and GZIP
+inputs), one round; and two alternating runs of each completing Max run. Both
+builds are distribution executables, the baseline built from an immutable Git
+archive of its commit. Host load reached 14 during the APNG rounds, so cycle
+and wall-time totals there are noisy; instruction counts are not.
+
+A sampled profile of the 62 APNG inputs in Default put 49.7% of CPU under the
+block planner's header search (`best_dynamic_plan_cached`): 35.6% planning
+headers for candidate code lengths, 13.3% building the payload tree lists.
+Code-length tree builds took 18.3% and the heap merges of all tree builders
+about 23% in self time. An instrumented build counted where repeats remain:
+
+| Work | Calls | Repeats on the thread |
+| --- | ---: | ---: |
+| Payload tree lists (`tree_candidates`) | 501,332 | 10.5% |
+| Boundary block estimates | 1,098,621 | 14.7% |
+| Code-length tree lookups | 191.4 million | 29.4% missed; 2.9% of the misses rebuilt a tree the thread had built before |
+| Heap builds within the payload tree lists | 3.28 million | 41.4% built a tree already listed; tie tracking skipped 234,014 |
+
+So no cache could save more than a few percent, and tracking ties in every
+payload build, which would skip some of the 41%, was measured and rejected in
+an earlier review (4.4% more Default instructions). What remained was
+allocation, about 3% of APNG Default CPU, in short-lived buffers and copies:
+
+- **Kept tree-building buffers.** The payload tree lists and the boundary
+  block estimates allocated a tree-building scratch on each call; each thread
+  now keeps one, and a call that finds it in use takes a fresh one. Every
+  build writes the slots it reads, as builds within one call already relied
+  on.
+- **Listed trees copied once.** Each heap build of a payload tree list writes
+  into one buffer, and only a tree not yet in the list is copied into it,
+  instead of allocating every tree and discarding the 41% already listed.
+- **Plans copied only to win.** The route-local header-plan cache took a copy
+  of every plan it returned. The block planner's source repack and payload
+  pairs now pass the plan they would replace, and a cached plan that costs at
+  least as many bits is not copied out; a miss still plans and stores the
+  header, so later lookups and the cache's counts are unchanged.
+
+| Measure | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| 62 APNG inputs, Default, instructions over two rounds | 3,369.6 billion | 3,359.9 billion | −0.29% |
+| Same inputs, cycles | 1,029.2 billion | 1,018.1 billion | −1.08% |
+| Same inputs, CPU | 444.9 s | 439.0 s | −1.33% |
+| Same inputs, median file: instructions, cycles | | | −0.30%, −0.78% |
+| 107 Default corpus inputs, instructions | 288.6 billion | 287.9 billion | −0.26% |
+| Same inputs, cycles | 78.3 billion | 77.4 billion | −1.18% |
+| Two completing Max runs, instructions over two rounds | 95.9 billion | 95.1 billion | −0.81% |
+
+Of the 62 APNG inputs, 60 retired fewer instructions. The kept buffers and
+single copies took 0.22–0.30% of the instructions, and the plans copied only
+to win 0.07% more; under the host's load, cycles split between them too
+unevenly across runs to attribute.
+
+Equivalence: all 124 APNG runs, the 107 corpus runs and both rounds of the
+completing Max runs matched byte for byte. A new test checks that the
+header-plan cache returns a plan only below its bound, counts every hit, and
+still stores a miss that does not beat it. Rust tests, including the private
+corpus, passed in release and debug modes, with documentation and Python tests,
+a locked build, formatting and all-target Clippy with warnings denied. The
+shipped executable grew from 1,040,912 to 1,040,928 bytes and `__text` from
+956,880 to 959,272 bytes; the final source builds the tested executable byte
+for byte.
+
+Not changed in the same review:
+
+- APNG Max: the whole-file race builds every frame's Default result while each
+  Max frame builds its own APNG Default endpoint. At 10 seconds, on 8 sampled
+  inputs, the APNG Default planner took 0–1% of the CPU of small stickers and
+  35% on `976310_99309…`, but that counts both sides, mostly each Max frame's
+  own mandatory endpoint. On 19 November, switching the race off altogether,
+  which bounds what sharing could gain, saved 1.3–2.3% of CPU on 11 large
+  APNGs and made them 1.4–1.5 KB smaller in all at 10 seconds and 0.8 KB at
+  20, about 0.01% of their 14.5 MB; small stickers did not change
+  (`work/apng-max-sharing-20261119/`).
+- Payload tree lists cached by counts, and tie tracking in every payload heap
+  build: the repeats above, and the 3 November measurements, leave too little.
+
+Artifacts: `work/efficiency-review-apng5-20261118/`.
 
 ### `de52071`, 18 November 2026
 

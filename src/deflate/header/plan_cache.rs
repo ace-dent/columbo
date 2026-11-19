@@ -89,6 +89,10 @@ impl HeaderPlanCache {
 
     /// The plan for these trimmed lengths, whose payload trees the caller has
     /// checked for a valid shape, with `data_bits` added.
+    /// The header plan for these code lengths, with `data_bits` added, from
+    /// the cache or planned and stored. Only a plan of fewer bits than `below`
+    /// is returned, so a cached plan that would lose is not copied out; a
+    /// miss still plans and stores the header.
     pub(super) fn price(
         &mut self,
         literal_lengths: &[u8],
@@ -96,6 +100,7 @@ impl HeaderPlanCache {
         data_bits: u64,
         exhaustive: bool,
         rle_mask: u8,
+        below: Option<u64>,
     ) -> Option<DynamicPlan> {
         let fingerprint =
             header_plan_fingerprint(literal_lengths, distance_lengths, exhaustive, rle_mask);
@@ -111,9 +116,13 @@ impl HeaderPlanCache {
                 && entry.kernel.literal_lengths == literal_lengths
                 && entry.kernel.distance_lengths == distance_lengths;
             if matches {
-                let mut plan = entry.kernel.try_clone()?;
-                plan.bits = plan.bits.checked_add(data_bits)?;
+                let bits = entry.kernel.bits.checked_add(data_bits)?;
                 self.stats.hits = self.stats.hits.saturating_add(1);
+                if below.is_some_and(|below| bits >= below) {
+                    return None;
+                }
+                let mut plan = entry.kernel.try_clone()?;
+                plan.bits = bits;
                 return Some(plan);
             }
             candidate = next;
@@ -132,6 +141,9 @@ impl HeaderPlanCache {
         )?;
         let bits = plan.bits.checked_add(data_bits)?;
         self.insert(fingerprint, exhaustive, rle_mask, &plan);
+        if below.is_some_and(|below| bits >= below) {
+            return None;
+        }
         plan.bits = bits;
         Some(plan)
     }
