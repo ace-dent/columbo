@@ -9,7 +9,7 @@ means Columbo is larger. A guard failure means only that the build did not
 reproduce an older Columbo result; its output can still be much smaller than
 DeflOpt's, Defluff's or deft4j's.
 
-The 10 November 2026 entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
+The 20 November 2026 entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
 their evidence; older ones are summarized under
 [Earlier refreshes](#earlier-refreshes), and their full text is in this file's
 Git history.
@@ -37,6 +37,112 @@ Conventions:
   floors for the latest 100 unique `(format, source)` identities; a recurring
   file is deduplicated on insertion.
 - Private machine-readable states live under `work/`, which Git ignores.
+
+<a id="unstarted-kept-candidates-20-november"></a>
+
+## Unstarted kept candidates on 20 November 2026
+
+### Starting state
+
+The APNG reports of 20 November come from `8e28a1d4…` (`f921d47`). Against
+the states of 5 November from `44db3bba…` (`f37b2a9`):
+
+| Benchmark | Result |
+| --- | --- |
+| APNG Max, 2,431 rows | No misses; 1,051 smaller, 994 larger, 386 identical; net −21,221 bytes / −169,963 bits; time per row +0.8% |
+| APNG Default, 2,431 rows | Identical; Columbo time −3% |
+| DeflOpt, timed deft4j and Defluff | Not rerun; the reports of [10 November](#stage-grace-10-november) stand, with the same strict-policy floors |
+
+A quiet recheck at the benchmark allowance left eight stickers behind their
+5 November sizes. A bracket of five builds from `f37b2a9` to `f921d47`, two
+passes each from a quiet start, separated their causes.
+
+### Causes
+
+- **Host state.** Six of the eight overlap on every build:
+  `239140_100496…png` gives 883 and 752 bytes below deft4j on `f37b2a9` and
+  883 and 800 on `f921d47`, and `3543350_395377…png` gives 478 and 428 on
+  every build. The first recheck had started just after a busy spell.
+- **Unstarted kept candidates.** From `7bfd336` on, `805940_153603…png` ends
+  about 135 bytes larger (2,094 bytes below deft4j on `f37b2a9` and
+  `f3c1cce`, 1,954–1,964 on the later builds) and `2640280_257833…png` about
+  650 (12,449–12,540 against 11,774–11,818). The first run of each frame is
+  the same on both sides. `7bfd336` shares the file's grace across the
+  parallel frames instead of reserving one second per frame, which had left
+  time to rerun timed-out frames: `f3c1cce` reran 41 of 96 timed-out frames,
+  `7bfd336` none. A short rerun can end well below a long first run: one
+  frame's 150 ms rerun closes at 74,419 bits, its 3–4 second first run at
+  74,765. In the long run source max (M12) replaces the floor lineage, which
+  M14 keeps. M14 starts the finish of a kept candidate only under the terminal
+  G0, and in an `ApngMax` frame the incumbent's finish uses the whole 1/20
+  terminal share, so the floor lineage is never finished and about 0.6
+  seconds of the frame's grace goes unused. The short rerun never reaches
+  source max and closes the floor lineage as its incumbent.
+- **Reference misses.** Unchanged
+  [strict-policy floors](#reference-misses-30-september).
+
+### Accepted change
+
+M14 now closes each kept candidate whose finish could not start, as the
+oldest, together with those the sweeps replaced: with the tree floors under
+every Max policy, then with R1c and R13–R18 under a deadline that lets no
+route start, in a stream that owns its time as before and now also in an
+`ApngMax` frame. A deadline just before the route that replaced such a
+candidate would have handed it to those steps, so a longer run keeps what a
+shorter run would reach. The closes are linear finalization after the
+endpoints are complete, so they can only lower the result. An `ApngMax`
+frame's hard stop is its slice plus its share of the file's grace, so the
+closes stay within the file's budget
+([routes and methods](routes-and-methods.md#m14-replaced-candidate-close)).
+
+| Check | Result |
+| --- | --- |
+| `805940…` and `2640280…`, three passes, against `f37b2a9` and `f921d47` | Below `f37b2a9` in every pass: `805940…` 2,113–2,130 bytes below deft4j (`f37b2a9` 2,093–2,094, `f921d47` 1,950–1,972), `2640280…` 12,781–13,123 (12,448–12,449 and 11,752–11,938). Wall 24.8 and 24.3 seconds against `f921d47`'s 24.0 and 22.3, within the hard stops of 27.4 and 25.2 seconds; CPU +3% and +18% |
+| 127 APNG rows, every 25th sticker (98) and the 29 deft4j APNGs, against `f921d47` | 80 smaller, 21 larger, 26 identical; net −1,305 bytes / −10,470 bits, of which the stickers −1,031 and the deft4j APNGs −274; wall +1.2%, CPU +2.2%. `animation_icos4d.ref.png` −126 bytes, `MediaWiki-2020-large-icon-spinning.png` −103 |
+| The 21 larger APNG rows and `Cookies.png`, two more passes | Net −28 and −37 bytes; no row is larger by more than 2.5 bytes on average, while `f921d47`'s own runs of one row span up to 31 bytes (`crown_anim_225.png`) |
+| 75 deadline-bound DeflOpt and timed deft4j rows (71 PNG, 3 ZIP, 1 GZIP) | 7 smaller, 1 larger, 67 identical; net −64 bytes / −523 bits; wall +0.5%. `interlaced_rgba_16_should_be_rgb_8.png` −47 bytes; `Cookies.png` +6 bits at equal bytes, then +1 and 0 bytes in the reruns |
+| 92 early-finishing rows (90 PNG, 2 ZIP) | Identical; wall and CPU within 0.1% |
+| Hundred-file guard | 99 of 100: Psyduck stays 1 bit above, as before |
+| Default | Unchanged: Default keeps no replaced candidates and returns before M14 |
+
+Rust tests, including the private corpus, passed in release and debug modes,
+with formatting, all-target Clippy with warnings denied and rustdoc. A unit
+test covers which policies finalize replaced candidates. The shipped
+executable is unchanged at 1,040,928 bytes.
+
+### The other larger rows
+
+Of the 991 APNG Max rows larger than on 5 November, every one used its whole
+allowance: none of the 54 rows that finished early grew, and each allowance
+band, from 10 seconds to over 80, is smaller in total. On 21 November the 29
+largest of them, 60 to 728 bytes larger in the report, were rerun from a quiet
+start with `f37b2a9` and `96ba1df`, which carries this change: 27 smaller,
+one identical and one larger; net −2,558 bytes / −20,559 bits, wall +2.7%.
+
+The larger row, `1038300_116096…png` at 27 seconds, is about 50 bytes larger
+in three passes (`f37b2a9` 292,136–292,157 bytes, `96ba1df` 292,187–292,188).
+The builds up to `aee420c` give 292,135–292,157 bytes and `04614f1`
+292,188–292,203, which places the step at the deferred split refinements
+([routes and methods](routes-and-methods.md#splitting-blocks)). More time
+reaches the same result: at 54 seconds both builds give 292,134 bytes, and at
+108 seconds `aee420c` gives 292,091 and `96ba1df` 292,092. A deadline now
+cuts the refinements last, which is the trade `04614f1` made for its net gain,
+so it was kept.
+
+### Not changed
+
+- The reference misses, all strict-policy floors.
+- The six host-state stickers, which overlap on every build.
+- `054-Psyduck-1.png`, as on [10 November](#stage-grace-10-november).
+- The CPU of the parallel frames. From `7bfd336` each frame's longer share of
+  the file's time raised the CPU of the bracket's eight stickers by 15%; the
+  wall time stays within the file's allowance.
+- A first candidate gave the unstarted kept candidates only the tree floors,
+  as for the other shared policies. It left both stickers where `f921d47`
+  ends: `805940…` 1,963 bytes below deft4j against 1,972, `2640280…` 11,895
+  against 11,858.
+
+Artifacts: `work/benchmark-fix-20261120/`.
 
 <a id="stage-grace-10-november"></a>
 

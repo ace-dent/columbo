@@ -217,6 +217,21 @@ impl DefaultFloor {
         matches!(self, Self::Complete | Self::CompleteThenBounded)
     }
 
+    /// Whether M14 may give replaced candidates the finishing steps that need
+    /// no route start (R1c, R13–R18) until the stream's own hard stop. An
+    /// `ApngMax` frame's grace is its share of the file's, so its hard stop
+    /// stays within the file's budget. In the parallel phase each frame's slice
+    /// is fixed before its lane starts, so finishing takes no other frame's
+    /// search time; the serial schedule for larger files and the reclaim pass
+    /// set later slices from the clock, which loses them at most that share.
+    /// Container members run serially from the clock, so they keep the floors.
+    fn finalizes_replaced_candidates(self) -> bool {
+        matches!(
+            self,
+            Self::Complete | Self::CompleteThenBounded | Self::ApngMax
+        )
+    }
+
     /// Whether relaxed mode's strict floor may start once the relaxed run has
     /// ended. A stream that shares a container's time, or refines a floor its
     /// caller already keeps, needs time left: with its allowance spent it

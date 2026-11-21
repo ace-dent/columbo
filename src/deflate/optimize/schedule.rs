@@ -2382,8 +2382,10 @@ fn finish_terminal_searches(
         improve_with_terminal_tree_floors(source, options, terminal_work, progress, candidate)?;
     let mut finished = finish_closed_candidate(context, deadlines, candidate)?;
     let mut swept = std::mem::take(&mut finished.replaced_parents);
-    for parent in parents.into_iter().rev() {
+    let mut unstarted = parents;
+    while let Some(parent) = unstarted.pop() {
         if !terminal_deadline.can_start_route() {
+            unstarted.push(parent);
             break;
         }
         let parent =
@@ -2395,16 +2397,19 @@ fn finish_terminal_searches(
     // The terminal sweeps keep each candidate a method that needs a route
     // start replaced: a deadline just before that method would have handed it
     // to the finishing steps that need none, R1c and R13–R18, and those are
-    // not monotone in their starting size. Each is closed with the tree floors
-    // first; a stream that owns its time then also gives each one those
-    // steps, newest first, under a deadline that lets no route start, since
-    // either close can end lower. The other policies stop at the floors: as for
-    // M10d, no container member, metadata stream or APNG frame may use time
-    // reserved for later streams. All of this is linear finalization until
-    // the hard stop after the endpoints are complete, so it can only make the
-    // result smaller; a tie keeps the endpoint.
+    // not monotone in their starting size. A parent whose finish could not
+    // start above is in the same position, since a deadline just before the
+    // route that replaced it would have handed it to those steps; the parents
+    // come first, as the oldest. Each candidate is closed with the tree floors
+    // first; a stream that owns its time, or an APNG Max frame, then also
+    // gives each one those steps, newest first, under a deadline that lets no
+    // route start, since either close can end lower. The other policies stop
+    // at the floors: as for M10d, no container member or metadata stream may
+    // use time reserved for later streams. All of this is linear finalization
+    // until the hard stop after the endpoints are complete, so it can only
+    // make the result smaller; a tie keeps the endpoint.
     let mut distinct: Vec<Candidate> = Vec::new();
-    for replaced in swept {
+    for replaced in unstarted.into_iter().chain(swept) {
         if replaced.data != finished.data && distinct.iter().all(|kept| kept.data != replaced.data)
         {
             distinct.push(replaced);
@@ -2423,7 +2428,7 @@ fn finish_terminal_searches(
         )?;
         finished.replace_if_smaller(closed);
     }
-    if context.default_floor.owns_terminal_stream_time() {
+    if context.default_floor.finalizes_replaced_candidates() {
         let finalization = terminal_deadline.finalization_only();
         for replaced in distinct.into_iter().rev() {
             if !terminal_work.can_finalize() {

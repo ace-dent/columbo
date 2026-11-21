@@ -352,6 +352,22 @@ fn compact_max_scheduling_follows_dependency_topology() {
     ] {
         assert!(!shared.owns_terminal_stream_time());
     }
+    for finalizing in [
+        DefaultFloor::Complete,
+        DefaultFloor::CompleteThenBounded,
+        DefaultFloor::ApngMax,
+    ] {
+        assert!(finalizing.finalizes_replaced_candidates());
+    }
+    for shared in [
+        DefaultFloor::Shared,
+        DefaultFloor::SharedExact,
+        DefaultFloor::ApngDefault,
+        DefaultFloor::Established,
+        DefaultFloor::MandatoryComplete,
+    ] {
+        assert!(!shared.finalizes_replaced_candidates());
+    }
     assert!(DefaultFloor::CompleteThenBounded.allows_parallel_source_follow_up());
     assert!(DefaultFloor::ApngMax.allows_parallel_source_follow_up());
     for serial in [

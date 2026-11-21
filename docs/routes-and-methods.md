@@ -2664,8 +2664,9 @@ sample of 25 PNGs at 60 seconds saved 244 bytes on 7 files; two files grew by
   ends with R18 just as Default does
   ([Floors and the Max guarantee](#floors-and-the-max-guarantee) gives what Max
   guarantees). D4's lineage gets it as part of its
-  finish. In Max, M14 then closes the candidates the sweeps replaced with the
-  same floors, and again after R1c and R13–R17 in a stream that owns its time
+  finish. In Max, M14 then closes the candidates the sweeps replaced, and the
+  kept candidates it could not finish, with the same floors, and again after
+  R1c and R13–R17 in a stream that owns its time or an `ApngMax` frame
   ([M14](#m14-replaced-candidate-close)).
 - **Eligible:** the gates of the two floors: mandatory work or a nonzero
   timeout; the compact floor's size, block, token and stored-block limits;
@@ -9057,7 +9058,7 @@ flowchart TD
     R18MAX --> M14FIN{"M14: next kept candidate, newest first,<br/>+ terminal G0"}
     M14FIN -- "Yes" --> M14FINRUN["Close it with the tree floors, finish it through R1–R18;<br/>keep the smaller endpoint, ties keep the earlier"]
     M14FINRUN --> M14FIN
-    M14FIN -- "No" --> SWEPT["Close each candidate that R1–R11 replaced in the sweeps<br/>with the tree floors, then, when the stream owns its time,<br/>with R1c and R13–R18, until the hard stop"]
+    M14FIN -- "No" --> SWEPT["Close each kept candidate not started and each that R1–R11<br/>replaced in the sweeps with the tree floors, then, when the stream<br/>owns its time or is an ApngMax frame, with R1c and R13–R18, until the hard stop"]
     SWEPT --> PICKMAX["Select the byte/meaningful-bit winner,<br/>including Default's final competitor,<br/>or the relaxed raw source"]
 ```
 
@@ -9603,9 +9604,9 @@ routes, and the full allowance for terminal work and for the timeout report.
 - **The full allowance governs:** the terminal tree floors on the final
   incumbent, the whole R1–R18 finish, M14's finish of each kept candidate,
   which starts under the full allowance's G0, and the linear-finalization closes
-  of the candidates the sweeps replaced. The timeout report reads the full
-  allowance too, so a primary yield is not a timeout and changes nothing for the
-  other streams of a container.
+  of the kept candidates it could not start and of those the sweeps replaced.
+  The timeout report reads the full allowance too, so a primary yield is not a
+  timeout and changes nothing for the other streams of a container.
 - **After a primary yield:** once the primary hard stop has passed but the full
   allowance can still start routes, M10d runs only the compact-split rescue, so
   exhaustive split pricing cannot spend the terminal share (code comment). Under
@@ -10244,17 +10245,20 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
   3. For each kept candidate, newest first, while terminal work's G0 allows:
      run the tree floors on it, finish it through R1–R18, and keep the smaller
      endpoint; a tie keeps the earlier one.
-  4. Close each distinct candidate that R1 or R1b–R11 replaced during any of
-     these finishes, as linear finalization until the full allowance's hard
-     stop: first each with the tree floors; then, in a stream that owns its
-     time (`Complete`, `CompleteThenBounded`), each again, newest first, with
-     the finishing steps that need no G0, R1c and R13–R17 followed by the tree
-     floors (R18), under a deadline that lets no route start. A strictly
-     smaller result replaces the endpoint; a tie keeps the endpoint.
+  4. Close each distinct kept candidate that step 3 could not start, as the
+     oldest, and each that R1 or R1b–R11 replaced during any of these
+     finishes, as linear finalization until the full allowance's hard stop:
+     first each with the tree floors; then, in a stream that owns its time
+     (`Complete`, `CompleteThenBounded`) or an `ApngMax` frame, each again,
+     newest first, with the finishing steps that need no G0, R1c and R13–R17
+     followed by the tree floors (R18), under a deadline that lets no route
+     start. A strictly smaller result replaces the endpoint; a tie keeps the
+     endpoint.
 - **Timing:** step 3 starts each candidate under the G0 of the deadline that
   governs terminal work: the full allowance with a G0t share, the primary
   deadline without one. The work inside a started step uses the full allowance,
-  as do steps 2 and 4.
+  as do steps 2 and 4. An `ApngMax` frame's full allowance is its slice plus
+  its share of the file's grace, so step 4 stays within the file's budget.
 - **Why:** neither the tree floors nor R1–R18 is monotone in its starting size,
   and a deadline just before any replacement would have handed the replaced
   candidate to the floors and finish of step 2. Finishing each kept
@@ -10321,10 +10325,26 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
     steps take the candidate it replaced to 114,556. The floors-only close
     still runs first, because the steps can also end higher: on
     `007-Squirtle.png` the ladder (R13) takes a replaced candidate to 1,739
-    bits, where the floors alone reach 1,738. The other policies keep only the
-    floors-only close, for the reason M10d leaves them out: no ZIP member, GZIP
-    member, metadata stream or APNG frame may use time reserved for later
-    streams.
+    bits, where the floors alone reach 1,738.
+  - A kept candidate that step 3 could not start is in the same position as
+    one the sweeps replaced: a deadline just before the route that replaced it
+    would have handed it to those same steps, which need no route start. In a
+    deadline-bound `ApngMax` frame the incumbent's finish uses the 1/20
+    terminal share, so step 3 rarely starts; in a long run source max (M12)
+    then replaces the floor lineage that a short run closes, and the long run
+    ends larger. On `805940_153603…png` and `2640280_257833…png` this made
+    the whole file about 135 and 650 bytes larger once the rerun of timed-out
+    frames stopped hiding it
+    ([20 November](benchmark-miss-regression-audit.md#unstarted-kept-candidates-20-november)).
+  - `ApngMax` frames take the finishing steps, unlike the other shared
+    policies. A frame's hard stop is its slice plus its share of the file's
+    grace. In the parallel phase each slice is fixed before its lane starts,
+    so the steps take no other frame's search time. The serial schedule for
+    larger files and the rerun of timed-out frames set later slices from the
+    clock, which loses those frames at most that grace share. The other
+    shared policies keep only the floors-only close, for the reason M10d
+    leaves them out: no ZIP member, GZIP member or metadata stream may use
+    time reserved for later streams.
 - **See:** [Floors and the Max guarantee](#floors-and-the-max-guarantee),
   [Late max sequence](#late-max-sequence).
 
