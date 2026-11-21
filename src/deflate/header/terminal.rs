@@ -3,8 +3,8 @@
 
 //! Terminal header methods on a finished block that Default and Max both run:
 //! strict distance completion (R1b), its relaxed counterpart (R19), the
-//! payload/header tradeoff (R2) and the literal/length span (R3). Each keeps
-//! the tokens and prices complete headers.
+//! payload/header tradeoff (R2) and its chain (R20), and the literal/length
+//! span (R3). Each keeps the tokens and prices complete headers.
 
 use super::{
     dynamic_bits, length_swap_delta, plan_for_trimmed_lengths_uncached, token_bits,
@@ -243,6 +243,36 @@ pub(crate) fn plan_payload_header_tradeoff(
     prices_left: &mut usize,
     stop: &mut SearchStop<'_>,
 ) -> Option<DynamicPlan> {
+    plan_payload_swaps(block, strict, prices_left, stop, false)
+}
+
+/// R2's round, then further rounds from each winning swap until a round
+/// finds nothing cheaper (R20, the payload/header chain).
+///
+/// Each swap changes the lengths and runs that the next swap's tax and
+/// transitions are measured against, so the best single swap is rarely
+/// where the search stops: a second Default run over Default's output kept
+/// finding one more swap per block, pass after pass. The first round charges
+/// the stream's shared price budget, as R2 does. Later rounds charge nothing:
+/// each prices at most two proposal lists, and only a round that saved at
+/// least one bit is followed by another, so their work is bounded by the
+/// bits they save.
+pub(crate) fn plan_payload_header_chain(
+    block: &crate::deflate::model::ParsedBlock,
+    strict: bool,
+    prices_left: &mut usize,
+    stop: &mut SearchStop<'_>,
+) -> Option<DynamicPlan> {
+    plan_payload_swaps(block, strict, prices_left, stop, true)
+}
+
+fn plan_payload_swaps(
+    block: &crate::deflate::model::ParsedBlock,
+    strict: bool,
+    prices_left: &mut usize,
+    stop: &mut SearchStop<'_>,
+    chain: bool,
+) -> Option<DynamicPlan> {
     if *prices_left == 0 || stop.reached() {
         return None;
     }
@@ -252,7 +282,7 @@ pub(crate) fn plan_payload_header_tradeoff(
     }
     let literal = &original.literal_lengths[..trim_literal(&original.literal_lengths)];
     let distance = &original.distance_lengths[..trim_distance(&original.distance_lengths)];
-    let data_bits = token_bits(&block.tokens, literal, distance)?;
+    let mut data_bits = token_bits(&block.tokens, literal, distance)?;
     let original_bits = dynamic_bits(data_bits, original)?;
     let mut best = None;
     let mut best_bits = original_bits;
@@ -269,42 +299,102 @@ pub(crate) fn plan_payload_header_tradeoff(
     let lengths = lengths.get_mut(..count)?;
     lengths[..literal.len()].copy_from_slice(literal);
     lengths[literal.len()..].copy_from_slice(distance);
-    for (offset, frequencies) in [
-        (0, &block.literal_frequencies[..literal.len()]),
-        (literal.len(), block.distance_frequencies.as_slice()),
-    ] {
-        if *prices_left == 0 || stop.reached() {
-            break;
+    let round = PayloadSwapRound {
+        block,
+        literal_count: literal.len(),
+        strict,
+    };
+    let Some((mut plan, mut swap)) =
+        round.best_swap(lengths, data_bits, &mut best_bits, Some(prices_left), stop)
+    else {
+        return best;
+    };
+    if !chain {
+        return Some(plan);
+    }
+    loop {
+        lengths.swap(swap.a, swap.b);
+        data_bits = data_bits.checked_add(swap.tax)?;
+        match round.best_swap(lengths, data_bits, &mut best_bits, None, stop) {
+            Some((next_plan, next_swap)) => (plan, swap) = (next_plan, next_swap),
+            None => return Some(plan),
         }
-        let Some(proposals) = payload_taxed_swap_proposals(lengths, offset, frequencies, stop)
-        else {
-            break;
-        };
-        for (_, tax, a, b) in proposals {
-            if *prices_left == 0 || stop.reached() {
+    }
+}
+
+/// A swap that won an R2 round: positions in the joined code lengths and the
+/// payload bits it adds.
+struct TaxedSwap {
+    a: usize,
+    b: usize,
+    tax: u64,
+}
+
+/// The fixed inputs of every R2 round on one block.
+struct PayloadSwapRound<'a> {
+    block: &'a crate::deflate::model::ParsedBlock,
+    literal_count: usize,
+    strict: bool,
+}
+
+impl PayloadSwapRound<'_> {
+    /// Price each proposed swap of `lengths` alone, at payload `data_bits`
+    /// plus its tax, and return the cheapest plan below `best_bits` with its
+    /// swap, lowering `best_bits` to it. With `prices_left`, each price is
+    /// charged to that budget and the round ends when it runs out.
+    fn best_swap(
+        &self,
+        lengths: &mut [u8],
+        data_bits: u64,
+        best_bits: &mut u64,
+        mut prices_left: Option<&mut usize>,
+        stop: &mut SearchStop<'_>,
+    ) -> Option<(DynamicPlan, TaxedSwap)> {
+        let literal_count = self.literal_count;
+        let mut best = None;
+        for (offset, frequencies) in [
+            (0, &self.block.literal_frequencies[..literal_count]),
+            (literal_count, self.block.distance_frequencies.as_slice()),
+        ] {
+            if prices_left.as_deref() == Some(&0) || stop.reached() {
                 break;
             }
-            lengths.swap(offset + a, offset + b);
-            *prices_left -= 1;
-            let plan = plan_for_trimmed_lengths_uncached(
-                &lengths[..literal.len()],
-                &lengths[literal.len()..],
-                data_bits.checked_add(tax as u64)?,
-                true,
-                0xff,
-            );
-            lengths.swap(offset + a, offset + b);
-            if let Some(plan) = plan {
-                if plan.bits < best_bits
-                    && (!strict || plan.has_strictly_compatible_huffman_codes())
-                {
-                    best_bits = plan.bits;
-                    best = Some(plan);
+            let Some(proposals) = payload_taxed_swap_proposals(lengths, offset, frequencies, stop)
+            else {
+                break;
+            };
+            for (_, tax, a, b) in proposals {
+                if prices_left.as_deref() == Some(&0) || stop.reached() {
+                    break;
+                }
+                let (a, b, tax) = (offset + a, offset + b, tax as u64);
+                let Some(payload) = data_bits.checked_add(tax) else {
+                    continue;
+                };
+                lengths.swap(a, b);
+                if let Some(left) = prices_left.as_deref_mut() {
+                    *left -= 1;
+                }
+                let plan = plan_for_trimmed_lengths_uncached(
+                    &lengths[..literal_count],
+                    &lengths[literal_count..],
+                    payload,
+                    true,
+                    0xff,
+                );
+                lengths.swap(a, b);
+                if let Some(plan) = plan {
+                    if plan.bits < *best_bits
+                        && (!self.strict || plan.has_strictly_compatible_huffman_codes())
+                    {
+                        *best_bits = plan.bits;
+                        best = Some((plan, TaxedSwap { a, b, tax }));
+                    }
                 }
             }
         }
+        best
     }
-    best
 }
 
 /// Try every legal HLIT from the trimmed minimum to 286, padding with zero

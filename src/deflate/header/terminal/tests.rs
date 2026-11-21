@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::deflate::header::plan_for_explicit_lengths;
-use crate::deflate::header::test_support::{literal_span_test_block, payload_tradeoff_test_block};
+use crate::deflate::header::test_support::{
+    literal_count_test_block, literal_span_test_block, payload_tradeoff_test_block,
+};
 use crate::deflate::huffman::{huffman_tree_shape_is_complete, make_lengths};
 use crate::deflate::model::{count_frequencies, Token};
 
@@ -116,6 +118,37 @@ fn positive_payload_swap_saves_more_in_the_header() {
     for (old, new) in parent.literal_lengths.iter().zip(&result.literal_lengths) {
         assert_eq!(*old == 0, *new == 0);
     }
+}
+
+#[test]
+fn payload_chain_repeats_swaps_from_each_winner_to_a_fixed_point() {
+    // From the 1,020-bit parent, R2's one swap per call ends at 1,019 bits,
+    // and each further call on its own result finds one more swap: 1,018,
+    // then 1,017. The chain makes all three in one call.
+    let mut block = literal_count_test_block(&[
+        14, 3, 2, 2, 10, 19, 16, 11, 7, 3, 16, 20, 17, 14, 10, 5, 5, 5, 4, 1, 2, 4, 1, 10,
+    ]);
+    let parent = block.original_dynamic.clone().unwrap();
+    let single =
+        plan_payload_header_tradeoff(&block, true, &mut 1024, &mut SearchStop::never()).unwrap();
+    assert_eq!(single.bits, 1019);
+    let mut budget = 1024;
+    let result =
+        plan_payload_header_chain(&block, true, &mut budget, &mut SearchStop::never()).unwrap();
+    assert_eq!((parent.bits, result.bits), (1020, 1017));
+    assert!(result.has_strictly_compatible_huffman_codes());
+    let mut old_lengths = parent.literal_lengths.clone();
+    let mut new_lengths = result.literal_lengths.clone();
+    old_lengths.sort_unstable();
+    new_lengths.sort_unstable();
+    assert_eq!(old_lengths, new_lengths);
+    // Only the first round charges the shared budget: one unchanged-tree
+    // price and at most 32 swaps per alphabet.
+    assert!(budget >= 1024 - 1 - 64);
+
+    // The result is a fixed point: another call finds nothing cheaper.
+    block.original_dynamic = Some(result);
+    assert!(plan_payload_header_chain(&block, true, &mut 1024, &mut SearchStop::never()).is_none());
 }
 
 #[test]

@@ -5,7 +5,8 @@
 //! (R1), the terminal methods R1b–R11, the boundary slide (R1c) and the
 //! finishing steps R13–R17. Max repeats the sweep while it improves (R12).
 //! Also the final header fit (R2–R5 after R18), the relaxed distance code
-//! (R19) and the parse cache that the methods share.
+//! (R19), the payload/header chain (R20) and the parse cache that the methods
+//! share.
 
 use crate::progress::Progress;
 use crate::{Options, Result};
@@ -18,7 +19,8 @@ use super::{
 };
 use crate::deflate::block::{reusable_original_bits, stored_block_bits};
 use crate::deflate::header::{
-    plan_literal_span, plan_payload_header_tradeoff, plan_rle_smoothed_tree_candidate,
+    plan_literal_span, plan_payload_header_chain, plan_payload_header_tradeoff,
+    plan_rle_smoothed_tree_candidate,
 };
 use crate::deflate::model::{
     DynamicPlan, ParsedBlock, ParsedStream, PlannedBlock, Representation, SourceBlockType, Token,
@@ -136,6 +138,7 @@ pub(super) enum TerminalHeaderSearch {
     StrictDistanceCompletion,
     RelaxedDistanceCode,
     PayloadTradeoff,
+    PayloadChain,
     LiteralSpan,
     JointTreeRle,
     SymbolSets,
@@ -171,6 +174,7 @@ impl TerminalHeaderSearch {
             Self::StrictDistanceCompletion => "Strict distance completion",
             Self::RelaxedDistanceCode => "Relaxed distance code",
             Self::PayloadTradeoff => "Payload/header tradeoff",
+            Self::PayloadChain => "Payload/header chain",
             Self::LiteralSpan => "Literal/length span",
             Self::JointTreeRle => "Joint tree/RLE",
             Self::SymbolSets => "Symbol set removal",
@@ -338,6 +342,12 @@ impl TerminalHeaderSearch {
                         )
                     }
                     Self::PayloadTradeoff => plan_payload_header_tradeoff(
+                        block,
+                        options.strict,
+                        &mut budget.header_prices,
+                        stop,
+                    ),
+                    Self::PayloadChain => plan_payload_header_chain(
                         block,
                         options.strict,
                         &mut budget.header_prices,
@@ -1113,6 +1123,33 @@ pub(super) fn refine_with_relaxed_distance_codes(
     }
     refine_with_terminal_header_search_cached(
         TerminalHeaderSearch::RelaxedDistanceCode,
+        candidate,
+        options,
+        decoded_limit,
+        identity,
+        &mut SearchStop::never(),
+        &mut TerminalParseCache::default(),
+    )
+}
+
+/// The payload/header chain (R20): R2 repeated from each winning swap until
+/// a round finds nothing cheaper, on a candidate that every route has
+/// finished, after R19. Returns the rewrite only when it is strictly smaller.
+///
+/// R2 elsewhere keeps its single round. Chained in the sweep or in a header
+/// fit, the deeper fit left R4, R5, the tree finish and the token replay
+/// less to find, and four of 365 raw streams ended up to 9 bytes larger. Last, it redirects nothing, so no output can grow. Like R19, no
+/// deadline skips it: its first round has R2's price budget, and each later
+/// round follows one that saved a bit. Max applies it to its own result and
+/// to each Default endpoint it keeps, so Max can still compare with Default.
+pub(super) fn refine_with_payload_header_chain(
+    candidate: &Candidate,
+    options: &Options,
+    decoded_limit: u64,
+    identity: StreamIdentity,
+) -> Result<Option<Candidate>> {
+    refine_with_terminal_header_search_cached(
+        TerminalHeaderSearch::PayloadChain,
         candidate,
         options,
         decoded_limit,

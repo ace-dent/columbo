@@ -17,7 +17,7 @@ changes, why that saves bits, and how to price, verify and schedule the result.
 For Columbo itself, it is the authority on production routing: the format,
 topology, work, memory, mode and deadline gates that decide which optional
 routes build complete candidates. Code comments and other documents cite its
-labels (R1–R19, D1–D4, M0–M15, G0, G0t, S0) and its anchors.
+labels (R1–R20, D1–D4, M0–M15, G0, G0t, S0) and its anchors.
 
 The code under [`src/`](../src/) is the ground truth. Where this document and
 the code disagree, the code is right and the document needs fixing.
@@ -56,7 +56,7 @@ Reading notes:
   15-bit and 7-bit code-length limits. Every other bound is one Columbo chose to
   limit work, memory or time, not a format limit.
 - Each exact gate or bound is written in one place, and other sections link to
-  it. R1–R19 and D1–D4 keep theirs in their Part 2 entry, under "Columbo's gates
+  it. R1–R20 and D1–D4 keep theirs in their Part 2 entry, under "Columbo's gates
   and bounds", except R12, whose rule is in
   [Sweep repetition (R12)](#sweep-repetition-r12). G0, G0t, M0–M15, S0 and the
   replay limits are in the [route-gate reference](#route-gate-reference), and
@@ -356,10 +356,11 @@ Routes and modes:
   route (M2), source max and compact proven feedback (M3). `Complete` and
   `MandatoryComplete` have no bounded phase
   ([Raw-stream route tree](#raw-stream-route-tree)).
-- **Terminal methods**: R1–R19, bounded passes applied to a complete incumbent
-  after the main search. R19 is outside the finish: relaxed mode runs it once,
-  on the candidate that every route has finished
-  ([Relaxed distance code (R19)](#relaxed-distance-code-r19)).
+- **Terminal methods**: R1–R20, bounded passes applied to a complete incumbent
+  after the main search. R19 and R20 are outside the finish: they run once, on
+  the candidate that every route has finished, R19 in relaxed mode only
+  ([Relaxed distance code (R19)](#relaxed-distance-code-r19),
+  [Payload/header chain (R20)](#payloadheader-chain-r20)).
 - **Sweep**: one ordered pass of the terminal methods R1, R1b, R2–R11 (Default
   skips R6–R11), R1c, R13, R14 and R15. R12 is the rule that repeats the sweep
   in Max, not a member of it ([Sweep repetition (R12)](#sweep-repetition-r12)).
@@ -1870,7 +1871,7 @@ Columbo's earlier C implementation, and **Columbo Rust** behavior added in the
 Rust version. "As labeled in source" means the code names each primitive's
 origin where it is defined.
 
-The terminal methods R1–R19 close the second table in label order; the
+The terminal methods R1–R20 close the second table in label order; the
 [terminal sweep order](#terminal-sweep-order) gives the order in which they run.
 
 ### Speed legend
@@ -1977,6 +1978,7 @@ The terminal methods R1–R19 close the second table in label order; the
 | [Terminal token replay (R17)](#terminal-token-replay-r17) | Replays the Default extended token floor on finished dynamic blocks with their final codes, so re-cut or merged blocks get token search. | Both | 🟡 | **DeflOpt**-style table replay; **Columbo** floor and placement |
 | [Late tree floor (R18)](#late-tree-floor-r18) | Runs the terminal tree floors once more after R17, so blocks the finish cut, merged or re-spelled, and APNG Default frames, get them. | Both | 🟡 | **Columbo** placement of the existing tree floors |
 | [Relaxed distance code (R19)](#relaxed-distance-code-r19) | Gives each dynamic block that uses at most one distance symbol the cheapest of no codes, one 1-bit code and the strict completions, on the selected candidate. | Both; Relaxed | 🟢 | RFC 1951 forms; **Columbo** |
+| [Payload/header chain (R20)](#payloadheader-chain-r20) | Repeats R2 from each winning swap until no swap saves, once, on the selected candidate. | Both | 🟡 | **Columbo** |
 
 ### Structural and max routes
 
@@ -2750,6 +2752,87 @@ candidate: 1–2 bits on 27% of the 6,000 synthetic streams, 6 bytes on one of
 Provenance: RFC 1951's single and empty distance codes; **Columbo** selection
 and placement.
 
+### Payload/header chain (R20)
+
+🟡 Default and Max · terminal method ·
+[`src/deflate/header/terminal.rs`](../src/deflate/header/terminal.rs),
+[`src/deflate/optimize/terminal.rs`](../src/deflate/optimize/terminal.rs),
+[`src/deflate/optimize/schedule.rs`](../src/deflate/optimize/schedule.rs)
+
+R20 runs the [payload/header tradeoff (R2)](#payloadheader-tradeoff-r2) once
+more on the candidate that every route has finished, and repeats it from each
+winning swap until a round finds nothing cheaper. R2 itself applies the best
+single swap to the parent and stops. A swap changes the lengths and runs that
+the next swap's tax and transitions are measured against, so after one swap
+there is often another: running Default again on Default's own output kept
+finding one more R2 swap per block, pass after pass.
+
+**How it works**
+
+1. On the selected candidate, after R19 in relaxed mode, run R2's round on
+   each dynamic block: re-price the unchanged lengths, then price each
+   proposed swap alone.
+2. If a swap won, make its lengths the parent, add its tax to the payload, and
+   run another round of proposals from them.
+3. Repeat while a round finds a plan strictly below the block's best so far.
+
+**Acceptance.** Kept only if the whole re-emitted stream is strictly smaller.
+Nothing runs after it, so it redirects no search and no output grows.
+
+**Pitfalls and lessons.**
+
+- Placement decides the result, as for R14 and R16. Chaining R2 wherever it
+  runs (in the sweep, the closing header fit and the `ApngDefault` fit) won
+  more bits early but left R4, R5, the tree finish, the token replay and the
+  late tree floor less to find: 4 of 365 raw streams ended 1–9 bytes larger,
+  17 of 1,052 PNGs 20 bytes in all, 3 of 120 APNGs 9 bytes. As the last step,
+  the chain saved more in every set and grew nothing.
+- The first round is R2's round on the finished candidate, so it charges R2's
+  1,024-price budget. Later rounds charge nothing, because only a round that
+  saved at least one bit is followed by another: the extra work is bounded by
+  the bits saved.
+- Origin: [issue 14](https://github.com/ace-dent/columbo/issues/14) asked for
+  Default to repeat until a run saves nothing. On 177 corpus files, passes
+  after the second still saved 1,264 bytes for 2.56 times the first pass's
+  instructions, and from the third pass on R2 alone won 69–100% of each pass's
+  bits. On `sample_32-deft4j-t2s.png`, R2 was the only winner in passes 4–10,
+  4–13 bits each time. With R20, one pass on that sample saved 1,689 bytes
+  more, and passes 3–10 found 99 bytes instead of 1,264; a second run's
+  remaining gain is mostly a re-plan of the finished blocks.
+- APNG frames gain most: `ApngDefault` runs R2 once, after R18, and its frames
+  are small streams in R2's size class.
+- Skipping R20 when R2 last found nothing on the same candidate covers at most
+  0.03–0.16% of stream time: usually R4, R5 or the finish changed the codes
+  after the last R2, so R20 has to price again. Not built.
+
+**Measured.** Against `05058f8`, Default at the 180-second allowance: 101
+bytes on 33 of 365 raw streams, 326 bytes on 88 of 1,052 PNGs, 6,149 bytes on
+106 of 120 APNGs, 2,087 bytes on 69 of 202 GZIP, zlib, ZIP and APNG files, and
+118 bytes on 34 of 381 relaxed inputs, none larger. CPU +2.3% on raw streams,
++0.0% on PNGs, +4.9% on APNGs, +2.9% on containers and +1.3% on relaxed
+inputs. A Max sample of 25 PNGs at 60 seconds, all deadline-bound, stayed no
+larger than Default on every file; its four losses in the loaded paired run
+were identical when rerun alone.
+[Validation](research/payload-header-chain-validation.md).
+
+**Columbo's gates and bounds**
+
+- **Runs:** in both modes, once, on the candidate selected after every route
+  and comparison, after R19 and before the relaxed source fallback. In Max it
+  also runs on Default's complete and slid endpoints, and each result stays a
+  final competitor, so Max does not trail the Default result that R20
+  finished. The exact Default endpoint and the strict floor get it as well.
+- **Eligible:** R2's: dynamic blocks; in strict mode the parent must be
+  strictly compatible; ≤128 parsed blocks; candidate compressed size and stream
+  decoded size each ≤128 KiB with Default options, ≤1 MiB with Max's.
+- **Bounds:** R2's on the first round: ≤32 proposals per alphabet, tax 1–18
+  bits, ≤1,024 header prices per stream shared across blocks. Later rounds
+  continue only after a round that saved at least one bit. Like R19, it is
+  finalization that no deadline skips.
+- **After a win:** nothing.
+
+Provenance: **Columbo**.
+
 ### Dynamic header encoding
 
 🔴 Default and Max · header planner ·
@@ -2949,7 +3032,9 @@ so this win is in meaningful bits only.
   payload, the run-length spelling and the code-length code.
 - R2 tries one swap per block and no combinations;
   [R8 and R9](#code-length-rotations-and-coupled-swaps-r8-r9) add rotations and
-  coupled swaps in Max.
+  coupled swaps in Max. The [payload/header chain (R20)](#payloadheader-chain-r20)
+  repeats R2 from each winning swap, but only on the finished candidate:
+  chained here, the deeper fit left the later methods less to find.
 - The unchanged-tree re-price alone found 46 bits on 21 streams.
 - R1b–R5 share one size class. Max allows them up to 1 MiB, because a small
   header problem should not become ineligible only because an unrelated block
@@ -8708,8 +8793,9 @@ the relaxed-mode check in step 15 do work; every other step runs only in Max.
     closes of sweep-replaced candidates. Default then finishes the D4 lineage.
 15. Max's exact policies compare Default's slid final competitor, or its
     first-route cut when smaller. Relaxed mode then runs R19 on the result, and
-    in Max on Default's endpoints too; the source is kept unless the result is
-    strictly smaller; and the strict floor competes last
+    both modes the payload/header chain (R20), in Max on Default's endpoints
+    too; the source is kept unless the result is strictly smaller; and the
+    strict floor competes last
     ([Strict and relaxed output](#strict-and-relaxed-output)).
 16. Max only, above every container: while the pass changed the file and time
     remains, the whole file runs again from its own output
@@ -9168,6 +9254,13 @@ closes it at the end; candidates that R1c and R13–R17 replace are not kept
 ([Shared terminal rules](#shared-terminal-rules),
 [M14: replaced-candidate close](#m14-replaced-candidate-close)).
 
+**After every route.** Both modes then run, once, on the candidate that every
+route and comparison selected: the relaxed distance code (R19), in relaxed mode
+only, then the payload/header chain (R20). Max also runs both on each Default
+endpoint it keeps, so it compares with Default's finished form
+([Relaxed distance code (R19)](#relaxed-distance-code-r19),
+[Payload/header chain (R20)](#payloadheader-chain-r20)).
+
 **Max's mandatory Default endpoints.** Under `Complete`, `CompleteThenBounded`,
 `SharedExact` and `ApngMax`, Max builds Default's finish without a deadline but
 splits it into two candidates, and only the first then gets the timed R6–R9:
@@ -9424,6 +9517,7 @@ terminal methods and S for the source-max state order
 | R17 | Terminal token replay | Both modes | After R16; under `ApngDefault` also after R14 following a late R5 win | [Terminal token replay (R17)](#terminal-token-replay-r17) |
 | R18 | Late tree floor | Both modes | Last in every finish, except that `ApngDefault` runs R2–R5 after it | [Late tree floor (R18)](#late-tree-floor-r18) |
 | R19 | Relaxed distance code | Both modes; relaxed only | Once, on the candidate every route has finished | [Relaxed distance code (R19)](#relaxed-distance-code-r19) |
+| R20 | Payload/header chain | Both modes | Once, after R19, on the candidate every route has finished | [Payload/header chain (R20)](#payloadheader-chain-r20) |
 | S0 | Source-max state order | Max, `CompleteThenBounded` | Set after M3; read by later source-max starts | [S0](#s0-source-max-state-order); [method](#source-max-route) |
 
 ### Shared terminal rules

@@ -41,7 +41,12 @@ pub(crate) fn literal_span_test_block() -> ParsedBlock {
 /// A small literal-only block where spending three payload bits saves four
 /// header bits, even after a full header search on the unchanged tree.
 pub(crate) fn payload_tradeoff_test_block() -> ParsedBlock {
-    let counts = [14, 6, 9, 7, 13, 8, 3, 13, 15, 5, 2, 4, 1, 3, 10, 3];
+    literal_count_test_block(&[14, 6, 9, 7, 13, 8, 3, 13, 15, 5, 2, 4, 1, 3, 10, 3])
+}
+
+/// A literal-only block in which byte value `i` occurs `counts[i]` times,
+/// coded with zlib-style lengths and a two-symbol distance code.
+pub(crate) fn literal_count_test_block(counts: &[usize]) -> ParsedBlock {
     let plain: Vec<u8> = counts
         .iter()
         .enumerate()

@@ -82,8 +82,8 @@ use source_routes::{
 };
 use terminal::{
     improve_with_closing_header_fit, improve_with_final_header_fit,
-    improve_with_terminal_searches_noting_fit, refine_with_relaxed_distance_codes,
-    TerminalParseCache,
+    improve_with_terminal_searches_noting_fit, refine_with_payload_header_chain,
+    refine_with_relaxed_distance_codes, TerminalParseCache,
 };
 use tree_floor::{improve_with_terminal_tree_floors, refine_with_compact_balanced_tree_floor};
 

@@ -6,7 +6,10 @@ Date: 6 September 2026. Baseline: `ee6ff1d` with its committed original-match
 restoration implementation. **Accepted and implemented** as the bounded R2
 terminal pass;
 [the route catalog](../routes-and-methods.md#payloadheader-tradeoff-r2)
-describes the current method.
+describes the current method. The one-swap limit below still holds for R2;
+since 21 November 2026 the payload/header chain (R20) repeats R2 from each
+winning swap on the finished candidate
+([validation](payload-header-chain-validation.md)).
 
 ## Why it saves bits
 
