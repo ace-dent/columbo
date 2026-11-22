@@ -123,10 +123,11 @@ pub(super) struct CompleteDefaultFloor {
     /// The complete Default endpoint, which R6–R9 may strengthen within the
     /// Max allowance.
     pub(super) complete: Candidate,
-    /// Default's exact endpoint when it differs from `complete` (after its
+    /// Default's exact endpoint, kept only as a final competitor: after its
     /// final R1c, R13–R18 and, for [`HeaderFit::AfterTreeFloors`], R2–R5, or
-    /// with R1b), kept only as a final competitor; or Default's endpoint after
-    /// a deadline during its first route, when that is smaller.
+    /// with R1b, when that differs from `complete`; otherwise a bytes-only
+    /// copy of `complete` before R6–R9; or Default's endpoint after a deadline
+    /// during its first route, when that is smaller.
     pub(super) slid: Option<Candidate>,
     /// When asked for, a copy of the exact endpoint Default itself selects,
     /// taken before the Max-only R6–R9 strengthen `complete`.
@@ -434,6 +435,7 @@ pub(super) fn build_complete_default_floor(
     if first_route_cut.is_strictly_smaller_than(slid.as_ref().unwrap_or(&complete)) {
         slid = Some(first_route_cut);
     }
+    keep_default_endpoint(&mut slid, &complete)?;
     // R6–R9 run under the caller's Max allowance, not as mandatory work.
     for search in [
         TerminalHeaderSearch::AlphabetBoundaries,
@@ -458,6 +460,26 @@ pub(super) fn build_complete_default_floor(
         slid,
         exact,
     })
+}
+
+/// Keep Default's endpoint, bytes only, as Max's final competitor when `slid`
+/// holds none.
+///
+/// Default closes its endpoint with R19 and R20, which are not monotone in
+/// their starting size: R6–R9, or a later Max route, can make `complete`
+/// smaller and leave it closing larger than Default's endpoint. Max closes
+/// this copy as Default does and compares it last, so it does not end above
+/// Default.
+fn keep_default_endpoint(slid: &mut Option<Candidate>, complete: &Candidate) -> Result<()> {
+    if slid.is_some() {
+        return Ok(());
+    }
+    let mut data = Vec::new();
+    data.try_reserve_exact(complete.data.len())
+        .map_err(|_| Error::allocation("Default endpoint"))?;
+    data.extend_from_slice(&complete.data);
+    *slid = Some(Candidate::from_bytes(data, complete.bits, complete.route));
+    Ok(())
 }
 
 /// Default's endpoint when its deadline passes during its first route (the
@@ -508,7 +530,7 @@ pub(super) fn build_complete_apng_default_floor_candidate(
     };
     let initial = build_apng_default_candidate(source, &floor_options, &mut SearchStop::never())?;
     let mut parse_cache = TerminalParseCache::default();
-    let (mut complete, slid) = finish_complete_default_lineages(
+    let (mut complete, mut slid) = finish_complete_default_lineages(
         source,
         &floor_options,
         progress,
@@ -516,6 +538,7 @@ pub(super) fn build_complete_apng_default_floor_candidate(
         initial,
         HeaderFit::AfterTreeFloors,
     )?;
+    keep_default_endpoint(&mut slid, &complete)?;
     for search in [
         TerminalHeaderSearch::AlphabetBoundaries,
         TerminalHeaderSearch::HeaderTree,

@@ -661,6 +661,48 @@ fn one_pass_closes_repeated_deflopt_defluff_feedback() {
 }
 
 #[test]
+#[ignore = "requires the private tests/fixtures corpus"]
+fn max_closes_defaults_own_endpoint() {
+    // Max's R6–R9 took Default's endpoint 2–6 bits lower on these streams,
+    // and R20 then closed that parent 1–4 bits above Default's result.
+    for file in [
+        "png/css-ig-net/unlocked.png",
+        "png/css-ig-net/x.png",
+        "png/small/ODF_spreadsheet_128x128.png",
+    ] {
+        let input = png_raw_deflate(&corpus_file(file));
+        let default_options = Options {
+            timeout: Duration::from_secs(10),
+            ..Options::default()
+        };
+        let default =
+            optimize_raw_prefix_with_floor(&input, &default_options, 1 << 20, DefaultFloor::Shared)
+                .unwrap();
+        let max_options = Options {
+            exhaustive: true,
+            timeout: Duration::from_secs(2),
+            ..Options::default()
+        };
+        let maximum = optimize_raw_prefix_with_floor(
+            &input,
+            &max_options,
+            1 << 20,
+            DefaultFloor::CompleteThenBounded,
+        )
+        .unwrap();
+        assert!(
+            !is_strictly_better(
+                default.data.len(),
+                default.info.deflate_bits,
+                maximum.data.len(),
+                maximum.info.deflate_bits,
+            ),
+            "{file}"
+        );
+    }
+}
+
+#[test]
 fn zero_budget_max_floors_retain_their_exact_default_endpoint() {
     for strict in [true, false] {
         let default_options = Options {

@@ -1542,6 +1542,11 @@ can, and it may replace that result only by winning against it:
   uniform distance tree changes the header that R2–R9 start from and can lead
   them to a worse fixed point
   ([strict completion as a final competitor](benchmark-miss-regression-audit.md#strict-completion-as-a-final-competitor)).
+  When neither applies, a bytes-only copy of the endpoint, taken before R6–R9,
+  is the final competitor: Default closes its endpoint with R19 and R20, which
+  are not monotone in their starting size, so a parent that R6–R9 or a later
+  Max route made smaller can close larger than Default's endpoint does
+  ([Payload/header chain (R20)](#payloadheader-chain-r20)).
 - **Default's first-route cut.** When Default's deadline passes during its first
   route, the ordinary planner, no later route can start: Default skips D1, D2,
   R1–R5, D4 and the route families, and runs D3, the tree floors and its finish
@@ -2822,6 +2827,11 @@ were identical when rerun alone.
   also runs on Default's complete and slid endpoints, and each result stays a
   final competitor, so Max does not trail the Default result that R20
   finished. The exact Default endpoint and the strict floor get it as well.
+  The slid endpoint is always Default's own endpoint, kept bytes only when
+  nothing else holds it: R20 is not monotone in its starting size, and on 3 of
+  957 DeflOpt-corpus PNGs Max's R6–R9 took the endpoint 2–6 bits lower and R20
+  then closed it 1–4 bits above Default's result. Under `CompleteThenBounded`
+  the complete endpoint joins the incumbent early and is not closed on its own.
 - **Eligible:** R2's: dynamic blocks; in strict mode the parent must be
   strictly compatible; ≤128 parsed blocks; candidate compressed size and stream
   decoded size each ≤128 KiB with Default options, ≤1 MiB with Max's.
@@ -9270,8 +9280,10 @@ splits it into two candidates, and only the first then gets the timed R6–R9:
 - Default's exact endpoint: R1, R1b, R2–R5, R1c, up to two R13–R15 passes
   (stopping after a pass with no win), R16 with its R1c and R15, R17 and R18. It
   is kept as a final competitor when R1b won, or when it is strictly smaller
-  than the parent before R6–R9, and it is compared only after Max's own terminal
-  stage, so it never becomes the parent of Max's terminal searches.
+  than the parent before R6–R9; otherwise a bytes-only copy of the parent taken
+  before R6–R9 is, since that is then Default's endpoint. It is closed with R19
+  and R20 and compared only after Max's own terminal stage, so it never becomes
+  the parent of Max's terminal searches.
 - Default's first-route cut, except under `ApngMax`: D3 and the tree floors on
   the ordinary planner's candidate, then Default's closing sweep and R18 under a
   deadline that lets no route start and never stops finalization, so only R1c

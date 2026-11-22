@@ -577,10 +577,11 @@ struct DefaultEndpoints {
     /// routes; under `Complete`, which builds it there, after Max's later
     /// routes and before the terminal searches.
     complete: Option<Candidate>,
-    /// Default's exact endpoint where it differs from `complete` (after its
-    /// final R1c, R13–R18 and, for [`HeaderFit::AfterTreeFloors`], R2–R5, or
-    /// with R1b). It is compared only after Max's terminal searches, so it
-    /// never becomes their parent.
+    /// Default's exact endpoint (after its final R1c, R13–R18 and, for
+    /// [`HeaderFit::AfterTreeFloors`], R2–R5, or with R1b; otherwise a
+    /// bytes-only copy taken before R6–R9 strengthen `complete`). It is
+    /// closed with R19 and R20 as Default closes it and compared only after
+    /// Max's terminal searches, so it never becomes their parent.
     slid: Option<Candidate>,
     /// Under `SharedExact`, a copy of the endpoint Default itself selects,
     /// which the caller receives beside Max's result.
@@ -742,7 +743,12 @@ fn select_candidate(
     }
     if let Some(slid_default) = state.default.slid.take() {
         if let Some(closed) = close_candidate(context, &slid_default, false)? {
-            closed_default = Some(closed);
+            match closed_default.as_mut() {
+                Some(kept) => {
+                    kept.replace_if_smaller(closed);
+                }
+                None => closed_default = Some(closed),
+            }
         }
         candidate.replace_if_smaller(slid_default);
     }

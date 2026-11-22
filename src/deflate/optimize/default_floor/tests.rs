@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Andrew C.E. Dent <https://github.com/ace-dent>
 
-use super::super::test_support::{corpus_file, deadline_with_grace, png_raw_deflate};
+use super::super::test_support::{
+    comparison_candidate, corpus_file, deadline_with_grace, png_raw_deflate,
+};
 use super::super::{optimize_raw, parse_validated_rewrite, StreamIdentity};
 use super::*;
 use crate::deflate::bitstream::BitWriter;
@@ -151,4 +153,25 @@ fn complete_png_floor_includes_terminal_tree_methods() {
     assert_eq!(complete.data, ordinary.data);
     assert_eq!(complete.bits, ordinary.info.deflate_bits);
     assert!(complete.bits < parsed.meaningful_bits);
+}
+
+#[test]
+fn default_endpoint_stays_a_final_competitor() {
+    // R6–R9 may make Max's parent smaller than Default's endpoint, and R19 and
+    // R20 can then close it larger, so Max keeps Default's endpoint itself.
+    let complete = comparison_candidate(40, 300, 7);
+    let mut slid = None;
+    keep_default_endpoint(&mut slid, &complete).unwrap();
+    let kept = slid.expect("Default's endpoint is kept");
+    assert_eq!(kept.data, complete.data);
+    assert_eq!(kept.bits, complete.bits);
+    assert!(kept.plans.is_empty());
+
+    // An endpoint from Default's finish or its first-route cut is kept as is.
+    let finish = comparison_candidate(39, 290, 8);
+    let mut slid = Some(finish.clone());
+    keep_default_endpoint(&mut slid, &complete).unwrap();
+    let kept = slid.unwrap();
+    assert_eq!(kept.data, finish.data);
+    assert_eq!(kept.bits, finish.bits);
 }
