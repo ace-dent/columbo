@@ -12,7 +12,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
-use super::{plan_for_trimmed_lengths_uncached, plan_for_valid_trimmed_lengths_uncached};
+use super::{
+    header_bits_for_valid_trimmed_lengths_uncached, plan_for_trimmed_lengths_uncached,
+    plan_for_valid_trimmed_lengths_uncached,
+};
 use crate::deflate::model::{DynamicPlan, RleToken};
 
 const MAX_HEADER_PLAN_CACHE_ENTRIES: usize = 512;
@@ -606,6 +609,30 @@ pub(super) fn stored_header_plan_kernel(
     )
 }
 
+/// This thread's stored plan for these trimmed code lengths under this policy.
+// Out of line: one copy serves the plan and the cost-only lookups.
+#[inline(never)]
+fn stored_plan(
+    fingerprint: u64,
+    literal_lengths: &[u8],
+    distance_lengths: &[u8],
+    exhaustive: bool,
+    rle_mask: u8,
+) -> Option<DynamicPlan> {
+    HEADER_PLAN_STORE
+        .try_with(|store| {
+            store.try_borrow_mut().ok()?.get(
+                fingerprint,
+                literal_lengths,
+                distance_lengths,
+                exhaustive,
+                rle_mask,
+            )
+        })
+        .ok()
+        .flatten()
+}
+
 /// [`stored_header_plan_kernel`], storing a newly made plan only if `keep`.
 /// With `shapes_valid`, the caller vouches that both payload trees have a
 /// valid shape, which the planner then does not check again.
@@ -619,18 +646,13 @@ pub(super) fn stored_header_plan_kernel_keeping(
     keep: bool,
     shapes_valid: bool,
 ) -> Option<DynamicPlan> {
-    let stored = HEADER_PLAN_STORE
-        .try_with(|store| {
-            store.try_borrow_mut().ok()?.get(
-                fingerprint,
-                literal_lengths,
-                distance_lengths,
-                exhaustive,
-                rle_mask,
-            )
-        })
-        .ok()
-        .flatten();
+    let stored = stored_plan(
+        fingerprint,
+        literal_lengths,
+        distance_lengths,
+        exhaustive,
+        rle_mask,
+    );
     if stored.is_some() {
         return stored;
     }
@@ -662,6 +684,34 @@ pub(super) fn stored_header_plan_kernel_keeping(
         });
     }
     Some(plan)
+}
+
+/// The header cost of [`stored_header_plan_kernel_keeping`]'s plan for payload
+/// trees the caller vouches have valid shapes, which is not stored: the stored
+/// plan's cost, or that of a plan made in this thread's buffers and left there.
+pub(super) fn stored_header_bits_kernel(
+    fingerprint: u64,
+    literal_lengths: &[u8],
+    distance_lengths: &[u8],
+    exhaustive: bool,
+    rle_mask: u8,
+) -> Option<u64> {
+    let stored = stored_plan(
+        fingerprint,
+        literal_lengths,
+        distance_lengths,
+        exhaustive,
+        rle_mask,
+    );
+    if let Some(stored) = stored {
+        return Some(stored.bits);
+    }
+    header_bits_for_valid_trimmed_lengths_uncached(
+        literal_lengths,
+        distance_lengths,
+        exhaustive,
+        rle_mask,
+    )
 }
 
 /// Give this thread's header-plan store Max's budget, which it keeps until

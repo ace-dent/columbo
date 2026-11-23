@@ -5,7 +5,9 @@
 //! code lengths: equal-frequency rearrangement, which keeps the payload cost,
 //! and greedy length swaps, which do not raise it.
 
-use super::plan_cache::{header_plan_fingerprint, stored_header_plan_kernel_keeping};
+use super::plan_cache::{
+    header_plan_fingerprint, stored_header_bits_kernel, stored_header_plan_kernel_keeping,
+};
 use super::swap_costs::{keep_swap_trial, kept_swap_trial, swap_trial_start};
 use super::{
     keep_better, length_swap_delta, plan_for_explicit_lengths_masked, plan_for_trimmed_lengths,
@@ -154,8 +156,8 @@ fn improve_one_tree_by_swaps(
         let mut selected_pair = None;
         let mut selected_payload_bits = payload_bits;
         let mut selected_bits = current.bits;
-        // `None` when the selected trial's cost was kept: its plan is made
-        // again once the pass ends.
+        // `None` when the selected trial was priced by its cost alone, kept
+        // or new: its plan is made again once the pass ends.
         let mut selected_plan = None;
         for a in 0..frequencies.len() {
             if stop.reached() {
@@ -202,29 +204,43 @@ fn improve_one_tree_by_swaps(
                 let (header_bits, plan) = match kept {
                     Some(header_bits) => (header_bits, None),
                     None => {
-                        // A trial whose cost is kept here is not stored: trials
-                        // far outnumber other plans and would push them out
-                        // of the thread's store. A swap keeps each alphabet's
-                        // lengths, so the trees keep the start's valid shapes.
-                        let plan = stored_header_plan_kernel_keeping(
-                            header_plan_fingerprint(
-                                &literal_lengths[..hlit],
-                                &distance_lengths[..hdist],
-                                exhaustive,
-                                0x01,
-                            ),
+                        let fingerprint = header_plan_fingerprint(
                             &literal_lengths[..hlit],
                             &distance_lengths[..hdist],
                             exhaustive,
                             0x01,
-                            start.is_none(),
-                            true,
                         );
-                        let header_bits = plan.as_ref().map(|plan| plan.bits);
-                        if let Some(start) = start {
-                            keep_swap_trial(start, literal_tree, a, b, header_bits);
+                        // A swap keeps each alphabet's lengths, so the trees
+                        // keep the start's valid shapes.
+                        match start {
+                            // A trial whose cost is kept here is not stored:
+                            // trials far outnumber other plans and would push
+                            // them out of the thread's store. Only its cost
+                            // is needed, as for a kept cost.
+                            Some(start) => {
+                                let header_bits = stored_header_bits_kernel(
+                                    fingerprint,
+                                    &literal_lengths[..hlit],
+                                    &distance_lengths[..hdist],
+                                    exhaustive,
+                                    0x01,
+                                );
+                                keep_swap_trial(start, literal_tree, a, b, header_bits);
+                                (header_bits, None)
+                            }
+                            None => {
+                                let plan = stored_header_plan_kernel_keeping(
+                                    fingerprint,
+                                    &literal_lengths[..hlit],
+                                    &distance_lengths[..hdist],
+                                    exhaustive,
+                                    0x01,
+                                    true,
+                                    true,
+                                );
+                                (plan.as_ref().map(|plan| plan.bits), plan)
+                            }
                         }
-                        (header_bits, plan)
                     }
                 };
                 if literal_tree {

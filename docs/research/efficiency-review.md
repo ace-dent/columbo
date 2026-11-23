@@ -101,6 +101,7 @@ gains where established.
 | 16 Nov 2026 | [`f759457`](#f759457-16-november-2026) | Token model (`model.rs` and its users) | A match keeps its length, distance and two symbols; extra-bit counts and values are derived through 256-entry byte-indexed tables, so a token takes 8 bytes instead of 14; every limit, budget and gate still charges 14 bytes a token | Peak footprint 24.0% lower on the reported ZIP with a 68.9 MB member (1,447 → 1,100 MB), 20.2% on the one with a 788.9 MB member (12,470 → 9,951 MB), 34.0% on the Partnership card; 367 corpus files 8.2% lower in sum; 33 Default inputs 0.52% more instructions, 0.25% fewer cycles; large streams 0.4–1.8% more cycles | 363 completing Default corpus runs; 957 DeflOpt benchmark pairs in Default, and none worse in Max than Default; 33 Default inputs over two rounds; 16 large-input and 12 repeated runs; 2 completing Max runs; 767 Rust, 7 Python tests |
 | 18 Nov 2026 | [`de52071`](#de52071-18-november-2026) | GZIP and ZIP member scheduling (`gzip.rs`, `zip.rs`) | Default runs GZIP members on up to 8 lanes with the serial schedule's timeouts; ZIP Default uses member lanes for any 2 or more members, not only uniform archives | Wall time: 7 multi-member GZIP files 2.00× (31 BGZF-style members 2.8×), 60 ZIP archives 1.27×; CPU +16.5% and +4.4%; summed peak memory +46% and +20% | 7 GZIP files in Default, at 20 seconds, with `--strip` and with `--strict 0` (at 10 seconds the lanes finished where the serial schedule yielded); 60 ZIP archives; 7 single-member GZIP files; 2 new tests; 740 Rust, 7 Python tests |
 | 18 Nov 2026 | [`1c5ffbd`](#1c5ffbd-18-november-2026) | Payload tree lists, boundary estimates and route header caches (`header.rs`, `payload_trees.rs`, `plan_cache.rs`) | Tree-building buffers kept per thread for payload tree lists and boundary estimates; a heap build's tree copied into the list only when not yet listed; a cached header plan copied out only when it beats the plan it would replace | APNG Default CPU 1.013× (62 inputs, 0.29% fewer instructions, 1.08% fewer cycles); 107 Default corpus inputs 1.18% fewer cycles; completing Max runs 0.81% fewer instructions | 124 APNG Default runs; 107 Default corpus inputs; 2 completing Max runs, twice; 1 new test; 741 Rust, 7 Python tests |
+| 23 Nov 2026 | [`62d62f8`](#62d62f8-23-november-2026) | Max greedy length-swap trials (`header.rs`, `header/plan_cache.rs`, `header/length_adjustments.rs`) | A trial the swap memo keeps is priced by its header cost alone: the planner leaves its best plan in the thread's buffers, marked stale for the next plan, instead of returning a copy, and the selected trial's plan is made again once the pass ends | Completing Max runs of three small PNGs 1.56%, 1.54% and 1.20% fewer instructions; 177 completing sprites and 52 Default inputs unchanged (+0.01%, +0.05%) | 3 long and 2 completing Max runs; 177 completing sprites; 52 Default inputs; 771 Rust tests in release and debug modes, 13 private-corpus tests |
 
 ## Entries
 
@@ -497,6 +498,70 @@ all-feature Clippy with warnings denied.
 
 Artifacts: `work/efficiency-review-header-plan-store/`,
 `target/efficiency-review-header-plan-store-baseline/`.
+
+### `62d62f8`, 23 November 2026
+
+Batches: one paired run of each build, alternating order, on the three small
+PNGs whose Max search completes within 1,200 seconds; two alternating runs of
+each completing Max run; one paired run on the 177 sprites whose Max search
+completes within 10 seconds, at 60 seconds; and one paired run on the 52 API
+inputs in Default. Retired instructions come from `time -l`. Both builds are
+distribution executables, the baseline built from an immutable Git archive of
+its commit. Host load was 1.4–5.2, so wall and CPU times are noisy; instruction
+counts are not.
+
+A sampled Max run of `ODF_spreadsheet_16x16.png` at 10 seconds, whose bounded
+routes run until their window closes, put most of its CPU under the greedy
+length-swap trials (`improve_one_tree_by_swaps`). Each trial that missed the
+swap memo received its own `DynamicPlan`, three allocations with the code
+lengths and RLE copied in, although the pass reads only its bits unless the
+trial wins. Allocation, freeing and those copies took about 3% of the samples.
+
+- **Cost-only trials.** A trial whose cost the swap memo keeps, and which is
+  therefore not stored, asks the header-plan store, then the uncached planner,
+  for its header bits alone. The planner's best plan stays in the thread's
+  search buffers, its bits set to `u64::MAX` so that any header in the next
+  plan replaces it, as when there is no plan, and its buffers keep their
+  capacity. The selected trial's plan is made again once the pass ends, as it
+  already was when its cost came from the memo; the planner is deterministic,
+  so that plan is the trial's. Without the memo, trials keep and store their
+  plans as before.
+- **One copy.** The planner body and the store lookup stay out of line, so the
+  plan and the cost-only callers share them.
+
+| Measure | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| `crossroads.png`, Max completing its search, instructions retired | 1,658.9 billion | 1,633.0 billion | −1.56% |
+| `star.png`, same | 757.6 billion | 745.9 billion | −1.54% |
+| `basi4a16.png`, same | 716.5 billion | 707.9 billion | −1.20% |
+| `036-Clefable-0.png`, two rounds | 51.17 billion | 51.13 billion | −0.08% |
+| `114-Tangela-1.png`, two rounds | 5.766 billion | 5.769 billion | +0.05% |
+| 177 sprites, Max completing its search | 3,544.6 billion | 3,544.8 billion | +0.01% |
+| 52 Default inputs | 494.8 billion | 495.0 billion | +0.05% |
+
+The gain is about half of the profile's 3%: the profiled file's bounded routes
+spend almost all their time in swap trials, and each improvement of a plan is
+still copied into the kept buffers. Default does not run the swap trials, and
+the sprites changed within run-to-run variation.
+
+Equivalence: every run matched byte for byte (3 long, 4 completing, 177 sprite
+and 52 Default runs). Rust tests passed in release and debug modes, as did the
+13 private-corpus tests, with formatting and all-target Clippy. The shipped
+executable stays at 1,040,928 bytes; `__text` grew from 961,460 to 962,632
+bytes. A first version whose planner wrapper was generic, one copy per caller,
+crossed a page at 1,057,344 bytes. The final source builds the tested
+executable byte for byte.
+
+Not changed in the same review:
+
+- The copies `keep_dynamic_header` still makes for each improvement of a
+  cost-only plan, about 1% of the profiled run: skipping them needs a mode
+  passed to every header comparison in the planner.
+- Thread-local lookups in `get_tree` and the uncached planner, about 1.8% of
+  the same run: hoisting them needs the code-length tree cache borrowed through
+  the planner.
+
+Artifacts: `work/efficiency-20261123/`.
 
 ### `1c5ffbd`, 18 November 2026
 

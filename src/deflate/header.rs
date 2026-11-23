@@ -873,13 +873,59 @@ fn plan_for_valid_trimmed_lengths_uncached(
     exhaustive: bool,
     rle_mask: u8,
 ) -> Option<DynamicPlan> {
+    plan_valid_trimmed_lengths_in_search(
+        literal_lengths,
+        distance_lengths,
+        data_bits,
+        exhaustive,
+        rle_mask,
+        true,
+    )
+    .1
+}
+
+/// [`plan_for_valid_trimmed_lengths_uncached`]'s header cost alone, with no
+/// payload bits. The plan stays in this thread's buffers for the next plan to
+/// reuse, so a caller that needs only the cost copies nothing out.
+fn header_bits_for_valid_trimmed_lengths_uncached(
+    literal_lengths: &[u8],
+    distance_lengths: &[u8],
+    exhaustive: bool,
+    rle_mask: u8,
+) -> Option<u64> {
+    plan_valid_trimmed_lengths_in_search(
+        literal_lengths,
+        distance_lengths,
+        0,
+        exhaustive,
+        rle_mask,
+        false,
+    )
+    .0
+}
+
+/// Bits that mark a search's kept best plan as stale: its buffers belong to an
+/// earlier plan, and any header replaces it.
+const STALE_PLAN_BITS: u64 = u64::MAX;
+
+/// Plan the header for valid trimmed code lengths in this thread's search
+/// buffers: the best plan's bits, and with `take_plan` the plan itself, whose
+/// buffers otherwise stay for the next plan.
+fn plan_valid_trimmed_lengths_in_search(
+    literal_lengths: &[u8],
+    distance_lengths: &[u8],
+    data_bits: u64,
+    exhaustive: bool,
+    rle_mask: u8,
+    take_plan: bool,
+) -> (Option<u64>, Option<DynamicPlan>) {
     debug_assert!(
         payload_tree_shape_is_valid(literal_lengths, false)
             && payload_tree_shape_is_valid(distance_lengths, true)
     );
-    let decoded_length_count = literal_lengths.len().checked_add(distance_lengths.len())?;
+    let decoded_length_count = literal_lengths.len() + distance_lengths.len();
     if decoded_length_count > MAX_DYNAMIC_CODE_LENGTH_COUNT {
-        return None;
+        return (None, None);
     }
     let mut decoded_length_storage = [0_u8; MAX_DYNAMIC_CODE_LENGTH_COUNT];
     decoded_length_storage[..literal_lengths.len()].copy_from_slice(literal_lengths);
@@ -895,7 +941,18 @@ fn plan_for_valid_trimmed_lengths_uncached(
             exhaustive,
             rle_mask,
             search,
-        )
+        );
+        let bits = search
+            .best
+            .as_ref()
+            .map(|plan| plan.bits)
+            .filter(|&bits| bits != STALE_PLAN_BITS);
+        let plan = if take_plan && bits.is_some() {
+            search.best.take()
+        } else {
+            None
+        };
+        (bits, plan)
     };
     // This thread's buffers, reused between plans where they lie, not moved
     // in and out; a nested plan, which none makes, would take fresh ones.
@@ -907,7 +964,10 @@ fn plan_for_valid_trimmed_lengths_uncached(
         .unwrap_or_else(|_| plan(&mut HeaderPlanSearch::default()))
 }
 
-/// [`plan_for_valid_trimmed_lengths_uncached`] in `search`'s buffers.
+/// [`plan_for_valid_trimmed_lengths_uncached`] in `search`'s buffers, leaving
+/// the best plan, if any, in `search.best`.
+// Out of line: one copy serves both the plan and the cost-only callers.
+#[inline(never)]
 fn plan_with_search(
     literal_lengths: &[u8],
     distance_lengths: &[u8],
@@ -916,10 +976,14 @@ fn plan_with_search(
     exhaustive: bool,
     rle_mask: u8,
     search: &mut HeaderPlanSearch,
-) -> Option<DynamicPlan> {
+) {
     let decoded_length_count = decoded_lengths.len();
     // The best plan and the shortest RLEs belong to one plan's code lengths.
-    search.best = None;
+    // An earlier best plan keeps its buffers but is marked stale, so any
+    // header replaces it, as when there is no plan.
+    if let Some(best) = search.best.as_mut() {
+        best.bits = STALE_PLAN_BITS;
+    }
     search.shortest_rle_count = 0;
     // Every RLE spells the same runs, so find them once.
     length_runs_into(decoded_lengths, &mut search.runs);
@@ -943,7 +1007,6 @@ fn plan_with_search(
         );
     }
     search.seeds = seeds;
-    search.best.take()
 }
 
 thread_local! {
@@ -1509,9 +1572,12 @@ fn keep_dynamic_header(
     hclen: usize,
     best: &mut Option<DynamicPlan>,
 ) {
+    debug_assert!(bits < STALE_PLAN_BITS);
     match best {
         Some(current) if bits >= current.bits => {}
-        // A search improves its best plan several times; reuse its buffers.
+        // A search improves its best plan several times, and a stale plan
+        // left from an earlier one is replaced: reuse its buffers. Every
+        // field is written.
         Some(current) => {
             for (buffer, lengths) in [
                 (&mut current.literal_lengths, literal_lengths),
