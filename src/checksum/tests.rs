@@ -62,3 +62,53 @@ fn batched_checksums_match_reference_at_boundaries_and_across_updates() {
         }
     }
 }
+
+#[test]
+fn crc32_lanes_match_reference_around_lane_boundaries() {
+    let bytes: Vec<u8> = (0..200_003_u32)
+        .map(|index| (index.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    let lengths = [
+        CRC32_LANE_MIN_BYTES - 1,
+        CRC32_LANE_MIN_BYTES,
+        CRC32_LANE_MIN_BYTES + 1,
+        CRC32_LANE_MIN_BYTES + 31,
+        CRC32_LANE_MIN_BYTES + 32,
+        CRC32_LANE_MIN_BYTES + 33,
+        4_096 + 31,
+        65_536,
+        200_003,
+    ];
+    for start in [0, 0xffff_ffff, 0x1234_5678] {
+        for length in lengths {
+            for offset in [0, 3] {
+                let bytes = &bytes[offset..offset + length.min(bytes.len() - offset)];
+                let expected = crc32_reference(start, bytes);
+                assert_eq!(crc32_update(start, bytes), expected, "{start:x} {length}");
+                assert_eq!(crc32_update_one_lane(start, bytes), expected);
+                let split = bytes.len() / 3;
+                assert_eq!(
+                    crc32_update(crc32_update(start, &bytes[..split]), &bytes[split..]),
+                    expected
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn crc32_byte_shift_appends_zero_bytes() {
+    // Moving a raw CRC register past n zero bytes multiplies it by x^(8n).
+    for count in [0, 1, 7, 8, 255, 4_096, 123_457] {
+        let register = 0x89ab_cdef_u32;
+        let mut stepped = register;
+        for _ in 0..count {
+            stepped = (stepped >> 8) ^ crc32_position_tables()[0][(stepped & 0xff) as usize];
+        }
+        assert_eq!(
+            crc32_multiply(crc32_byte_shift(count), register),
+            stepped,
+            "{count}"
+        );
+    }
+}

@@ -102,6 +102,7 @@ gains where established.
 | 18 Nov 2026 | [`de52071`](#de52071-18-november-2026) | GZIP and ZIP member scheduling (`gzip.rs`, `zip.rs`) | Default runs GZIP members on up to 8 lanes with the serial schedule's timeouts; ZIP Default uses member lanes for any 2 or more members, not only uniform archives | Wall time: 7 multi-member GZIP files 2.00× (31 BGZF-style members 2.8×), 60 ZIP archives 1.27×; CPU +16.5% and +4.4%; summed peak memory +46% and +20% | 7 GZIP files in Default, at 20 seconds, with `--strip` and with `--strict 0` (at 10 seconds the lanes finished where the serial schedule yielded); 60 ZIP archives; 7 single-member GZIP files; 2 new tests; 740 Rust, 7 Python tests |
 | 18 Nov 2026 | [`1c5ffbd`](#1c5ffbd-18-november-2026) | Payload tree lists, boundary estimates and route header caches (`header.rs`, `payload_trees.rs`, `plan_cache.rs`) | Tree-building buffers kept per thread for payload tree lists and boundary estimates; a heap build's tree copied into the list only when not yet listed; a cached header plan copied out only when it beats the plan it would replace | APNG Default CPU 1.013× (62 inputs, 0.29% fewer instructions, 1.08% fewer cycles); 107 Default corpus inputs 1.18% fewer cycles; completing Max runs 0.81% fewer instructions | 124 APNG Default runs; 107 Default corpus inputs; 2 completing Max runs, twice; 1 new test; 741 Rust, 7 Python tests |
 | 23 Nov 2026 | [`62d62f8`](#62d62f8-23-november-2026) | Max greedy length-swap trials (`header.rs`, `header/plan_cache.rs`, `header/length_adjustments.rs`) | A trial the swap memo keeps is priced by its header cost alone: the planner leaves its best plan in the thread's buffers, marked stale for the next plan, instead of returning a copy, and the selected trial's plan is made again once the pass ends | Completing Max runs of three small PNGs 1.56%, 1.54% and 1.20% fewer instructions; 177 completing sprites and 52 Default inputs unchanged (+0.01%, +0.05%) | 3 long and 2 completing Max runs; 177 completing sprites; 52 Default inputs; 771 Rust tests in release and debug modes, 13 private-corpus tests |
+| 23 Nov 2026 | [`1793da2`](#1793da2-23-november-2026) | CRC-32 (`checksum.rs`) | Buffers of 1 KiB or more run as four interleaved slice-by-8 chains, joined by multiplying by x^(8n) modulo the polynomial; the slice-by-8 tables are built on first use instead of stored | CRC-32 4.0× from 64 KiB (1.6 → 6.3 GB/s), 1.9× at 1 KiB, unchanged below; 6 large Default inputs 2.1% less CPU (0.38% fewer instructions); 52 Default inputs 1.1% less CPU | 6 large Default inputs over two rounds; 52 Default inputs; 2 completing Max runs; 773 Rust tests in release and debug modes, 13 private-corpus tests |
 
 ## Entries
 
@@ -498,6 +499,75 @@ all-feature Clippy with warnings denied.
 
 Artifacts: `work/efficiency-review-header-plan-store/`,
 `target/efficiency-review-header-plan-store-baseline/`.
+
+### `1793da2`, 23 November 2026
+
+Batches: two rounds alternating the builds on six large Default inputs (the
+Partnership card, `IMG_8555.png`, `floor pattern.png`,
+`kzipmix-20200115-bsd-static.tar.gz`, `sample-10mb.zip` and `findword.zip`),
+one round on the 52 API inputs in Default, and two alternating runs of each
+completing Max run. Retired instructions and user CPU come from `time -l`,
+started after three quiet minutes (load 1.9–3.5). Both builds are distribution
+executables; the baseline was built from the source committed as `1793da2`,
+which the previous entry checked byte for byte.
+
+Every validation parse checksums each decoded byte with CRC-32 and Adler-32
+(`parse.rs`), and the PNG, GZIP and ZIP checks use CRC-32 too. A sampled Default
+run of the Partnership card put 1.6% of its CPU in CRC-32 and 0.7% in Adler-32.
+CRC-32's one slice-by-8 chain ran at 1.6 GB/s, each step waiting for the last;
+Adler-32 ran at 4.8 GB/s.
+
+- **Four lanes.** A buffer of at least 1 KiB is split into four equal lanes of
+  whole 8-byte words, run as independent slice-by-8 chains so that their table
+  loads overlap: the first continues the running CRC, the others start from 0.
+  Each later lane is then appended: CRC(A ‖ B) is CRC(A) times x^(8·|B|), plus
+  CRC(B), modulo the polynomial, the power taken from a 64-entry table of
+  x^(2^k). The bytes after the lanes continue in one chain, as do buffers under
+  1 KiB, where the three joins cost more than the lanes save (the lanes win
+  from about 512 bytes).
+- **Tables built on first use.** The 8 KiB slice-by-8 tables are built once per
+  process (`OnceLock`) instead of being stored. Stored, they took the change
+  across the executable's 1 MiB mark (1,057,344 bytes), and ten interleaved
+  rounds per buffer size found both forms equally fast, within 2.2% either way.
+
+| Measure | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| CRC-32 alone, 64 KiB and 1 MiB buffers | 1.6 GB/s | 6.3 GB/s | 4.0× |
+| CRC-32 alone, 4 KiB buffers | 1.6 GB/s | 5.0 GB/s | 3.1× |
+| CRC-32 alone, 1 KiB buffers | 1.5 GB/s | 2.9 GB/s | 1.9× |
+| 6 large Default inputs, user CPU over two rounds | 38.5 s | 37.7 s | −2.1% |
+| Same inputs, instructions | 523.8 billion | 521.8 billion | −0.38% |
+| Partnership card, user CPU over two rounds | 15.68 s | 15.38 s | −1.9% |
+| `IMG_8555.png`, same | 7.53 s | 7.33 s | −2.7% |
+| 52 Default inputs, user CPU | 37.8 s | 37.4 s | −1.1% |
+| Same inputs, instructions | 495.0 billion | 494.1 billion | −0.17% |
+| 2 completing Max runs, instructions over two rounds | | | within ±0.1% |
+
+CPU falls more than instructions: the lanes keep the same table loads per byte
+but overlap them. Buffers under 1 KiB are unchanged.
+
+Equivalence: every output matched byte for byte (12 large, 52 Default and 4
+completing Max runs). New tests compare the lanes with the bitwise reference
+around the lane boundaries, from three start values, at two alignments and
+across split updates, and the shift with stepping a register through zero
+bytes. Rust tests passed in release and debug modes, as did the 13
+private-corpus tests, with formatting and all-target Clippy. The executable
+stays at 1,040,928 bytes. `__text` grows from 962,632 to 964,368 bytes, but
+`__TEXT`'s sections shrink by 6,184 bytes without the stored tables, leaving
+6.6 KiB before the next page. The final source builds the tested executable
+byte for byte.
+
+Not changed in the same review:
+
+- Hardware CRC-32. The arm64 CRC instructions run at 6.9–8.4 GB/s in one chain
+  and 19–24 GB/s in four lanes from 64 KiB, but calling them from ordinary code
+  still needs `unsafe`, even where the target guarantees the feature (Rust
+  1.99.1 and `nightly-2026-07-14`), and the crate forbids unsafe code. They
+  would save about 0.3% more of the card's Default CPU than the software lanes.
+- Adler-32, at 4.8 GB/s now the larger checksum cost, about 0.7% of the card's
+  Default CPU.
+
+Artifacts: `work/efficiency-20261123/`.
 
 ### `62d62f8`, 23 November 2026
 
