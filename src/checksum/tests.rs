@@ -112,3 +112,45 @@ fn crc32_byte_shift_appends_zero_bytes() {
         );
     }
 }
+
+#[test]
+fn adler32_lanes_match_reference_around_group_and_batch_boundaries() {
+    let batch = ADLER32_LANES * ADLER32_BATCH_GROUPS;
+    let bytes: Vec<u8> = (0..2 * batch as u32 + 101)
+        .map(|index| (index.wrapping_mul(2_654_435_761) >> 11) as u8)
+        .collect();
+    let lengths = [
+        0,
+        1,
+        ADLER32_LANES - 1,
+        ADLER32_LANES,
+        ADLER32_LANES + 1,
+        1_000,
+        batch - 1,
+        batch,
+        batch + 1,
+        batch + ADLER32_LANES + 3,
+        2 * batch + 99,
+    ];
+    // 65,520 is the largest value each half can hold.
+    for start in [1, 0xfff0_fff0, 0x1234_0567] {
+        for length in lengths {
+            for offset in [0, 2] {
+                let bytes = &bytes[offset..offset + length];
+                let expected = adler32_reference(start, bytes);
+                assert_eq!(adler32_update(start, bytes), expected, "{start:x} {length}");
+                let split = bytes.len() / 3;
+                assert_eq!(
+                    adler32_update(adler32_update(start, &bytes[..split]), &bytes[split..]),
+                    expected
+                );
+            }
+        }
+    }
+    // The largest sums a batch can reach.
+    let ones = vec![0xff_u8; 2 * batch + 7];
+    assert_eq!(
+        adler32_update(0xfff0_fff0, &ones),
+        adler32_reference(0xfff0_fff0, &ones)
+    );
+}

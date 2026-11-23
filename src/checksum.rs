@@ -165,50 +165,58 @@ fn crc32_update_one_lane(mut crc: u32, bytes: &[u8]) -> u32 {
     !crc
 }
 
-/// Sum and weighted sum (weights 4, 3, 2, 1) of four bytes.
-#[inline(always)]
-fn adler_quartet(a: u8, b: u8, c: u8, d: u8) -> (u32, u32) {
-    let first = u32::from(a);
-    let second = first + u32::from(b);
-    let third = second + u32::from(c);
-    let total = third + u32::from(d);
-    (total, first + second + third + total)
-}
+/// Bytes per group of [`adler32_update`]'s lanes: one lane per byte position.
+const ADLER32_LANES: usize = 16;
+
+/// Groups per batch of [`adler32_update`]. A lane's byte sum is then at most
+/// 255 * 4,096 and its weighted sum at most 255 * 4,096 * 4,097 / 2, just under
+/// 2^31, so neither can wrap in `u32`.
+const ADLER32_BATCH_GROUPS: usize = 4_096;
 
 /// Extend a zlib Adler-32 value with `bytes`; start from 1.
+// Out of line: each call checksums a whole buffer.
+#[inline(never)]
 pub(crate) fn adler32_update(adler: u32, bytes: &[u8]) -> u32 {
-    const MOD_ADLER: u32 = 65_521;
-    let (mut low, mut high) = (adler & 0xffff, adler >> 16);
+    const MOD_ADLER: u64 = 65_521;
+    let (mut low, mut high) = (u64::from(adler & 0xffff), u64::from(adler >> 16));
 
-    // Batches of 5,552 bytes (zlib's NMAX) keep both sums within `u32`
-    // between modulo reductions. Each 16-byte group is summed as four
-    // independent quartets to shorten the dependency chain; the 12, 8, 4 and
-    // 0 multiples of their sums restore the exact byte-by-byte recurrence.
-    for batch in bytes.chunks(5_552) {
-        let mut groups = batch.chunks_exact(16);
-        for group in &mut groups {
-            let (sum_0, moment_0) = adler_quartet(group[0], group[1], group[2], group[3]);
-            let (sum_1, moment_1) = adler_quartet(group[4], group[5], group[6], group[7]);
-            let (sum_2, moment_2) = adler_quartet(group[8], group[9], group[10], group[11]);
-            let (sum_3, moment_3) = adler_quartet(group[12], group[13], group[14], group[15]);
-            high += 16 * low
-                + moment_0
-                + 12 * sum_0
-                + moment_1
-                + 8 * sum_1
-                + moment_2
-                + 4 * sum_2
-                + moment_3;
-            low += sum_0 + sum_1 + sum_2 + sum_3;
+    // Over n bytes, `low` gains their sum and `high` gains n * low plus each
+    // byte times its distance from the end, n - p. With byte p in lane
+    // p % 16 of group p / 16, that distance is 16 * (groups - group) -
+    // lane, so each lane keeps its byte sum and a running sum of those sums,
+    // which weights a group by the groups from it to the end. Both are plain
+    // vector adds; the batch folds them in once.
+    for batch in bytes.chunks(ADLER32_LANES * ADLER32_BATCH_GROUPS) {
+        let mut groups = batch.chunks_exact(ADLER32_LANES);
+        if groups.len() != 0 {
+            let group_bytes = (groups.len() * ADLER32_LANES) as u64;
+            let mut sums = [0_u32; ADLER32_LANES];
+            let mut weighted = [0_u32; ADLER32_LANES];
+            for group in &mut groups {
+                // Wrapping adds, which vectorize, cannot wrap here: see
+                // `ADLER32_BATCH_GROUPS`.
+                for ((sum, weighted), &byte) in sums.iter_mut().zip(&mut weighted).zip(group) {
+                    *sum = sum.wrapping_add(u32::from(byte));
+                    *weighted = weighted.wrapping_add(*sum);
+                }
+            }
+            let (mut total, mut lane_moment, mut weighted_total) = (0_u64, 0_u64, 0_u64);
+            for lane in 0..ADLER32_LANES {
+                total += u64::from(sums[lane]);
+                lane_moment += lane as u64 * u64::from(sums[lane]);
+                weighted_total += u64::from(weighted[lane]);
+            }
+            high += group_bytes * low + ADLER32_LANES as u64 * weighted_total - lane_moment;
+            low += total;
         }
         for &byte in groups.remainder() {
-            low += u32::from(byte);
+            low += u64::from(byte);
             high += low;
         }
         low %= MOD_ADLER;
         high %= MOD_ADLER;
     }
-    (high << 16) | low
+    ((high as u32) << 16) | low as u32
 }
 
 #[cfg(test)]

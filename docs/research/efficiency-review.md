@@ -103,6 +103,7 @@ gains where established.
 | 18 Nov 2026 | [`1c5ffbd`](#1c5ffbd-18-november-2026) | Payload tree lists, boundary estimates and route header caches (`header.rs`, `payload_trees.rs`, `plan_cache.rs`) | Tree-building buffers kept per thread for payload tree lists and boundary estimates; a heap build's tree copied into the list only when not yet listed; a cached header plan copied out only when it beats the plan it would replace | APNG Default CPU 1.013× (62 inputs, 0.29% fewer instructions, 1.08% fewer cycles); 107 Default corpus inputs 1.18% fewer cycles; completing Max runs 0.81% fewer instructions | 124 APNG Default runs; 107 Default corpus inputs; 2 completing Max runs, twice; 1 new test; 741 Rust, 7 Python tests |
 | 23 Nov 2026 | [`62d62f8`](#62d62f8-23-november-2026) | Max greedy length-swap trials (`header.rs`, `header/plan_cache.rs`, `header/length_adjustments.rs`) | A trial the swap memo keeps is priced by its header cost alone: the planner leaves its best plan in the thread's buffers, marked stale for the next plan, instead of returning a copy, and the selected trial's plan is made again once the pass ends | Completing Max runs of three small PNGs 1.56%, 1.54% and 1.20% fewer instructions; 177 completing sprites and 52 Default inputs unchanged (+0.01%, +0.05%) | 3 long and 2 completing Max runs; 177 completing sprites; 52 Default inputs; 771 Rust tests in release and debug modes, 13 private-corpus tests |
 | 23 Nov 2026 | [`1793da2`](#1793da2-23-november-2026) | CRC-32 (`checksum.rs`) | Buffers of 1 KiB or more run as four interleaved slice-by-8 chains, joined by multiplying by x^(8n) modulo the polynomial; the slice-by-8 tables are built on first use instead of stored | CRC-32 4.0× from 64 KiB (1.6 → 6.3 GB/s), 1.9× at 1 KiB, unchanged below; 6 large Default inputs 2.1% less CPU (0.38% fewer instructions); 52 Default inputs 1.1% less CPU | 6 large Default inputs over two rounds; 52 Default inputs; 2 completing Max runs; 773 Rust tests in release and debug modes, 13 private-corpus tests |
+| 23 Nov 2026 | [`4639e4f`](#4639e4f-23-november-2026) | Adler-32 (`checksum.rs`) | Sixteen lanes keep byte sums and running sums of them in wrapping vector adds, which 64 KiB batches keep from wrapping, and each batch folds them into the two sums with one modulo | Adler-32 3.9× from 64 KiB (4.8 → 18.9 GB/s), 1.7–2.1× from 256 bytes; 6 large Default inputs 0.98% fewer instructions, 0.8% less CPU; 52 Default inputs 0.45% fewer instructions | 6 large Default inputs over two rounds; 52 Default inputs; 2 completing Max runs; 774 Rust tests in release and debug modes, 13 private-corpus tests |
 
 ## Entries
 
@@ -499,6 +500,62 @@ all-feature Clippy with warnings denied.
 
 Artifacts: `work/efficiency-review-header-plan-store/`,
 `target/efficiency-review-header-plan-store-baseline/`.
+
+### `4639e4f`, 23 November 2026
+
+Batches: as for [`1793da2`](#1793da2-23-november-2026), two rounds alternating
+the builds on the same six large Default inputs, one round on the 52 API inputs
+in Default and two alternating runs of each completing Max run, started after
+three quiet minutes (load 2.2–3.0). Both builds are distribution executables;
+the baseline is the tested executable of the previous entry, whose source is
+`4639e4f`.
+
+With CRC-32 in four lanes, Adler-32 was the larger checksum cost of the
+validation parses: about 0.7% of the Partnership card's Default CPU, at
+4.8 GB/s. Its 16-byte groups updated two scalar sums, and the release
+profile's overflow checks kept the compiler from vectorizing them.
+
+- **Sixteen lanes.** Over n bytes, `low` gains their sum and `high` gains n
+  times `low` plus each byte times its distance from the end. With byte p in
+  lane p mod 16 of group p / 16, that distance is 16 times the groups from its
+  own to the end, less its lane. So each lane keeps its byte sum and a running
+  sum of those sums, two vector adds per group, and each batch folds the lanes
+  into `low` and `high` with one modulo.
+- **Bounds instead of checks.** A batch holds 4,096 groups (64 KiB), so a
+  lane's byte sum is at most 255 × 4,096 and its weighted sum at most
+  255 × 4,096 × 4,097 / 2, just under 2^31: the lanes use wrapping adds, which
+  vectorize, and cannot wrap. The fold and the bytes after the last group use
+  checked `u64` arithmetic.
+- The fold indexes the lanes: an iterator-chain fold measured 1.13× slower on
+  large buffers and about 3× slower on 16–64 bytes.
+
+| Measure | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| Adler-32 alone, 64 KiB and 1 MiB buffers | 4.8 GB/s | 18.9 GB/s | 3.9× |
+| Adler-32 alone, 4 KiB buffers | 4.7 GB/s | 17.5 GB/s | 3.7× |
+| Adler-32 alone, 256 bytes and 1 KiB | 3.8 GB/s | 6.4–7.8 GB/s | 1.7–2.1× |
+| Adler-32 alone, 16 bytes | 1.5 GB/s | 1.5 GB/s | 1.0× |
+| 6 large Default inputs, instructions over two rounds | 521.8 billion | 516.8 billion | −0.98% |
+| Same inputs, user CPU | 37.5 s | 37.2 s | −0.8% |
+| Partnership card, user CPU over two rounds | 15.29 s | 15.17 s | −0.8% |
+| `IMG_8555.png`, same | 7.24 s | 7.17 s | −1.0% |
+| 52 Default inputs, instructions | 494.1 billion | 491.9 billion | −0.45% |
+| Same inputs, user CPU | 37.2 s | 37.1 s | −0.3% |
+| 2 completing Max runs, instructions over two rounds | | | within ±0.1% |
+
+Buffers of 8 bytes or fewer, which hold no group, take about 2 ns more a call
+for the `u64` modulo (0.79 against 0.95 GB/s).
+
+Equivalence: every output matched byte for byte (12 large, 52 Default and 4
+completing Max runs). A new test compares the lanes with the reference around
+group and batch boundaries, from three start values, at two alignments and
+across split updates, and checks the largest sums a batch can reach, all bytes
+0xff from the largest start. Rust tests passed in release and debug modes, as
+did the 13 private-corpus tests, with formatting and all-target Clippy. The
+executable stays at 1,040,928 bytes; `__text` grows from 964,368 to 964,596
+bytes.
+
+Artifacts: `work/efficiency-20261123/`.
 
 ### `1793da2`, 23 November 2026
 
