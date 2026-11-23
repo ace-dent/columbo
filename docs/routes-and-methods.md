@@ -1546,7 +1546,10 @@ can, and it may replace that result only by winning against it:
   is the final competitor: Default closes its endpoint with R19 and R20, which
   are not monotone in their starting size, so a parent that R6–R9 or a later
   Max route made smaller can close larger than Default's endpoint does
-  ([Payload/header chain (R20)](#payloadheader-chain-r20)).
+  ([Payload/header chain (R20)](#payloadheader-chain-r20)). For the same reason
+  Max closes its own candidate before comparing the slid endpoint with it, and
+  then keeps the smallest of the candidate, the endpoints and their closed
+  forms.
 - **Default's first-route cut.** When Default's deadline passes during its first
   route, the ordinary planner, no later route can start: Default skips D1, D2,
   R1–R5, D4 and the route families, and runs D3, the tree floors and its finish
@@ -2832,6 +2835,13 @@ were identical when rerun alone.
   957 DeflOpt-corpus PNGs Max's R6–R9 took the endpoint 2–6 bits lower and R20
   then closed it 1–4 bits above Default's result. Under `CompleteThenBounded`
   the complete endpoint joins the incumbent early and is not closed on its own.
+- **Order:** Max's own candidate is closed before the slid endpoint is
+  compared with it, so a candidate larger than the endpoint that closes
+  smaller is kept. The endpoint used to replace it unclosed and was then closed
+  a second time, so the change does no extra work. Over 619 Max runs (DeflOpt
+  and timed deft4j rows) the old order replaced the candidate on 16; the
+  endpoint or its close was smaller on all 16, so no result changed
+  ([audit](benchmark-miss-regression-audit.md#benchmark-regressions-23-november)).
 - **Eligible:** R2's: dynamic blocks; in strict mode the parent must be
   strictly compatible; ≤128 parsed blocks; candidate compressed size and stream
   decoded size each ≤128 KiB with Default options, ≤1 MiB with Max's.
@@ -9267,7 +9277,9 @@ closes it at the end; candidates that R1c and R13–R17 replace are not kept
 **After every route.** Both modes then run, once, on the candidate that every
 route and comparison selected: the relaxed distance code (R19), in relaxed mode
 only, then the payload/header chain (R20). Max also runs both on each Default
-endpoint it keeps, so it compares with Default's finished form
+endpoint it keeps, so it compares with Default's finished form. Max closes its
+own candidate before the slid Default endpoint is compared with it, then keeps
+the smallest of every form, since a larger candidate can close smaller
 ([Relaxed distance code (R19)](#relaxed-distance-code-r19),
 [Payload/header chain (R20)](#payloadheader-chain-r20)).
 
@@ -10492,6 +10504,15 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
   larger in the loaded batch and equal when rerun alone), for 1.17 times the
   CPU; a second Max run then saved nothing on any of the 70, nor on any of the
   600 synthetic streams.
+- **Measured** on 23 November 2026, `08515bc` against the same source with M15
+  off, on 423 Max rows of the DeflOpt and timed deft4j benchmarks at their
+  benchmark timeouts: 62 rows smaller with M15 and 1 larger, net −80 bytes /
+  −568 bits, for 1.26 times the wall time and 1.20 times the CPU. Without M15
+  all 423 finish early. On 70 of them the later passes saved 74 bytes, and
+  49 of those 70 then ran to the deadline. The other 353 still finish, and on
+  them M15 saved 6 bytes for 1.29 times the wall time, mostly the confirming
+  last pass. M15 was kept: given time, Max is meant to reach the full savings
+  ([audit](benchmark-miss-regression-audit.md#benchmark-regressions-23-november)).
 
 #### S0: source-max state order
 

@@ -9,7 +9,7 @@ means Columbo is larger. A guard failure means only that the build did not
 reproduce an older Columbo result; its output can still be much smaller than
 DeflOpt's, Defluff's or deft4j's.
 
-The 20 November 2026 entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
+The 23 November 2026 entry, the 20 November entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
 their evidence; older ones are summarized under
 [Earlier refreshes](#earlier-refreshes), and their full text is in this file's
 Git history.
@@ -37,6 +37,109 @@ Conventions:
   floors for the latest 100 unique `(format, source)` identities; a recurring
   file is deduplicated on insertion.
 - Private machine-readable states live under `work/`, which Git ignores.
+
+<a id="benchmark-regressions-23-november"></a>
+
+## Benchmark regressions on 23 November 2026
+
+### Starting state
+
+The reports of 22 November come from `77391176…` (`08515bc`). Against the
+reports of [10 November](#stage-grace-10-november) from `cb4641a1…`
+(`bf80a75`):
+
+| Benchmark | Result |
+| --- | --- |
+| Defluff, 66 rows | No misses; 4 smaller, none larger; −3 bytes / −35 bits |
+| DeflOpt, 1,914 rows | 4 misses, the strict-policy floors. Default 373 smaller, none larger, −2,062 bytes. Max 306 smaller, 47 larger, −2,593 bytes; time +9.1%. Against `5fcfc85`, Max 14 smaller, 17 larger, +1,454 bytes; Max never above Default |
+| Timed deft4j, 1,621 rows | 12 misses, the same rows and deltas. 390 smaller, 51 larger (+307 bytes), net −8,125 bytes; time +8.4%, +28% on the 989 rows that finish |
+| Hundred-file guard | 96 of 100 from the benchmark rows: `054-Psyduck-1.png` 1 bit above its floor, `Mittens.png` 6 bytes, and the two deft4j rows below, which carry their 10 November floors |
+
+### Causes
+
+- **Reference misses.** Unchanged
+  [strict-policy floors](#reference-misses-30-september).
+- **Host timing.** Of the 31 DeflOpt Max rows that changed against `5fcfc85`,
+  two passes of each build overlap. `IMG_8555.png` and `BNDT…png` carry
+  +1,434 of the +1,454 bytes and spread 60–230 bytes per build; over the 31
+  rows `08515bc` averages 47.5 bytes smaller.
+- **A faster search, cut elsewhere.** The deadline-bound deft4j losses step
+  between `bf80a75` and `f921d47`, and `bf80a75` given twice its time ends on
+  the new values. The 8-byte tokens and the memory changes since then made the
+  floor-seeded route (M7) about twice as fast, so at 10 seconds `08515bc`
+  takes the path that `bf80a75` took at 20. On
+  `rgb_16_should_be_grayscale_8.png`, `bf80a75` cut M7 at 920,469 bits in
+  10 seconds and its continuation (M7a) reached 919,951; in 20 seconds M7
+  reached 920,213 and M7a was cut at 920,115. `08515bc` reaches 920,213 in
+  7.45 seconds. More time reaches the old results or comes close:
+
+| Row | `bf80a75` 10 s | `bf80a75` 20 s | `08515bc` 10 s | 40 s | 80 s |
+| --- | --- | --- | --- | --- | --- |
+| `rgb_16_should_be_grayscale_8.png` | 115,037 | 115,063 | 115,063 | 115,037 | 115,037 |
+| `interlaced_0_to_1_other_filter_mode.png` | 115,471 | 115,494 | 115,494 | 115,470 | 115,470 |
+| `grayscale_alpha_16_should_be_grayscale_8.png` | 105,613 | 105,631 | 105,631 | 105,620 | 105,620, finished in 78.7 s |
+| `serrano.PNG` | 140,942 | 141,034 | 141,007 | 141,007 | 140,947 |
+| `Mittens.png` (DeflOpt) | 78,833 | 78,833 | 78,839 | | 78,834 at 20 s |
+
+- **Better intermediates, other basins.** Two small deadline-bound PNGs stay
+  larger at four times the allowance on every build since `f921d47`:
+  `sample_29-fs8.png` (+5 bytes) and `circlecompass.png` (+1). On
+  `circlecompass.png` the faster source max route covers 2 of 4 blocks
+  (11,754 bits, was 1 block and 11,772), which equals the deft4j-derived
+  source, so no separate source-max lineage starts, and the continuations
+  settle at 11,685 bits against 11,677. On `sample_29-fs8.png` the Default
+  closing header fit of `aee420c` ends the comparison floor differently, the
+  floor-seeded endpoint is smaller (36,872 bits against 36,901), so a
+  different set of lineages continues, and it settles at 36,596 against
+  36,556. `swatches.png` and `119-Seaking-2.png` are of the same kind: a
+  smaller first pass or Default parent whose continuation ends 1–6 bits
+  higher.
+- **Repeated passes (M15).** The extra time on rows that finish is M15's.
+  Against the same source with M15 off, on 423 Max rows of both benchmarks at
+  their benchmark timeouts:
+
+| Rows | With M15 | Wall | CPU |
+| --- | --- | --- | --- |
+| 353 that finish either way | 10 smaller, none larger; −6 bytes / −30 bits | ×1.29 | ×1.21 |
+| 70 that M15 runs on (49 to the deadline) | 52 smaller, 1 larger; −74 bytes / −538 bits | ×1.23 | ×1.18 |
+| All 423 | 62 smaller, 1 larger; −80 bytes / −568 bits | ×1.26 | ×1.20 |
+
+### Accepted change
+
+Max closed its candidate with R19 and R20 only after the slid Default endpoint
+had been compared with it. When the endpoint was smaller, it replaced the
+candidate unclosed and was closed twice, and the candidate was never closed,
+though R19 and R20 are not monotone in their starting size. Max now closes its
+own candidate first and keeps the smallest of the candidate, the endpoints and
+their closed forms. The work is the same, and a pass can no longer end above
+the old order's result
+([routes and methods](routes-and-methods.md#payloadheader-chain-r20)).
+
+| Check | Result |
+| --- | --- |
+| 619 probed Max runs: the 423 rows above and 196 DeflOpt rows where Max equals Default | The old order replaced the candidate on 16; closing the candidate changed it on 2, and the endpoint or its close was smaller on all 16. No result changed |
+| The same 423 rows against `08515bc` | Rows that finish identical in bytes, bits and time; 3 deadline-bound rows within run-to-run variation |
+| 15 of the 16 rows where the old order replaced the candidate, against `08515bc` | Identical in bytes and bits; wall 164.1 seconds against 164.2 |
+| Hundred-file guard | 96 of 100, the same four: `rgb_16_should_be_grayscale_8.png` +26 bytes and `interlaced_0_to_1_other_filter_mode.png` +23 at 10 seconds, `Mittens.png` +6 bytes, `054-Psyduck-1.png` +1 bit |
+
+Rust tests passed in release mode, with formatting and all-target Clippy;
+the private-corpus test of the 21 November endpoint passes. A unit test covers
+the order and fails with the old one. The shipped executable is unchanged at
+1,040,928 bytes.
+
+### Not changed
+
+- The reference misses, all strict-policy floors.
+- The deadline-bound losses to `bf80a75`: the routes stay reachable, and the
+  same speed gave the larger part of the −8,125 bytes.
+- The path-dependent small losses above. They follow from better intermediate
+  candidates in a search that is not monotone, and no rule from the mechanism
+  picks the basin that ends smaller.
+- M15. It costs 1.29 times the wall time on rows that finish, mostly its
+  confirming last pass, for −6 bytes there and −74 on the rows it extends.
+  Max is meant to reach the full savings given time, and no test from the
+  mechanism shows that a pass will find nothing before it runs.
+- `054-Psyduck-1.png`, as on [10 November](#stage-grace-10-november).
 
 <a id="unstarted-kept-candidates-20-november"></a>
 

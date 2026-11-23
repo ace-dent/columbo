@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use super::super::test_support::comparison_candidate;
 use super::*;
 use crate::deflate::stop::timeout_grace;
 
@@ -120,5 +121,47 @@ fn route_families_require_max_and_a_matching_source_topology() {
         assert!(!eligibility.narrow_source);
         assert!(!eligibility.compact_tree);
         assert!(!eligibility.compact_proven_feedback);
+    }
+}
+
+#[test]
+fn max_candidate_is_closed_before_defaults_endpoint_replaces_it() {
+    // Default's slid endpoint (310 bits) is smaller than Max's candidate (320
+    // bits), but R19 and R20 close Max's candidate to 300 bits and find
+    // nothing on the endpoint, so the closed candidate must win.
+    let candidate = comparison_candidate(40, 320, 1);
+    let slid = comparison_candidate(39, 310, 2);
+    let mut closed = Vec::new();
+    let selected = close_final_competitors(candidate.clone(), Some(slid.clone()), None, |c, _| {
+        closed.push(c.data[0]);
+        Ok((c.data[0] == 1).then(|| comparison_candidate(38, 300, 3)))
+    })
+    .unwrap();
+    assert_eq!(selected.data, vec![3; 38]);
+    assert_eq!(selected.bits, 300);
+    // Each competitor is closed once.
+    closed.sort_unstable();
+    assert_eq!(closed, [1, 2]);
+
+    // The smallest form still wins when it is one of Default's.
+    for (closed_slid, closed_complete, expected) in [
+        (Some(comparison_candidate(37, 290, 4)), None, (4, 37, 290)),
+        (None, Some(comparison_candidate(37, 291, 5)), (5, 37, 291)),
+        (None, None, (2, 39, 310)),
+    ] {
+        let selected = close_final_competitors(
+            candidate.clone(),
+            Some(slid.clone()),
+            closed_complete,
+            |c, _| {
+                Ok(match c.data[0] {
+                    2 => closed_slid.clone(),
+                    _ => None,
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(selected.data, vec![expected.0; expected.1], "{expected:?}");
+        assert_eq!(selected.bits, expected.2, "{expected:?}");
     }
 }

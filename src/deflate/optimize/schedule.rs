@@ -741,23 +741,12 @@ fn select_candidate(
         let finished = finish_terminal_searches(context, deadlines, source_topology)?;
         candidate.replace_if_smaller(finished);
     }
-    if let Some(slid_default) = state.default.slid.take() {
-        if let Some(closed) = close_candidate(context, &slid_default, false)? {
-            match closed_default.as_mut() {
-                Some(kept) => {
-                    kept.replace_if_smaller(closed);
-                }
-                None => closed_default = Some(closed),
-            }
-        }
-        candidate.replace_if_smaller(slid_default);
-    }
-    if let Some(closed) = close_candidate(context, &candidate, true)? {
-        candidate = closed;
-    }
-    if let Some(closed_default) = closed_default {
-        candidate.replace_if_smaller(closed_default);
-    }
+    let candidate = close_final_competitors(
+        candidate,
+        state.default.slid.take(),
+        closed_default,
+        |competitor, report| close_candidate(context, competitor, report),
+    )?;
     let mut exact = state.default.exact;
     if let Some(endpoint) = exact.as_mut() {
         close_stream_bytes(
@@ -769,6 +758,34 @@ fn select_candidate(
         )?;
     }
     Ok((candidate, exact))
+}
+
+/// Close Max's candidate and Default's slid endpoint each on its own, then keep
+/// the smallest of them, their closed forms and the closed complete endpoint.
+/// R19 and R20 are not monotone in their starting size, so the slid endpoint
+/// must not replace Max's candidate before that candidate is closed: a larger
+/// candidate can close smaller. Each of the two is closed once.
+fn close_final_competitors(
+    candidate: Candidate,
+    slid_default: Option<Candidate>,
+    closed_default: Option<Candidate>,
+    mut close: impl FnMut(&Candidate, bool) -> Result<Option<Candidate>>,
+) -> Result<Candidate> {
+    let closed_slid = match slid_default.as_ref() {
+        Some(slid_default) => close(slid_default, false)?,
+        None => None,
+    };
+    let mut candidate = match close(&candidate, true)? {
+        Some(closed) => closed,
+        None => candidate,
+    };
+    for competitor in [slid_default, closed_default, closed_slid]
+        .into_iter()
+        .flatten()
+    {
+        candidate.replace_if_smaller(competitor);
+    }
+    Ok(candidate)
 }
 
 /// R19, then the payload/header chain (R20), on one finished candidate:
