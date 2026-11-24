@@ -978,6 +978,37 @@ fn try_join_fixed_plans(left: &mut PlannedBlock, right: &PlannedBlock) -> Option
     Some(())
 }
 
+/// The bits of two adjacent plans apart. Adjacent fixed plans are later joined
+/// 10 bits shorter ([`try_join_fixed_plans`]), so a merge must beat that total.
+fn separate_plan_bits(left: &PlannedBlock, right: &PlannedBlock) -> Option<u64> {
+    let bits = left.bits.checked_add(right.bits)?;
+    if is_fixed_plan(left) && is_fixed_plan(right) {
+        bits.checked_sub(10)
+    } else {
+        Some(bits)
+    }
+}
+
+/// `left` and `right` as one block with its bounded floor plan at `alignment`,
+/// when that plan is strictly below `separate_bits`. The block takes the
+/// plan's tokens.
+fn merge_below_floor(
+    left: &ParsedBlock,
+    right: &ParsedBlock,
+    alignment: u8,
+    separate_bits: u64,
+    floor_options: &Options,
+    plan_cache: &mut CanonicalPlanCache,
+) -> Option<(ParsedBlock, PlannedBlock)> {
+    let mut merged = try_merge_parsed_blocks(left, right)?;
+    let plan = plan_block_with_floor_cached(&merged, alignment, floor_options, false, plan_cache);
+    if plan.bits >= separate_bits {
+        return None;
+    }
+    merged.replace_tokens(plan.tokens.clone());
+    Some((merged, plan))
+}
+
 #[derive(Debug, Clone, Copy)]
 struct SourceSpan {
     token_start: usize,

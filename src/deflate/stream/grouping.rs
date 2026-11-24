@@ -22,9 +22,9 @@ use crate::deflate::search::{score_short_family_frequencies, ShortFamilyStats};
 use crate::Options;
 
 use super::{
-    direct_structural_plan, finish_plan, is_fixed_plan, payload_storage_bytes,
+    direct_structural_plan, finish_plan, merge_below_floor, payload_storage_bytes,
     plan_block_with_floor_cached, plan_block_with_short_family_floor_cached, prepare_blocks,
-    try_append_parsed_block, try_merge_parsed_blocks, PendingBlock, COLLECTED_RUN_MAX_PLAIN,
+    separate_plan_bits, try_append_parsed_block, PendingBlock, COLLECTED_RUN_MAX_PLAIN,
     COLLECTED_RUN_MAX_TOKENS, MAX_BOUNDARY_DP_CUTS, MAX_GREEDY_SOURCE_BLOCKS,
     MAX_GROUPED_MODEL_BYTES, MAX_MERGED_PLAIN, MAX_MERGED_TOKENS,
 };
@@ -84,12 +84,7 @@ pub(super) fn greedy_huffman_blocklist(
             false,
             plan_cache,
         );
-        let mut separate_bits = pending_plan.bits.checked_add(current_plan.bits)?;
-        // Adjacent fixed plans are later joined, 10 bits shorter
-        // (`try_join_fixed_plans`); a merge must beat that total.
-        if is_fixed_plan(&pending_plan) && is_fixed_plan(&current_plan) {
-            separate_bits = separate_bits.checked_sub(10)?;
-        }
+        let separate_bits = separate_plan_bits(&pending_plan, &current_plan)?;
 
         let pending_block = pending.as_block();
         let can_merge = pending_block
@@ -103,21 +98,17 @@ pub(super) fn greedy_huffman_blocklist(
                 .checked_add(current.plain.len())
                 .is_some_and(|plain| plain <= MAX_MERGED_PLAIN);
         if can_merge {
-            if let Some(merged) = try_merge_parsed_blocks(pending_block, current) {
-                let merged_plan = plan_block_with_floor_cached(
-                    &merged,
-                    alignment,
-                    &structural_options,
-                    false,
-                    plan_cache,
-                );
-                if merged_plan.bits < separate_bits {
-                    let mut merged = merged;
-                    merged.replace_tokens(merged_plan.tokens.clone());
-                    pending = PendingBlock::Owned(merged);
-                    pending_cache = Some((alignment, merged_plan));
-                    continue;
-                }
+            if let Some((merged, merged_plan)) = merge_below_floor(
+                pending_block,
+                current,
+                alignment,
+                separate_bits,
+                &structural_options,
+                plan_cache,
+            ) {
+                pending = PendingBlock::Owned(merged);
+                pending_cache = Some((alignment, merged_plan));
+                continue;
             }
         }
 

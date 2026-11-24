@@ -23,10 +23,9 @@ use super::adaptive_split::{
     add_adaptive_split_cut, secondary_adaptive_split_cut, ADAPTIVE_SPLIT_MIN_TOKENS,
 };
 use super::{
-    append_output_plan, is_fixed_plan, plan_block_with_floor_cached, plan_is_alignment_independent,
-    plan_structural_ranges, total_bits, try_merge_parsed_blocks, Composite, Cut,
-    COLLECTED_RUN_MAX_PLAIN, COLLECTED_RUN_MAX_TOKENS, MAX_MERGED_TOKENS,
-    MAX_REGROUP_SOURCE_BLOCKS,
+    append_output_plan, merge_below_floor, plan_is_alignment_independent, plan_structural_ranges,
+    separate_plan_bits, total_bits, Composite, Cut, COLLECTED_RUN_MAX_PLAIN,
+    COLLECTED_RUN_MAX_TOKENS, MAX_MERGED_TOKENS, MAX_REGROUP_SOURCE_BLOCKS,
 };
 
 /// The forced split adds one block, which must stay within the boundary-reseat
@@ -71,20 +70,18 @@ pub(super) fn plan_selected_huffman_merge_floor(
         let alignment = ((u64::from(start_alignment) + output_bits) & 7) as u8;
         let current_plan = try_clone_planned_block(current)?;
         let current_block = parsed_from_selected_plan(current);
-        let mut separate_bits = pending_plan.bits.checked_add(current_plan.bits)?;
-        if is_fixed_plan(&pending_plan) && is_fixed_plan(&current_plan) {
-            separate_bits = separate_bits.checked_sub(10)?;
-        }
-
-        if let Some(mut merged) = try_merge_parsed_blocks(&pending_block, &current_block) {
-            let merged_plan =
-                plan_block_with_floor_cached(&merged, alignment, &floor_options, false, plan_cache);
-            if merged_plan.bits < separate_bits {
-                merged.replace_tokens(merged_plan.tokens.clone());
-                pending_block = merged;
-                pending_plan = merged_plan;
-                continue;
-            }
+        let separate_bits = separate_plan_bits(&pending_plan, &current_plan)?;
+        if let Some((merged, merged_plan)) = merge_below_floor(
+            &pending_block,
+            &current_block,
+            alignment,
+            separate_bits,
+            &floor_options,
+            plan_cache,
+        ) {
+            pending_block = merged;
+            pending_plan = merged_plan;
+            continue;
         }
 
         append_output_plan(&mut output, &mut output_bits, pending_plan, true)?;

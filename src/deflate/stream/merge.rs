@@ -71,6 +71,71 @@ fn finish(pending: Pending, alignment: u8, strict: bool) -> Option<PlannedBlock>
     })
 }
 
+/// The bounded options and remaining work budget of a merge pass.
+struct MergePass {
+    bounded: Options,
+    work_left: usize,
+}
+
+impl MergePass {
+    /// Merged blocks are priced with the bounded table search in both modes,
+    /// like R6 and R15.
+    fn new(options: &Options, work: usize) -> Self {
+        Self {
+            bounded: Options {
+                exhaustive: false,
+                ..options.clone()
+            },
+            work_left: work,
+        }
+    }
+
+    /// Price `left` and `right` as one block at `alignment`, where `left`
+    /// starts, when neither is stored and their planned volume fits the work
+    /// left, which pays for it. Gives the merged block and its plan when that
+    /// is strictly smaller than `left_bits` and `right_bits` at the right
+    /// block's alignment. The outer `None` is an arithmetic overflow.
+    fn merge_if_smaller(
+        &mut self,
+        left: &Pending,
+        right: &Pending,
+        alignment: u8,
+        left_bits: u64,
+        right_bits: fn(&Pending, u8, bool) -> Option<u64>,
+        stop: &mut SearchStop<'_>,
+    ) -> Option<Option<(ParsedBlock, (Representation, u64))>> {
+        let strict = self.bounded.strict;
+        let pair_work = left
+            .block
+            .tokens
+            .len()
+            .checked_add(right.block.tokens.len())?
+            .checked_mul(TOKEN_CHARGE_BYTES)?
+            .checked_add(left.block.plain.len())?
+            .checked_add(right.block.plain.len())?;
+        if left.block.source_type == SourceBlockType::Stored
+            || right.block.source_type == SourceBlockType::Stored
+            || pair_work > self.work_left
+            || stop.reached()
+        {
+            return Some(None);
+        }
+        self.work_left -= pair_work;
+        let right_alignment = ((u64::from(alignment) + left_bits) % 8) as u8;
+        let right_bits = right_bits(right, right_alignment, strict)?;
+        let Some(block) = merge(&left.block, &right.block) else {
+            return Some(None);
+        };
+        let plan = plan_reusable_block(&block, &self.bounded, stop).at_alignment(
+            block.plain.len(),
+            alignment,
+            reusable_original_bits(&block, alignment, strict),
+        );
+        let smaller = plan.1 < left_bits.checked_add(right_bits)?;
+        Some(smaller.then_some((block, plan)))
+    }
+}
+
 /// R16: merge adjacent non-stored blocks left to right while each merge is
 /// strictly smaller than the pair as encoded. Returns the plans of every
 /// block when at least one merge was kept; when the stop or the work budget
@@ -93,17 +158,11 @@ fn plan_terminal_merges_with_work(
     work: usize,
     stop: &mut SearchStop<'_>,
 ) -> Option<Vec<PlannedBlock>> {
-    // Merged blocks are priced with the bounded table search in both modes,
-    // like R6 and R15.
-    let bounded = Options {
-        exhaustive: false,
-        ..options.clone()
-    };
+    let mut pass = MergePass::new(options, work);
     let strict = options.strict;
     let mut plans = Vec::new();
     plans.try_reserve_exact(blocks.len()).ok()?;
     let mut bits = 0_u64;
-    let mut work_left = work;
     let mut changed = false;
     let mut current: Option<Pending> = None;
     for block in blocks {
@@ -117,37 +176,15 @@ fn plan_terminal_merges_with_work(
         };
         let alignment = (bits % 8) as u8;
         let left_bits = pending_bits(&left, alignment, strict)?;
-        let pair_work = left
-            .block
-            .tokens
-            .len()
-            .checked_add(next.block.tokens.len())?
-            .checked_mul(TOKEN_CHARGE_BYTES)?
-            .checked_add(left.block.plain.len())?
-            .checked_add(next.block.plain.len())?;
-        if left.block.source_type != SourceBlockType::Stored
-            && next.block.source_type != SourceBlockType::Stored
-            && pair_work <= work_left
-            && !stop.reached()
+        if let Some((block, plan)) =
+            pass.merge_if_smaller(&left, &next, alignment, left_bits, pending_bits, stop)?
         {
-            work_left -= pair_work;
-            let right_alignment = ((u64::from(alignment) + left_bits) % 8) as u8;
-            let right_bits = pending_bits(&next, right_alignment, strict)?;
-            if let Some(block) = merge(&left.block, &next.block) {
-                let plan = plan_reusable_block(&block, &bounded, stop).at_alignment(
-                    block.plain.len(),
-                    alignment,
-                    reusable_original_bits(&block, alignment, strict),
-                );
-                if plan.1 < left_bits.checked_add(right_bits)? {
-                    changed = true;
-                    current = Some(Pending {
-                        block,
-                        plan: Some(plan),
-                    });
-                    continue;
-                }
-            }
+            changed = true;
+            current = Some(Pending {
+                block,
+                plan: Some(plan),
+            });
+            continue;
         }
         bits = bits.checked_add(left_bits)?;
         plans.push(finish(left, alignment, strict)?);
@@ -186,12 +223,8 @@ pub(crate) fn plan_boundary_merges(
     options: &Options,
     stop: &mut SearchStop<'_>,
 ) -> Option<Vec<PlannedBlock>> {
-    let bounded = Options {
-        exhaustive: false,
-        ..options.clone()
-    };
+    let mut pass = MergePass::new(options, terminal_layout_work(blocks));
     let strict = options.strict;
-    let mut work_left = terminal_layout_work(blocks);
     // Each group with whether the boundary in front of it may be removed.
     let mut groups = Vec::new();
     groups.try_reserve_exact(blocks.len()).ok()?;
@@ -219,40 +252,18 @@ pub(crate) fn plan_boundary_merges(
             let left_bits = group_bits(&left, alignment, strict)?;
             let next = groups_left.next();
             if let Some((right, true)) = &next {
-                let pair_work = left
-                    .block
-                    .tokens
-                    .len()
-                    .checked_add(right.block.tokens.len())?
-                    .checked_mul(TOKEN_CHARGE_BYTES)?
-                    .checked_add(left.block.plain.len())?
-                    .checked_add(right.block.plain.len())?;
-                if left.block.source_type != SourceBlockType::Stored
-                    && right.block.source_type != SourceBlockType::Stored
-                    && pair_work <= work_left
-                    && !stop.reached()
+                if let Some((block, plan)) =
+                    pass.merge_if_smaller(&left, right, alignment, left_bits, group_bits, stop)?
                 {
-                    work_left -= pair_work;
-                    let right_alignment = ((u64::from(alignment) + left_bits) % 8) as u8;
-                    let right_bits = group_bits(right, right_alignment, strict)?;
-                    if let Some(block) = merge(&left.block, &right.block) {
-                        let plan = plan_reusable_block(&block, &bounded, stop).at_alignment(
-                            block.plain.len(),
-                            alignment,
-                            reusable_original_bits(&block, alignment, strict),
-                        );
-                        if plan.1 < left_bits.checked_add(right_bits)? {
-                            bits = bits.checked_add(plan.1)?;
-                            let group = Pending {
-                                block,
-                                plan: Some(plan),
-                            };
-                            next_groups.push((group, left_removable));
-                            merged = true;
-                            current = groups_left.next();
-                            continue;
-                        }
-                    }
+                    bits = bits.checked_add(plan.1)?;
+                    let group = Pending {
+                        block,
+                        plan: Some(plan),
+                    };
+                    next_groups.push((group, left_removable));
+                    merged = true;
+                    current = groups_left.next();
+                    continue;
                 }
             }
             bits = bits.checked_add(left_bits)?;
