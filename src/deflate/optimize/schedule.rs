@@ -1231,7 +1231,17 @@ fn continue_floor_seeded(
     let mut floor_seeded_changed = false;
     if continue_best {
         let refined = match source_max {
-            ContinuationSourceMax::InsteadOfSiblings => continue_beside_source_max(context, state)?,
+            ContinuationSourceMax::InsteadOfSiblings => {
+                with_source_max_worker(context, state, |state| {
+                    Ok(Some(refine_with_max_planner(
+                        floor_seeded_parent(state),
+                        options,
+                        decoded_limit,
+                        identity,
+                        &mut deadline.hard_stop(),
+                    )?))
+                })?
+            }
             ContinuationSourceMax::BesideSiblings => {
                 with_source_max_worker(context, state, |state| {
                     continue_with_siblings(context, state, overlap_deft4j, overlap_compact_split)
@@ -1353,65 +1363,6 @@ fn with_source_max_worker(
             }
             let source_max = source_worker.map(join_route).transpose()?;
             Ok((refined?, source_max))
-        })?;
-    if let Some(source_max) = source_max {
-        state.source_max = Some(source_max);
-        state.suppress_later_source_max = true;
-    }
-    Ok(refined)
-}
-
-/// Continue the floor-seeded parent beside an original-source Max worker.
-fn continue_beside_source_max(
-    context: &RouteContext<'_>,
-    state: &mut RouteState,
-) -> Result<Option<Candidate>> {
-    let RouteContext {
-        source,
-        options,
-        deadline,
-        progress,
-        ..
-    } = *context;
-    let (decoded_limit, identity) = (source.decoded_limit, source.identity);
-    let seeded = floor_seeded_parent(state);
-    let integrated_compact_source_max = state.integrated_compact_source_max;
-    let (refined, source_max) =
-        thread::scope(|scope| -> Result<(Option<Candidate>, Option<Candidate>)> {
-            let source_worker =
-                spawn_route(scope, "columbo-source-max-continuation", deadline, || {
-                    build_source_max_candidate(
-                        source,
-                        options,
-                        progress,
-                        deadline,
-                        integrated_compact_source_max,
-                        &mut deadline.hard_stop(),
-                    )
-                });
-            let Some(source_worker) = source_worker else {
-                // Source max can still run serially later.
-                let refined = refine_with_max_planner(
-                    seeded,
-                    options,
-                    decoded_limit,
-                    identity,
-                    &mut deadline.hard_stop(),
-                )?;
-                return Ok((Some(refined), None));
-            };
-            let refined = refine_with_max_planner(
-                seeded,
-                options,
-                decoded_limit,
-                identity,
-                &mut deadline.hard_stop(),
-            );
-            if refined.is_err() {
-                deadline.cancel_routes();
-            }
-            let source_max = join_route(source_worker)?;
-            Ok((Some(refined?), Some(source_max)))
         })?;
     if let Some(source_max) = source_max {
         state.source_max = Some(source_max);
