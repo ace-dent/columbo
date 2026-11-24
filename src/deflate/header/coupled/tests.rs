@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::deflate::header::test_support::{coupled_swap_test_stream, rotation_test_block};
-use crate::deflate::header::{plan_header_tree, token_bits, HeaderTreeBudget};
+use crate::deflate::header::{plan_header_tree, token_bits};
 use crate::deflate::parse::parse_stream;
 
 fn witness() -> ParsedBlock {
@@ -49,7 +49,7 @@ fn coupled_move_beats_every_single_swap_on_a_generated_parent() {
     assert!(plan_header_tree(
         &block,
         true,
-        &mut HeaderTreeBudget::new(),
+        &mut WorkBudget::header_tree(),
         &mut SearchStop::never()
     )
     .is_none());
@@ -57,7 +57,7 @@ fn coupled_move_beats_every_single_swap_on_a_generated_parent() {
         let candidate = plan_coupled_length_swaps(
             &block,
             strict,
-            &mut CoupledSwapBudget::new(),
+            &mut WorkBudget::coupled_swaps(),
             &mut SearchStop::never(),
         )
         .unwrap();
@@ -107,10 +107,7 @@ fn work_price_and_callback_stops_keep_completed_candidates() {
     let block = witness();
     let mut previous = block.original.unwrap().len;
     for prices in [0, 1, 8, 32, 64, 128, 256, 512] {
-        let mut budget = CoupledSwapBudget {
-            work_left: STREAM_WORK,
-            prices_left: prices,
-        };
+        let mut budget = WorkBudget::new(STREAM_WORK, prices);
         let result = plan_coupled_length_swaps(&block, true, &mut budget, &mut SearchStop::never());
         let bits = result.map_or(block.original.unwrap().len, |p| p.bits);
         assert!(bits <= previous);
@@ -119,10 +116,7 @@ fn work_price_and_callback_stops_keep_completed_candidates() {
     }
     assert_eq!(previous, 4972);
     for work in [0, 1, 24, 48, 64, 128] {
-        let mut budget = CoupledSwapBudget {
-            work_left: work,
-            prices_left: STREAM_PRICES,
-        };
+        let mut budget = WorkBudget::new(work, STREAM_PRICES);
         let result = plan_coupled_length_swaps(&block, true, &mut budget, &mut SearchStop::never());
         assert!(result.is_none());
         assert!(budget.work_left <= work);
@@ -130,12 +124,12 @@ fn work_price_and_callback_stops_keep_completed_candidates() {
     assert!(plan_coupled_length_swaps(
         &block,
         true,
-        &mut CoupledSwapBudget::new(),
+        &mut WorkBudget::coupled_swaps(),
         &mut SearchStop::always()
     )
     .is_none());
     let mut calls = 0;
-    let mut budget = CoupledSwapBudget::new();
+    let mut budget = WorkBudget::coupled_swaps();
     let full = plan_coupled_length_swaps(
         &block,
         true,
@@ -151,7 +145,7 @@ fn work_price_and_callback_stops_keep_completed_candidates() {
     let partial = plan_coupled_length_swaps(
         &block,
         true,
-        &mut CoupledSwapBudget::new(),
+        &mut WorkBudget::coupled_swaps(),
         &mut SearchStop::callback(&mut || {
             observed += 1;
             observed >= calls
@@ -160,10 +154,7 @@ fn work_price_and_callback_stops_keep_completed_candidates() {
     let prefix = plan_coupled_length_swaps(
         &block,
         true,
-        &mut CoupledSwapBudget {
-            work_left: STREAM_WORK,
-            prices_left: prices - 1,
-        },
+        &mut WorkBudget::new(STREAM_WORK, prices - 1),
         &mut SearchStop::never(),
     );
     assert_eq!(partial, prefix);
@@ -171,10 +162,7 @@ fn work_price_and_callback_stops_keep_completed_candidates() {
     // Generation can finish using the last work unit; completed menus still
     // receive their independently bounded full prices.
     let spent = STREAM_WORK - budget.work_left;
-    let mut exact = CoupledSwapBudget {
-        work_left: spent,
-        prices_left: STREAM_PRICES,
-    };
+    let mut exact = WorkBudget::new(spent, STREAM_PRICES);
     assert_eq!(
         plan_coupled_length_swaps(&block, true, &mut exact, &mut SearchStop::never()),
         Some(full)
@@ -187,7 +175,7 @@ fn empty_singleton_and_uniform_distance_alphabets_skip_the_large_menu() {
     for lengths in [&[0][..], &[1][..], &[1, 1][..]] {
         let block = rotation_test_block(lengths);
         for strict in [false, true] {
-            let mut budget = CoupledSwapBudget::new();
+            let mut budget = WorkBudget::coupled_swaps();
             assert!(plan_coupled_length_swaps(
                 &block,
                 strict,
@@ -286,7 +274,7 @@ fn bounded_menus_match_independent_full_enumeration() {
                 &lengths,
                 offset,
                 &frequencies[offset..offset + count],
-                &mut CoupledSwapBudget::new(),
+                &mut WorkBudget::coupled_swaps(),
                 &mut SearchStop::never()
             )
             .unwrap(),
@@ -327,7 +315,7 @@ fn bounded_menus_match_independent_full_enumeration() {
             &lengths,
             &expected[0],
             &expected[1],
-            &mut CoupledSwapBudget::new(),
+            &mut WorkBudget::coupled_swaps(),
             &mut SearchStop::never()
         )
         .unwrap(),

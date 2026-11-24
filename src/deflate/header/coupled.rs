@@ -7,6 +7,7 @@
 //! savings.
 
 use super::{dynamic_bits, plan_for_advertised_lengths};
+use crate::deflate::budget::WorkBudget;
 use crate::deflate::model::{DynamicPlan, ParsedBlock, MAX_DYNAMIC_CODE_LENGTH_COUNT};
 use crate::deflate::stop::SearchStop;
 
@@ -16,22 +17,10 @@ const ALPHABET_MENU: usize = 32;
 const PAIR_MENU: usize = 256;
 const MAX_PAYLOAD_TAX: i64 = 32;
 
-pub(crate) struct CoupledSwapBudget {
-    work_left: usize,
-    prices_left: usize,
-}
-
-impl CoupledSwapBudget {
-    pub(crate) fn new() -> Self {
-        Self {
-            work_left: STREAM_WORK,
-            prices_left: STREAM_PRICES,
-        }
-    }
-
-    fn spend(&mut self, work: usize) -> Option<()> {
-        self.work_left = self.work_left.checked_sub(work)?;
-        Some(())
+impl WorkBudget {
+    /// R9's generation and exact-pricing allowances for the stream.
+    pub(crate) fn coupled_swaps() -> Self {
+        Self::new(STREAM_WORK, STREAM_PRICES)
     }
 }
 
@@ -62,7 +51,7 @@ fn alphabet_menu(
     lengths: &[u8],
     offset: usize,
     frequencies: &[u32],
-    budget: &mut CoupledSwapBudget,
+    budget: &mut WorkBudget,
     stop: &mut SearchStop<'_>,
 ) -> Option<Vec<Swap>> {
     let count = frequencies.len().min(lengths.len().checked_sub(offset)?);
@@ -124,7 +113,7 @@ fn pair_menu(
     lengths: &[u8],
     literal: &[Swap],
     distance: &[Swap],
-    budget: &mut CoupledSwapBudget,
+    budget: &mut WorkBudget,
     stop: &mut SearchStop<'_>,
 ) -> Option<Vec<Pair>> {
     let mut menu = Vec::new();
@@ -176,7 +165,7 @@ fn pair_menu(
 pub(crate) fn plan_coupled_length_swaps(
     block: &ParsedBlock,
     strict: bool,
-    budget: &mut CoupledSwapBudget,
+    budget: &mut WorkBudget,
     stop: &mut SearchStop<'_>,
 ) -> Option<DynamicPlan> {
     if budget.prices_left == 0 || stop.reached() {

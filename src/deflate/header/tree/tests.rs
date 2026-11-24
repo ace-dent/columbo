@@ -74,9 +74,7 @@ fn exact_search_matches_exhaustive_trees() {
         let (tree, cost) = search(
             &runs,
             u64::MAX,
-            &mut HeaderTreeBudget {
-                work_left: usize::MAX,
-            },
+            &mut WorkBudget::new(usize::MAX, 0),
             &mut SearchStop::never(),
         )
         .unwrap();
@@ -164,7 +162,7 @@ fn shared_positive_run_prices_match_independent_rle_paths() {
             .collect();
         let required: usize = charges.iter().sum();
         for repeat in 0..=7 {
-            let actual = positive_costs(&runs, repeat, &mut HeaderTreeBudget::new()).unwrap();
+            let actual = positive_costs(&runs, repeat, &mut WorkBudget::header_tree()).unwrap();
             for &symbol in &runs.symbols[..runs.symbol_count] {
                 for length in 1..=7 {
                     let mut tree = [0; 19];
@@ -183,7 +181,7 @@ fn shared_positive_run_prices_match_independent_rle_paths() {
                 }
             }
             for work in [0, required - 1, required, required + 1] {
-                let mut budget = HeaderTreeBudget { work_left: work };
+                let mut budget = WorkBudget::new(work, 0);
                 let result = positive_costs(&runs, repeat, &mut budget);
                 assert_eq!(result.is_some(), work >= required);
                 let mut remaining = work;
@@ -207,7 +205,7 @@ fn completed_prices_survive_budget_and_deadline_stops() {
         .chain(std::iter::repeat(0).take(30))
         .collect();
     let runs = Runs::new(&seq).unwrap();
-    let mut budget = HeaderTreeBudget { work_left: 0 };
+    let mut budget = WorkBudget::new(0, 0);
     assert!(search(&runs, u64::MAX, &mut budget, &mut SearchStop::never()).is_none());
     let mut best = None;
     let mut first_budget = None;
@@ -215,7 +213,7 @@ fn completed_prices_survive_budget_and_deadline_stops() {
         let result = search(
             &runs,
             u64::MAX,
-            &mut HeaderTreeBudget { work_left: work },
+            &mut WorkBudget::new(work, 0),
             &mut SearchStop::never(),
         );
         if let Some((tree, bits)) = result {
@@ -242,7 +240,7 @@ fn completed_prices_survive_budget_and_deadline_stops() {
     let result = search(
         &runs,
         u64::MAX,
-        &mut HeaderTreeBudget::new(),
+        &mut WorkBudget::header_tree(),
         &mut SearchStop::callback(&mut cutoff),
     );
     assert!(result.is_some());
@@ -268,7 +266,7 @@ fn complete_plan_beats_full_header_repricing_without_changing_payload_codes() {
         let plan = plan_header_tree(
             &block,
             strict,
-            &mut HeaderTreeBudget::new(),
+            &mut WorkBudget::header_tree(),
             &mut SearchStop::never(),
         )
         .unwrap();
@@ -279,7 +277,7 @@ fn complete_plan_beats_full_header_repricing_without_changing_payload_codes() {
         assert!(plan.has_strictly_compatible_huffman_codes());
         assert_eq!(dynamic_bits(data, &plan), Some(plan.bits));
     }
-    let mut budget = HeaderTreeBudget::new();
+    let mut budget = WorkBudget::header_tree();
     let before = budget.work_left;
     assert!(plan_header_tree(&block, true, &mut budget, &mut SearchStop::always()).is_none());
     assert_eq!(before, budget.work_left);
@@ -292,7 +290,7 @@ fn kraft_search_covers_all_literal_values_and_seven_bit_trees() {
     let (_, bits) = search(
         &runs,
         u64::MAX,
-        &mut HeaderTreeBudget::new(),
+        &mut WorkBudget::header_tree(),
         &mut SearchStop::never(),
     )
     .unwrap();
@@ -309,7 +307,7 @@ fn kraft_search_covers_all_literal_values_and_seven_bit_trees() {
     let (tree, bits) = search(
         &runs,
         u64::MAX,
-        &mut HeaderTreeBudget::new(),
+        &mut WorkBudget::header_tree(),
         &mut SearchStop::never(),
     )
     .unwrap();
@@ -357,7 +355,7 @@ fn relaxed_distance_exceptions_still_emit_valid_headers() {
         assert!(plan_header_tree(
             block,
             true,
-            &mut HeaderTreeBudget::new(),
+            &mut WorkBudget::header_tree(),
             &mut SearchStop::never()
         )
         .is_none());
@@ -365,7 +363,7 @@ fn relaxed_distance_exceptions_still_emit_valid_headers() {
             let candidate = plan_header_tree(
                 block,
                 false,
-                &mut HeaderTreeBudget::new(),
+                &mut WorkBudget::header_tree(),
                 &mut SearchStop::never(),
             )
             .expect("a redundant CL tree must improve for both relaxed exceptions");

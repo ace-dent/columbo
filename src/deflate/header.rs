@@ -37,7 +37,7 @@ pub(crate) use balanced_tree::{
 use code_length_tree::{
     code_length_tree, CodeLengthBuilder, CodeLengthTree, CodeLengthTrees, CODE_LENGTH_TREES,
 };
-pub(crate) use coupled::{plan_coupled_length_swaps, CoupledSwapBudget};
+pub(crate) use coupled::plan_coupled_length_swaps;
 pub(crate) use deft4j::{plan_for_deft4j_lengths_with_cost, Deft4jHeaderPolicy};
 use length_adjustments::{arrange_equal_frequency_lengths, improve_by_length_swaps};
 use payload_trees::{
@@ -52,13 +52,13 @@ use plan_cache::{
     HeaderPlanStore, HEADER_PLAN_STORE,
 };
 pub(crate) use plan_cache::{HeaderPlanCache, PackedDynamicPlan};
-pub(crate) use response::{plan_header_response, plan_length_exchange, ResponseBudget};
+pub(crate) use response::{plan_header_response, plan_length_exchange};
 use rle_rewrite::{
     consider_columbo_deflopt_local_rewrite, consider_deft4j_pruned_header,
     rewrite_rle_deflopt_local_into, LocalRewriteSteps,
 };
 use rle_seeds::{greedy_rle, rle_seed_candidates_from_runs_into};
-pub(crate) use rotate::{plan_code_length_rotations, RotationBudget};
+pub(crate) use rotate::plan_code_length_rotations;
 pub(super) use shortest_rle::shortest_rle;
 use shortest_rle::{shortest_rle_from_runs_into, ShortestRleScratch};
 use swap_costs::release_swap_trials;
@@ -66,7 +66,7 @@ pub(crate) use terminal::{
     plan_literal_span, plan_payload_header_chain, plan_payload_header_tradeoff,
     plan_relaxed_distance_code, plan_strict_distance_completion,
 };
-pub(crate) use tree::{plan_header_tree, HeaderTreeBudget};
+pub(crate) use tree::plan_header_tree;
 
 const INF: u64 = u64::MAX / 4;
 const REDUCED_PAYLOAD_TREE_DEPTHS: [u8; 2] = [10, 9];

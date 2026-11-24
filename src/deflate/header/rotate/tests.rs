@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::deflate::header::test_support::rotation_test_block;
-use crate::deflate::header::{plan_header_tree, token_bits, HeaderTreeBudget};
+use crate::deflate::header::{plan_header_tree, token_bits};
 
 #[test]
 fn cycle_beats_every_fully_repriced_pair_on_generated_parent() {
@@ -31,7 +31,7 @@ fn cycle_beats_every_fully_repriced_pair_on_generated_parent() {
         let candidate = plan_code_length_rotations(
             &block,
             strict,
-            &mut RotationBudget::new(),
+            &mut WorkBudget::rotations(),
             &mut SearchStop::never(),
         )
         .unwrap();
@@ -58,7 +58,7 @@ fn cycle_beats_every_fully_repriced_pair_on_generated_parent() {
     assert!(plan_header_tree(
         &block,
         true,
-        &mut HeaderTreeBudget::new(),
+        &mut WorkBudget::header_tree(),
         &mut SearchStop::never(),
     )
     .is_none());
@@ -152,7 +152,7 @@ fn proposal_menu_matches_independent_full_rotation_ranking() {
         &lengths,
         0,
         &frequencies,
-        &mut RotationBudget::new(),
+        &mut WorkBudget::rotations(),
         &mut SearchStop::never(),
     )
     .unwrap();
@@ -163,10 +163,7 @@ fn proposal_menu_matches_independent_full_rotation_ranking() {
 fn work_and_price_limits_preserve_completed_improvements() {
     let block = rotation_test_block(&[1, 1]);
     for (work_left, prices_left) in [(0, STREAM_PRICES), (STREAM_WORK, 0)] {
-        let mut budget = RotationBudget {
-            work_left,
-            prices_left,
-        };
+        let mut budget = WorkBudget::new(work_left, prices_left);
         assert!(
             plan_code_length_rotations(&block, true, &mut budget, &mut SearchStop::never())
                 .is_none()
@@ -175,10 +172,7 @@ fn work_and_price_limits_preserve_completed_improvements() {
     let mut previous = block.original.unwrap().len;
     let mut first_winning_price = None;
     for prices in 1..=MENU_SIZE {
-        let mut budget = RotationBudget {
-            work_left: STREAM_WORK,
-            prices_left: prices,
-        };
+        let mut budget = WorkBudget::new(STREAM_WORK, prices);
         if let Some(plan) =
             plan_code_length_rotations(&block, true, &mut budget, &mut SearchStop::never())
         {
@@ -191,7 +185,7 @@ fn work_and_price_limits_preserve_completed_improvements() {
     }
     assert!(first_winning_price.is_some());
     assert_eq!(previous, 1260);
-    let mut budget = RotationBudget::new();
+    let mut budget = WorkBudget::rotations();
     assert!(
         plan_code_length_rotations(&block, true, &mut budget, &mut SearchStop::always()).is_none()
     );
@@ -216,14 +210,14 @@ fn relaxed_distance_exceptions_preserve_support() {
         assert!(plan_code_length_rotations(
             &block,
             true,
-            &mut RotationBudget::new(),
+            &mut WorkBudget::rotations(),
             &mut SearchStop::never()
         )
         .is_none());
         let plan = plan_code_length_rotations(
             &block,
             false,
-            &mut RotationBudget::new(),
+            &mut WorkBudget::rotations(),
             &mut SearchStop::never(),
         )
         .unwrap();
@@ -267,7 +261,7 @@ fn late_deadline_and_second_alphabet_work_stop_keep_the_completed_winner() {
     let full = plan_code_length_rotations(
         &block,
         true,
-        &mut RotationBudget::new(),
+        &mut WorkBudget::rotations(),
         &mut SearchStop::callback(&mut || {
             polls += 1;
             false
@@ -279,7 +273,7 @@ fn late_deadline_and_second_alphabet_work_stop_keep_the_completed_winner() {
     let stopped = plan_code_length_rotations(
         &block,
         true,
-        &mut RotationBudget::new(),
+        &mut WorkBudget::rotations(),
         &mut SearchStop::callback(&mut || {
             polls += 1;
             polls >= cutoff
@@ -296,7 +290,7 @@ fn late_deadline_and_second_alphabet_work_stop_keep_the_completed_winner() {
         .chain(&parent.distance_lengths)
         .copied()
         .collect();
-    let mut budget = RotationBudget::new();
+    let mut budget = WorkBudget::rotations();
     proposals(
         &sequence,
         0,
@@ -306,10 +300,7 @@ fn late_deadline_and_second_alphabet_work_stop_keep_the_completed_winner() {
     )
     .unwrap();
     let used = STREAM_WORK - budget.work_left;
-    let mut limited = RotationBudget {
-        work_left: used,
-        prices_left: STREAM_PRICES,
-    };
+    let mut limited = WorkBudget::new(used, STREAM_PRICES);
     let completed =
         plan_code_length_rotations(&block, true, &mut limited, &mut SearchStop::never()).unwrap();
     assert_eq!(limited.work_left, 0);

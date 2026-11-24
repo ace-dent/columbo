@@ -26,7 +26,7 @@ mod routes;
 mod selected_plan;
 mod sequential_walk;
 mod source_split;
-pub(crate) use alphabet::{plan_alphabet_boundaries, AlphabetBudget};
+pub(crate) use alphabet::plan_alphabet_boundaries;
 pub(crate) use compact_split::{
     plan_compact_source_split_floor, plan_compact_source_split_floor_until,
 };

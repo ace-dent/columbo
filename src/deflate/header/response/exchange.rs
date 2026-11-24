@@ -6,8 +6,9 @@
 
 use super::{
     match_families, match_price, plan_for_advertised_lengths, price, response, token_bits,
-    ResponseBudget, MAX_MATCHES, MAX_PLAIN, MAX_TOKENS,
+    MAX_MATCHES, MAX_PLAIN, MAX_TOKENS,
 };
+use crate::deflate::budget::ExhaustingBudget;
 use crate::deflate::model::{DynamicPlan, ParsedBlock, PlannedBlock, Representation, Token};
 use crate::deflate::stop::SearchStop;
 use crate::sort::SortShared;
@@ -94,7 +95,7 @@ fn intervals(block: &ParsedBlock, literal: &[u8]) -> Option<(Vec<Interval>, u64)
 pub(crate) fn plan_length_exchange(
     block: &ParsedBlock,
     strict: bool,
-    budget: &mut ResponseBudget,
+    budget: &mut ExhaustingBudget,
     stop: &mut SearchStop<'_>,
 ) -> Option<PlannedBlock> {
     if stop.reached()

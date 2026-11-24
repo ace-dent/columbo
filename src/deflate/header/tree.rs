@@ -8,6 +8,7 @@
 //! exact Kraft-capacity problem for the nonzero values.
 
 use super::{dynamic_bits, shortest_rle, trim_code_lengths};
+use crate::deflate::budget::WorkBudget;
 use crate::deflate::model::{try_clone_slice, DynamicPlan, ParsedBlock, CODE_LENGTH_ORDER};
 use crate::deflate::stop::SearchStop;
 
@@ -16,20 +17,10 @@ const CAPACITY: usize = 128;
 const INF: u32 = u32::MAX / 4;
 const STREAM_WORK: usize = 1 << 24;
 
-pub(crate) struct HeaderTreeBudget {
-    work_left: usize,
-}
-
-impl HeaderTreeBudget {
-    pub(crate) fn new() -> Self {
-        Self {
-            work_left: STREAM_WORK,
-        }
-    }
-
-    fn spend(&mut self, work: usize) -> Option<()> {
-        self.work_left = self.work_left.checked_sub(work)?;
-        Some(())
+impl WorkBudget {
+    /// R7's work allowance for the stream; it prices without a count.
+    pub(crate) fn header_tree() -> Self {
+        Self::new(STREAM_WORK, 0)
     }
 }
 
@@ -113,11 +104,7 @@ fn positive_run_cost(count: usize, literal: u8, repeat: u8) -> u32 {
         .min(literal + (full + 1) * repeat)
 }
 
-fn positive_costs(
-    runs: &Runs,
-    repeat: u8,
-    budget: &mut HeaderTreeBudget,
-) -> Option<[[u32; 8]; 16]> {
+fn positive_costs(runs: &Runs, repeat: u8, budget: &mut WorkBudget) -> Option<[[u32; 8]; 16]> {
     budget.spend(16 * 8 + LENGTHS)?;
     let mut costs = [[INF; 8]; 16];
     for &symbol in &runs.symbols[..runs.symbol_count] {
@@ -152,7 +139,7 @@ fn kraft_plan(
     runs: &Runs,
     repeat: u8,
     costs: &[[u32; 8]; 16],
-    budget: &mut HeaderTreeBudget,
+    budget: &mut WorkBudget,
     stop: &mut SearchStop<'_>,
 ) -> Option<KraftPlan> {
     budget.spend(18 * (CAPACITY + 1))?;
@@ -261,7 +248,7 @@ impl ZeroScratch {
 fn search(
     runs: &Runs,
     incumbent_bits: u64,
-    budget: &mut HeaderTreeBudget,
+    budget: &mut WorkBudget,
     stop: &mut SearchStop<'_>,
 ) -> Option<([u8; 19], u64)> {
     budget.spend(4 * LENGTHS)?;
@@ -334,7 +321,7 @@ fn search(
 pub(crate) fn plan_header_tree(
     block: &ParsedBlock,
     strict: bool,
-    budget: &mut HeaderTreeBudget,
+    budget: &mut WorkBudget,
     stop: &mut SearchStop<'_>,
 ) -> Option<DynamicPlan> {
     if stop.reached() {

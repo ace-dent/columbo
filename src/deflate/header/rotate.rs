@@ -6,6 +6,7 @@
 //! and reaches assignments that a sequence of improving pair swaps may not.
 
 use super::{dynamic_bits, plan_for_advertised_lengths, transitions_removed};
+use crate::deflate::budget::WorkBudget;
 use crate::deflate::model::{DynamicPlan, ParsedBlock, MAX_DYNAMIC_CODE_LENGTH_COUNT};
 use crate::deflate::stop::SearchStop;
 
@@ -19,23 +20,10 @@ const MENU_SIZE: usize = 64;
 /// complete price decides acceptance.
 const MAX_PAYLOAD_TAX: i64 = 32;
 
-/// Shared generation and exact-pricing allowances for the stream.
-pub(crate) struct RotationBudget {
-    work_left: usize,
-    prices_left: usize,
-}
-
-impl RotationBudget {
-    pub(crate) fn new() -> Self {
-        Self {
-            work_left: STREAM_WORK,
-            prices_left: STREAM_PRICES,
-        }
-    }
-
-    fn spend(&mut self, work: usize) -> Option<()> {
-        self.work_left = self.work_left.checked_sub(work)?;
-        Some(())
+impl WorkBudget {
+    /// R8's generation and exact-pricing allowances for the stream.
+    pub(crate) fn rotations() -> Self {
+        Self::new(STREAM_WORK, STREAM_PRICES)
     }
 }
 
@@ -74,7 +62,7 @@ fn proposals(
     lengths: &[u8],
     offset: usize,
     frequencies: &[u32],
-    budget: &mut RotationBudget,
+    budget: &mut WorkBudget,
     stop: &mut SearchStop<'_>,
 ) -> Option<Vec<Rotation>> {
     let count = frequencies.len().min(lengths.len().checked_sub(offset)?);
@@ -156,7 +144,7 @@ fn proposals(
 pub(crate) fn plan_code_length_rotations(
     block: &ParsedBlock,
     strict: bool,
-    budget: &mut RotationBudget,
+    budget: &mut WorkBudget,
     stop: &mut SearchStop<'_>,
 ) -> Option<DynamicPlan> {
     if budget.prices_left == 0 || stop.reached() {

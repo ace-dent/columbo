@@ -19,6 +19,7 @@ use super::model::{
 };
 use super::search::{solve_proven_submatch_avoiding, try_transformed_block};
 use super::stop::SearchStop;
+use crate::deflate::budget::WorkBudget;
 use crate::Options;
 
 const MAX_BLOCK_TOKENS: usize = 8192;
@@ -28,25 +29,10 @@ const MAX_SELECTED: usize = 8;
 const MAX_CROSS_SEEDS: usize = 8;
 const ESTIMATE_WINDOW: u64 = 16;
 
-pub(crate) struct SymbolSetBudget {
-    work_left: usize,
-    prices_left: usize,
-}
-
-impl SymbolSetBudget {
-    pub(crate) fn new() -> Self {
-        Self {
-            work_left: 1 << 25,
-            prices_left: 128,
-        }
-    }
-
-    fn spend(&mut self, work: usize) -> bool {
-        if work > self.work_left {
-            return false;
-        }
-        self.work_left -= work;
-        true
+impl WorkBudget {
+    /// R5's work and exact-price allowances for the stream.
+    pub(crate) fn symbol_sets() -> Self {
+        Self::new(1 << 25, 128)
     }
 }
 
@@ -277,10 +263,10 @@ fn rewrite(
     literal_lengths: &[u8],
     distance_lengths: &[u8],
     mut spellings: Option<&mut SubmatchSpellings>,
-    budget: &mut SymbolSetBudget,
+    budget: &mut WorkBudget,
     stop: &mut SearchStop<'_>,
 ) -> Option<Rewrite> {
-    if stop.reached() || !budget.spend(block.tokens.len()) {
+    if stop.reached() || budget.spend(block.tokens.len()).is_none() {
         return None;
     }
     let mut affected = 0;
@@ -308,7 +294,10 @@ fn rewrite(
             }
         }
     }
-    if affected == 0 || !budget.spend(edges + bytes + block.tokens.len()) || !matches.complete {
+    if affected == 0
+        || budget.spend(edges + bytes + block.tokens.len()).is_none()
+        || !matches.complete
+    {
         return None;
     }
     debug_assert_eq!(
@@ -443,7 +432,7 @@ fn price_spelling(
     tokens: Vec<Token>,
     alignment: u8,
     options: &Options,
-    budget: &mut SymbolSetBudget,
+    budget: &mut WorkBudget,
     stop: &mut SearchStop<'_>,
 ) -> Option<PlannedBlock> {
     if budget.prices_left == 0 || stop.reached() {
@@ -493,7 +482,7 @@ pub(crate) fn plan_symbol_sets(
     block: &ParsedBlock,
     alignment: u8,
     options: &Options,
-    budget: &mut SymbolSetBudget,
+    budget: &mut WorkBudget,
     stop: &mut SearchStop<'_>,
 ) -> Option<PlannedBlock> {
     let parent = block.original_dynamic.as_ref()?;

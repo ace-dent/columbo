@@ -18,6 +18,7 @@ use super::{
     TERMINAL_HEADER_MAX_BLOCKS, TREE_FINISH_REPEATS,
 };
 use crate::deflate::block::{reusable_original_bits, stored_block_bits};
+use crate::deflate::budget::{ExhaustingBudget, WorkBudget};
 use crate::deflate::header::{
     plan_literal_span, plan_payload_header_chain, plan_payload_header_tradeoff,
     plan_rle_smoothed_tree_candidate,
@@ -159,13 +160,13 @@ pub(super) enum TerminalHeaderSearch {
 struct TerminalSearchBudget {
     header_prices: usize,
     joint: crate::deflate::joint::JointBudget,
-    symbols: crate::deflate::symbol_set::SymbolSetBudget,
-    alphabet: crate::deflate::stream::AlphabetBudget,
+    symbols: WorkBudget,
+    alphabet: WorkBudget,
     entropy_cuts: crate::deflate::stream::EntropyCutBudget,
-    header_tree: crate::deflate::header::HeaderTreeBudget,
-    rotations: crate::deflate::header::RotationBudget,
-    coupled_swaps: crate::deflate::header::CoupledSwapBudget,
-    response: crate::deflate::header::ResponseBudget,
+    header_tree: WorkBudget,
+    rotations: WorkBudget,
+    coupled_swaps: WorkBudget,
+    response: ExhaustingBudget,
 }
 
 impl TerminalHeaderSearch {
@@ -900,13 +901,13 @@ fn plan_terminal_blocks(
     let mut budget = TerminalSearchBudget {
         header_prices: TERMINAL_HEADER_MAX_PRICES,
         joint: crate::deflate::joint::JointBudget::new(),
-        symbols: crate::deflate::symbol_set::SymbolSetBudget::new(),
-        alphabet: crate::deflate::stream::AlphabetBudget::new(),
+        symbols: WorkBudget::symbol_sets(),
+        alphabet: WorkBudget::alphabet(),
         entropy_cuts: crate::deflate::stream::EntropyCutBudget::for_stream(blocks),
-        header_tree: crate::deflate::header::HeaderTreeBudget::new(),
-        rotations: crate::deflate::header::RotationBudget::new(),
-        coupled_swaps: crate::deflate::header::CoupledSwapBudget::new(),
-        response: crate::deflate::header::ResponseBudget::new(),
+        header_tree: WorkBudget::header_tree(),
+        rotations: WorkBudget::rotations(),
+        coupled_swaps: WorkBudget::coupled_swaps(),
+        response: ExhaustingBudget::response(),
     };
     let mut bits = 0_u64;
     let mut changed = false;

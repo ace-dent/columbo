@@ -38,7 +38,7 @@ fn rewrite_limits_are_inclusive_and_rejections_keep_the_scan_charge() {
             source_splits: Vec::new(),
             source_type: super::super::model::SourceBlockType::Fixed,
         };
-        let mut budget = SymbolSetBudget::new();
+        let mut budget = WorkBudget::symbol_sets();
         let initial_work = budget.work_left;
         let mut calls = 0;
         let mut counter = || {
@@ -83,7 +83,7 @@ fn rewrite_limits_are_inclusive_and_rejections_keep_the_scan_charge() {
 #[test]
 fn grouped_removal_keeps_certificates_and_strict_codes() {
     let block = symbol_set_test_block();
-    let mut budget = SymbolSetBudget::new();
+    let mut budget = WorkBudget::symbol_sets();
     let selected = plan_symbol_sets(
         &block,
         0,
@@ -138,10 +138,7 @@ fn interval_masks_keep_holes_forbidden_and_exclude_reserved_distances() {
 fn budgets_and_stops_preserve_completed_parents() {
     let block = symbol_set_test_block();
     for (work_left, prices_left) in [(0, 128), (1 << 25, 0)] {
-        let mut budget = SymbolSetBudget {
-            work_left,
-            prices_left,
-        };
+        let mut budget = WorkBudget::new(work_left, prices_left);
         assert!(plan_symbol_sets(
             &block,
             0,
@@ -156,7 +153,7 @@ fn budgets_and_stops_preserve_completed_parents() {
         &block,
         0,
         &Options::default(),
-        &mut SymbolSetBudget::new(),
+        &mut WorkBudget::symbol_sets(),
         &mut SearchStop::always()
     )
     .is_none());
@@ -169,7 +166,7 @@ fn budgets_and_stops_preserve_completed_parents() {
         &block,
         0,
         &Options::default(),
-        &mut SymbolSetBudget::new(),
+        &mut WorkBudget::symbol_sets(),
         &mut SearchStop::callback(&mut counter),
     )
     .unwrap();
@@ -197,7 +194,7 @@ fn budgets_and_stops_preserve_completed_parents() {
             &block,
             0,
             &Options::default(),
-            &mut SymbolSetBudget::new(),
+            &mut WorkBudget::symbol_sets(),
             &mut SearchStop::callback(&mut stop),
         ) {
             assert!(plan.bits >= minimum && plan.bits < block.original.unwrap().len);
@@ -271,8 +268,8 @@ fn remembered_submatch_spellings_match_fresh_rewrites() {
         let mut remembered = 0;
         for _ in 0..2 {
             for &ban in &bans {
-                let mut fresh_budget = SymbolSetBudget::new();
-                let mut kept_budget = SymbolSetBudget::new();
+                let mut fresh_budget = WorkBudget::symbol_sets();
+                let mut kept_budget = WorkBudget::symbol_sets();
                 let fresh = rewrite(
                     &block,
                     &matches,
@@ -315,10 +312,10 @@ fn reference_rewrite(
     literal_lengths: &[u8],
     distance_lengths: &[u8],
     mut spellings: Option<&mut SubmatchSpellings>,
-    budget: &mut SymbolSetBudget,
+    budget: &mut WorkBudget,
     stop: &mut SearchStop<'_>,
 ) -> Option<Vec<Token>> {
-    if stop.reached() || !budget.spend(block.tokens.len()) {
+    if stop.reached() || budget.spend(block.tokens.len()).is_none() {
         return None;
     }
     let mut affected = 0;
@@ -345,7 +342,7 @@ fn reference_rewrite(
             }
         }
     }
-    if affected == 0 || !budget.spend(edges + bytes + block.tokens.len()) {
+    if affected == 0 || budget.spend(edges + bytes + block.tokens.len()).is_none() {
         return None;
     }
     let mut result = Vec::new();
@@ -461,7 +458,7 @@ fn match_only_rewrites_match_full_token_reference() {
             // Stop after a varying number of checks, or never.
             let stop_after = (index % 3 == 0).then(|| 1 + next() % 8);
             let run = |rewritten: bool| {
-                let mut budget = SymbolSetBudget::new();
+                let mut budget = WorkBudget::symbol_sets();
                 let mut calls = 0;
                 let mut should_stop = || {
                     calls += 1;

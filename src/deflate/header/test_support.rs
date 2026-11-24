@@ -126,9 +126,10 @@ pub(crate) fn rotation_test_block(distance: &[u8]) -> ParsedBlock {
 /// search. One swap in each alphabet, made together, spends eight payload bits
 /// to save ten header bits. A stored prefix supplies the match history.
 pub(crate) fn coupled_swap_test_stream() -> Vec<u8> {
-    use super::{plan_header_tree, HeaderTreeBudget};
+    use super::plan_header_tree;
     use crate::deflate::bitstream::BitWriter;
     use crate::deflate::block::emit_block;
+    use crate::deflate::budget::WorkBudget;
     use crate::deflate::model::{
         canonical_length_encoding, PlannedBlock, Representation, DISTANCE_BASE,
     };
@@ -198,7 +199,7 @@ pub(crate) fn coupled_swap_test_stream() -> Vec<u8> {
     if let Some(tree) = plan_header_tree(
         &parsed.blocks[1],
         true,
-        &mut HeaderTreeBudget::new(),
+        &mut WorkBudget::header_tree(),
         &mut SearchStop::never(),
     ) {
         plan.bits = tree.bits;

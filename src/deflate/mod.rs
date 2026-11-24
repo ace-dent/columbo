@@ -11,6 +11,7 @@
 
 mod bitstream;
 mod block;
+mod budget;
 mod chained;
 mod concat;
 mod distance_band;

@@ -44,7 +44,7 @@ fn paired_cuts_can_win_when_either_cut_alone_loses() {
     assert!(support_intervals(&composite, &mut SearchStop::never())
         .unwrap()
         .contains(&(32, 288)));
-    let mut budget = AlphabetBudget::new();
+    let mut budget = WorkBudget::alphabet();
     let mut cache = EdgeCache {
         edges: HashMap::new(),
         headers: HeaderPlanCache::new(),
@@ -90,7 +90,7 @@ fn paired_cuts_can_win_when_either_cut_alone_loses() {
         &block,
         0,
         &options,
-        &mut AlphabetBudget::new(),
+        &mut WorkBudget::alphabet(),
         &mut SearchStop::never(),
     )
     .unwrap();
@@ -119,10 +119,7 @@ fn paired_cuts_can_win_when_either_cut_alone_loses() {
 #[test]
 fn a_complete_pair_survives_price_exhaustion_and_a_mid_search_stop() {
     let (_, block) = literal_parent(&coupled_plain());
-    let mut budget = AlphabetBudget {
-        work_left: 1 << 26,
-        prices_left: 3,
-    };
+    let mut budget = WorkBudget::new(1 << 26, 3);
     let mut polls = 0;
     let mut count_polls = || {
         polls += 1;
@@ -138,7 +135,7 @@ fn a_complete_pair_survives_price_exhaustion_and_a_mid_search_stop() {
     .unwrap();
     // Repeat the same prefix with enough budget, then stop at the poll
     // where the first run ran out of prices. Its completed pair survives.
-    let mut stopped_budget = AlphabetBudget::new();
+    let mut stopped_budget = WorkBudget::alphabet();
     let mut stopped_polls = 0;
     let mut stop_after_prefix = || {
         stopped_polls += 1;
@@ -164,7 +161,7 @@ fn a_complete_pair_survives_price_exhaustion_and_a_mid_search_stop() {
         &mut SearchStop::never()
     )
     .is_none());
-    let mut budget = AlphabetBudget::new();
+    let mut budget = WorkBudget::alphabet();
     assert!(plan_alphabet_boundaries(
         &block,
         0,
@@ -174,10 +171,7 @@ fn a_complete_pair_survives_price_exhaustion_and_a_mid_search_stop() {
     )
     .is_none());
     assert_eq!(budget.work_left, 1 << 26);
-    let mut exhausted = AlphabetBudget {
-        work_left: 0,
-        prices_left: 4096,
-    };
+    let mut exhausted = WorkBudget::new(0, 4096);
     assert!(plan_alphabet_boundaries(
         &block,
         0,
@@ -200,7 +194,7 @@ fn boundary_graph_matches_every_partition_at_all_alignments() {
         .map(|i| cut(&composite, i))
         .collect();
     let options = Options::default();
-    let mut budget = AlphabetBudget::new();
+    let mut budget = WorkBudget::alphabet();
     let mut cache = EdgeCache {
         edges: HashMap::new(),
         headers: HeaderPlanCache::new(),

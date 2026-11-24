@@ -7,6 +7,7 @@
 //! can cost less than coding it in the tables of both surrounding regions. Cuts
 //! from the boundary graph may also split matches.
 
+use crate::deflate::budget::WorkBudget;
 use std::collections::HashMap;
 
 use super::super::block::plan_reusable_block_with_header_cache;
@@ -19,28 +20,11 @@ const MAX_MENU: usize = (286 + 30) * 5;
 const MAX_CUTS: usize = 80;
 const ESTIMATE_WINDOW: u64 = 64;
 
-/// Work and exact-price budget shared by one terminal pass's alphabet-boundary
-/// searches; R15 keeps its own.
-pub(crate) struct AlphabetBudget {
-    work_left: usize,
-    prices_left: usize,
-}
-
-impl AlphabetBudget {
-    pub(crate) fn new() -> Self {
-        Self::with_limits(1 << 26, 4096)
-    }
-
-    pub(super) fn with_limits(work_left: usize, prices_left: usize) -> Self {
-        Self {
-            work_left,
-            prices_left,
-        }
-    }
-
-    pub(super) fn spend(&mut self, work: usize) -> Option<()> {
-        self.work_left = self.work_left.checked_sub(work)?;
-        Some(())
+impl WorkBudget {
+    /// Work and exact prices shared by one terminal pass's alphabet-boundary
+    /// searches; R15 keeps its own.
+    pub(crate) fn alphabet() -> Self {
+        Self::new(1 << 26, 4096)
     }
 }
 
@@ -174,7 +158,7 @@ fn estimate(composite: &Composite, start: usize, end: usize, strict: bool) -> Op
 pub(super) struct EdgeCache<'a> {
     pub(super) edges: HashMap<(usize, usize), PreparedEdge>,
     pub(super) headers: HeaderPlanCache,
-    pub(super) budget: &'a mut AlphabetBudget,
+    pub(super) budget: &'a mut WorkBudget,
 }
 
 impl EdgeCache<'_> {
@@ -399,7 +383,7 @@ pub(crate) fn plan_alphabet_boundaries(
     block: &ParsedBlock,
     alignment: u8,
     options: &Options,
-    budget: &mut AlphabetBudget,
+    budget: &mut WorkBudget,
     stop: &mut SearchStop<'_>,
 ) -> Option<Vec<PlannedBlock>> {
     if stop.reached()

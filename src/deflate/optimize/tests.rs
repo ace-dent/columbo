@@ -2170,7 +2170,7 @@ fn header_tree_search_is_not_mandatory_at_zero_max_budget() {
         super::super::header::plan_header_tree(
             &parsed.blocks[0],
             true,
-            &mut super::super::header::HeaderTreeBudget::new(),
+            &mut crate::deflate::budget::WorkBudget::header_tree(),
             &mut SearchStop::never()
         )
         .is_some(),

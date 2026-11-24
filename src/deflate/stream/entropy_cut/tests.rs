@@ -197,7 +197,7 @@ fn best_entropy_cuts_find_a_regime_change_and_ignore_one_regime() {
     };
     let mut tokens = regime(0..2, 300);
     tokens.extend(regime(200..216, 300));
-    let mut budget = AlphabetBudget::with_limits(1 << 20, 16);
+    let mut budget = WorkBudget::new(1 << 20, 16);
     let mut never = SearchStop::never();
     assert_eq!(
         best_entropy_cuts(&tokens, 0, tokens.len(), &table, &mut budget, &mut never),
@@ -224,7 +224,7 @@ fn best_entropy_cuts_find_a_regime_change_and_ignore_one_regime() {
         ),
         Some([None, None])
     );
-    let mut exhausted = AlphabetBudget::with_limits(2 * tokens.len() - 1, 16);
+    let mut exhausted = WorkBudget::new(2 * tokens.len() - 1, 16);
     assert_eq!(
         best_entropy_cuts(&tokens, 0, tokens.len(), &table, &mut exhausted, &mut never),
         None
@@ -299,7 +299,7 @@ fn entropy_cuts_keep_completed_cuts_when_prices_run_out() {
     let options = Options::default();
     // Room for the first cut's two ranges only.
     let mut budget = EntropyCutBudget::for_stream(&[]);
-    budget.ranges = AlphabetBudget::with_limits(1 << 28, 2);
+    budget.ranges = WorkBudget::new(1 << 28, 2);
     let plans =
         plan_entropy_cuts(&block, 0, &options, &mut budget, &mut SearchStop::never()).unwrap();
     assert_eq!(plans.len(), 2);
@@ -366,7 +366,7 @@ fn best_entropy_cuts_match_an_exhaustive_scan() {
             .filter(|&(split, cut)| split < whole + header(&tokens) && Some(cut) != entropy_cut)
             .map(|(_, cut)| cut);
         header_cuts += usize::from(header_cut.is_some());
-        let mut budget = AlphabetBudget::with_limits(usize::MAX, 16);
+        let mut budget = WorkBudget::new(usize::MAX, 16);
         assert_eq!(
             best_entropy_cuts(&tokens, 0, n, &table, &mut budget, &mut SearchStop::never()),
             Some([entropy_cut, header_cut]),

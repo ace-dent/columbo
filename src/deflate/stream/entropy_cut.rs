@@ -17,8 +17,9 @@
 use std::collections::HashMap;
 
 use super::super::header::HeaderPlanCache;
-use super::alphabet::{price_cuts, AlphabetBudget, EdgeCache};
+use super::alphabet::{price_cuts, EdgeCache};
 use super::*;
+use crate::deflate::budget::WorkBudget;
 
 /// Fewest tokens on either side of a cut.
 const MIN_SIDE_TOKENS: usize = 16;
@@ -45,7 +46,7 @@ const RANGE_PRICES: usize = 4096;
 
 /// Work and exact-price budget shared by one terminal pass's entropy cuts.
 pub(crate) struct EntropyCutBudget {
-    ranges: AlphabetBudget,
+    ranges: WorkBudget,
     weighted_logs: Vec<u64>,
 }
 
@@ -54,7 +55,7 @@ impl EntropyCutBudget {
     /// and [`RANGE_PRICES`] prices.
     pub(crate) fn for_stream(blocks: &[ParsedBlock]) -> Self {
         Self {
-            ranges: AlphabetBudget::with_limits(terminal_layout_work(blocks), RANGE_PRICES),
+            ranges: WorkBudget::new(terminal_layout_work(blocks), RANGE_PRICES),
             weighted_logs: Vec::new(),
         }
     }
@@ -219,7 +220,7 @@ fn best_entropy_cuts(
     start: usize,
     end: usize,
     table: &[u64],
-    budget: &mut AlphabetBudget,
+    budget: &mut WorkBudget,
     stop: &mut SearchStop<'_>,
 ) -> Option<[Option<usize>; 2]> {
     if end - start < 2 * MIN_SIDE_TOKENS {

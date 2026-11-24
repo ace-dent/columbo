@@ -73,7 +73,7 @@ fn interval_bound_never_exceeds_exact_cost_with_absent_source_symbols() {
                 &plain,
                 &literal,
                 &[2],
-                &mut ResponseBudget::new(),
+                &mut ExhaustingBudget::response(),
                 &mut SearchStop::never(),
                 &mut tokens,
             )
@@ -106,7 +106,7 @@ fn bound_includes_the_exact_relaxed_258_edge_and_detects_no_edges() {
         &[42; 258],
         &literal,
         &[1],
-        &mut ResponseBudget::new(),
+        &mut ExhaustingBudget::response(),
         &mut SearchStop::never(),
         &mut tokens,
     )
@@ -170,7 +170,7 @@ fn exchange_crosses_fixed_support_barrier_and_preserves_proofs() {
     assert!(plan_header_response(
         &block,
         true,
-        &mut ResponseBudget::new(),
+        &mut ExhaustingBudget::response(),
         &mut SearchStop::never()
     )
     .is_none());
@@ -178,7 +178,7 @@ fn exchange_crosses_fixed_support_barrier_and_preserves_proofs() {
         let plan = plan_length_exchange(
             &block,
             strict,
-            &mut ResponseBudget::new(),
+            &mut ExhaustingBudget::response(),
             &mut SearchStop::never(),
         )
         .unwrap();
@@ -203,10 +203,7 @@ fn bounded_search_matches_unpruned_exchange_enumeration() {
                 continue;
             }
             literal.swap(from, to);
-            let mut unlimited = ResponseBudget {
-                work_left: usize::MAX,
-                prices_left: usize::MAX,
-            };
+            let mut unlimited = ExhaustingBudget::exhausting(usize::MAX, usize::MAX);
             if let Some(tokens) = response(
                 &block,
                 &literal,
@@ -229,7 +226,7 @@ fn bounded_search_matches_unpruned_exchange_enumeration() {
             literal.swap(from, to);
         }
     }
-    let mut budget = ResponseBudget::new();
+    let mut budget = ExhaustingBudget::response();
     let plan = plan_length_exchange(&block, true, &mut budget, &mut SearchStop::never()).unwrap();
     assert!(budget.work_left > 0 && budget.prices_left > 0);
     assert_eq!(plan.bits, best);
@@ -240,10 +237,7 @@ fn exchange_cutoffs_and_shared_budgets_keep_only_complete_winners() {
     let block = witness();
     for prices in [0, 1, 8, 32, 128, STREAM_PRICES] {
         for work in [0, 1, 1000, 10000, 100000, 1000000, STREAM_WORK] {
-            let mut budget = ResponseBudget {
-                work_left: work,
-                prices_left: prices,
-            };
+            let mut budget = ExhaustingBudget::exhausting(work, prices);
             let plan = plan_length_exchange(&block, true, &mut budget, &mut SearchStop::never());
             assert!(budget.work_left <= work && budget.prices_left <= prices);
             if let Some(plan) = plan {
@@ -259,7 +253,7 @@ fn exchange_cutoffs_and_shared_budgets_keep_only_complete_winners() {
     let best = plan_length_exchange(
         &block,
         true,
-        &mut ResponseBudget::new(),
+        &mut ExhaustingBudget::response(),
         &mut SearchStop::callback(&mut || {
             calls += 1;
             false
@@ -272,7 +266,7 @@ fn exchange_cutoffs_and_shared_budgets_keep_only_complete_winners() {
         let plan = plan_length_exchange(
             &block,
             true,
-            &mut ResponseBudget::new(),
+            &mut ExhaustingBudget::response(),
             &mut SearchStop::callback(&mut || {
                 seen += 1;
                 seen > cap
@@ -286,7 +280,7 @@ fn exchange_cutoffs_and_shared_budgets_keep_only_complete_winners() {
         }
     }
     assert_eq!(previous, best.bits);
-    let mut budget = ResponseBudget::new();
+    let mut budget = ExhaustingBudget::response();
     for _ in 0..8 {
         let before = (budget.work_left, budget.prices_left);
         if let Some(plan) =
@@ -311,7 +305,7 @@ fn exchange_rejects_oversized_or_incompatible_parents_without_work() {
             3 => block.tokens = vec![Token::Literal(0)].into(),
             _ => block.original_dynamic.as_mut().unwrap().distance_lengths = vec![1],
         }
-        let mut budget = ResponseBudget::new();
+        let mut budget = ExhaustingBudget::response();
         assert!(
             plan_length_exchange(&block, true, &mut budget, &mut SearchStop::never()).is_none()
         );

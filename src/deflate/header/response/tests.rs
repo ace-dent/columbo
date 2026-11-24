@@ -37,7 +37,7 @@ fn scanning_spell(
     plain: &[u8],
     literal: &[u8],
     distance: &[u8],
-    budget: &mut ResponseBudget,
+    budget: &mut ExhaustingBudget,
     stop: &mut SearchStop<'_>,
     output: &mut Vec<Token>,
 ) -> Option<()> {
@@ -116,14 +116,8 @@ fn family_minima_preserve_exact_spellings_budgets_and_stops() {
             let charge = 3 * 259 + n * (n + 1) / 2;
             for work in [charge - 1, charge, charge + 1] {
                 for cap in [0, 4, usize::MAX] {
-                    let mut old_budget = ResponseBudget {
-                        work_left: work,
-                        prices_left: 1,
-                    };
-                    let mut new_budget = ResponseBudget {
-                        work_left: work,
-                        prices_left: 1,
-                    };
+                    let mut old_budget = ExhaustingBudget::exhausting(work, 1);
+                    let mut new_budget = ExhaustingBudget::exhausting(work, 1);
                     let mut old_tokens = vec![Token::Literal(255)];
                     let mut new_tokens = old_tokens.clone();
                     let (mut old_calls, mut new_calls) = (0, 0);
@@ -185,7 +179,7 @@ fn exact_response_matches_exhaustive_spellings_including_absent_symbols() {
                 &plain[..n],
                 &ll,
                 &dd,
-                &mut ResponseBudget::new(),
+                &mut ExhaustingBudget::response(),
                 &mut SearchStop::never(),
                 &mut out,
             );
@@ -216,7 +210,7 @@ fn absent_literals_source_ties_canonical_258_and_interval_stops() {
         &[42; 258],
         &ll,
         &[1],
-        &mut ResponseBudget::new(),
+        &mut ExhaustingBudget::response(),
         &mut SearchStop::never(),
         &mut out,
     )
@@ -230,10 +224,7 @@ fn absent_literals_source_ties_canonical_258_and_interval_stops() {
         }
     ));
     for work in [0, 1, 258] {
-        let mut budget = ResponseBudget {
-            work_left: work,
-            prices_left: 1,
-        };
+        let mut budget = ExhaustingBudget::exhausting(work, 1);
         let mut out = Vec::new();
         assert!(spell(
             seed(258),
@@ -254,7 +245,7 @@ fn absent_literals_source_ties_canonical_258_and_interval_stops() {
         &[42; 258],
         &ll,
         &[1],
-        &mut ResponseBudget::new(),
+        &mut ExhaustingBudget::response(),
         &mut SearchStop::always(),
         &mut out
     )
@@ -265,7 +256,7 @@ fn absent_literals_source_ties_canonical_258_and_interval_stops() {
         &[42; 257],
         &ll,
         &[1],
-        &mut ResponseBudget::new(),
+        &mut ExhaustingBudget::response(),
         &mut SearchStop::never(),
         &mut out
     )
@@ -293,7 +284,7 @@ fn combined_move_crosses_a_tree_and_spelling_barrier() {
         &block,
         &literal,
         &parent.distance_lengths,
-        &mut ResponseBudget::new(),
+        &mut ExhaustingBudget::response(),
         &mut SearchStop::never(),
     )
     .unwrap();
@@ -313,7 +304,7 @@ fn combined_move_crosses_a_tree_and_spelling_barrier() {
         &block,
         &parent.literal_lengths,
         &parent.distance_lengths,
-        &mut ResponseBudget::new(),
+        &mut ExhaustingBudget::response(),
         &mut SearchStop::never(),
     )
     .unwrap();
@@ -322,7 +313,7 @@ fn combined_move_crosses_a_tree_and_spelling_barrier() {
         let plan = plan_header_response(
             &block,
             strict,
-            &mut ResponseBudget::new(),
+            &mut ExhaustingBudget::response(),
             &mut SearchStop::never(),
         )
         .unwrap();
@@ -359,10 +350,7 @@ fn combined_move_crosses_a_tree_and_spelling_barrier() {
 fn caps_callbacks_and_shared_budgets_preserve_completed_winners() {
     let block = witness();
     for prices in [0, 1, 8, 32, 128, 512] {
-        let mut budget = ResponseBudget {
-            work_left: STREAM_WORK,
-            prices_left: prices,
-        };
+        let mut budget = ExhaustingBudget::exhausting(STREAM_WORK, prices);
         let p = plan_header_response(&block, true, &mut budget, &mut SearchStop::never());
         assert!(p.as_ref().map_or(438, |p| p.bits) <= 438);
         assert!(budget.prices_left <= prices);
@@ -372,10 +360,7 @@ fn caps_callbacks_and_shared_budgets_preserve_completed_winners() {
     }
     let mut previous = 438;
     for work in [0, 1, 1000, 10000, 100000, 1000000, STREAM_WORK] {
-        let mut budget = ResponseBudget {
-            work_left: work,
-            prices_left: STREAM_PRICES,
-        };
+        let mut budget = ExhaustingBudget::exhausting(work, STREAM_PRICES);
         let p = plan_header_response(&block, true, &mut budget, &mut SearchStop::never());
         let bits = p.map_or(438, |p| p.bits);
         assert!(bits <= previous);
@@ -387,7 +372,7 @@ fn caps_callbacks_and_shared_budgets_preserve_completed_winners() {
     let full = plan_header_response(
         &block,
         true,
-        &mut ResponseBudget::new(),
+        &mut ExhaustingBudget::response(),
         &mut SearchStop::callback(&mut || {
             calls += 1;
             false
@@ -400,7 +385,7 @@ fn caps_callbacks_and_shared_budgets_preserve_completed_winners() {
         let p = plan_header_response(
             &block,
             true,
-            &mut ResponseBudget::new(),
+            &mut ExhaustingBudget::response(),
             &mut SearchStop::callback(&mut || {
                 seen += 1;
                 seen > cap
@@ -411,7 +396,7 @@ fn caps_callbacks_and_shared_budgets_preserve_completed_winners() {
         previous = bits;
     }
     assert_eq!(previous, full.bits);
-    let mut budget = ResponseBudget::new();
+    let mut budget = ExhaustingBudget::response();
     for _ in 0..8 {
         let _ = plan_header_response(&block, true, &mut budget, &mut SearchStop::never());
     }
@@ -423,7 +408,7 @@ fn caps_callbacks_and_shared_budgets_preserve_completed_winners() {
         assert!(plan_header_response(
             &b,
             true,
-            &mut ResponseBudget::new(),
+            &mut ExhaustingBudget::response(),
             &mut SearchStop::never()
         )
         .is_none());
@@ -433,7 +418,7 @@ fn caps_callbacks_and_shared_budgets_preserve_completed_winners() {
     assert!(plan_header_response(
         &b,
         true,
-        &mut ResponseBudget::new(),
+        &mut ExhaustingBudget::response(),
         &mut SearchStop::never()
     )
     .is_none());
@@ -441,7 +426,7 @@ fn caps_callbacks_and_shared_budgets_preserve_completed_winners() {
     assert!(plan_header_response(
         &b,
         true,
-        &mut ResponseBudget::new(),
+        &mut ExhaustingBudget::response(),
         &mut SearchStop::never()
     )
     .is_none());

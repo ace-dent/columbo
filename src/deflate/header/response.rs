@@ -6,6 +6,7 @@
 //! proven submatches, under the new code lengths.
 
 use super::{plan_for_advertised_lengths, token_bits, transitions_removed};
+use crate::deflate::budget::ExhaustingBudget;
 use crate::deflate::minima::SuffixMinima;
 use crate::deflate::model::{
     canonical_length_encoding, distance_extra_bits, length_extra_bits, same_tokens, ParsedBlock,
@@ -26,26 +27,11 @@ const MAX_TOKENS: usize = 1024;
 const MAX_MATCHES: usize = 128;
 const INF: u64 = u64::MAX / 4;
 
-pub(crate) struct ResponseBudget {
-    work_left: usize,
-    prices_left: usize,
-}
-
-impl ResponseBudget {
-    pub(crate) fn new() -> Self {
-        Self {
-            work_left: STREAM_WORK,
-            prices_left: STREAM_PRICES,
-        }
-    }
-
-    fn spend(&mut self, work: usize) -> Option<()> {
-        if work > self.work_left {
-            self.work_left = 0;
-            return None;
-        }
-        self.work_left -= work;
-        Some(())
+impl ExhaustingBudget {
+    /// R10's and R11's shared allowances for the stream; an overspend ends
+    /// both.
+    pub(crate) fn response() -> Self {
+        Self::exhausting(STREAM_WORK, STREAM_PRICES)
     }
 }
 
@@ -140,7 +126,7 @@ fn spell(
     plain: &[u8],
     literal: &[u8],
     distance: &[u8],
-    budget: &mut ResponseBudget,
+    budget: &mut ExhaustingBudget,
     stop: &mut SearchStop<'_>,
     output: &mut Vec<Token>,
 ) -> Option<()> {
@@ -229,7 +215,7 @@ fn response(
     block: &ParsedBlock,
     literal: &[u8],
     distance: &[u8],
-    budget: &mut ResponseBudget,
+    budget: &mut ExhaustingBudget,
     stop: &mut SearchStop<'_>,
 ) -> Option<Vec<Token>> {
     let mut tokens = Vec::new();
@@ -265,7 +251,7 @@ fn proposals(
     block: &ParsedBlock,
     lengths: &[u8],
     middle: usize,
-    budget: &mut ResponseBudget,
+    budget: &mut ExhaustingBudget,
     stop: &mut SearchStop<'_>,
 ) -> Option<Vec<Proposal>> {
     let mut menu = Vec::new();
@@ -332,7 +318,7 @@ fn proposals(
 pub(crate) fn plan_header_response(
     block: &ParsedBlock,
     strict: bool,
-    budget: &mut ResponseBudget,
+    budget: &mut ExhaustingBudget,
     stop: &mut SearchStop<'_>,
 ) -> Option<PlannedBlock> {
     if stop.reached()
