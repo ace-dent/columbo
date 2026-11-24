@@ -3138,7 +3138,9 @@ code-length code.
 
 **Measured.** 365 raw streams against `e4400b5`: 3 improved by 4 bits / 1 byte;
 13 containers: 10 bits / 1 byte; Max: 2 of 25 references, 1 bit each; runtime
-+0.66% on raw streams, neutral on containers.
++0.66% on raw streams, neutral on containers. A test without it on 24 November
+2026 left `basi4a16.png` and `bgai4a16.png` a byte larger in Max, so it stays
+([audit](benchmark-miss-regression-audit.md#d2-and-r3-kept-24-november)).
 
 **Columbo's gates and bounds**
 
@@ -4300,8 +4302,11 @@ Composition: 98 of 1,706 eligible scanned blocks improved locally, and the final
 A/B wins were 1 byte and 6 bits, and 2 bits at equal bytes. Closed loop: on 48
 paired PNG, ZIP and GZIP files, all Default rows tied and one eligible Max
 stream improved stably by 2 meaningful bits at equal bytes
-([future methods](research/future-deflate-methods.md)). D1 and D2 have no
-dedicated validation report.
+([future methods](research/future-deflate-methods.md)). D1 has no dedicated
+validation report. D2 takes about 1.1% of Default time; a test without it on
+24 November 2026 left Max a byte larger on small streams such as
+`011-Metapod-0.png`, so it stays
+([audit](benchmark-miss-regression-audit.md#d2-and-r3-kept-24-november)).
 
 **Columbo's gates and bounds: D1**
 

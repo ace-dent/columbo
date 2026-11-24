@@ -9,7 +9,7 @@ means Columbo is larger. A guard failure means only that the build did not
 reproduce an older Columbo result; its output can still be much smaller than
 DeflOpt's, Defluff's or deft4j's.
 
-The 23 November 2026 entry, the 20 November entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
+The 24 November 2026 entry, the 23 November entry, the 20 November entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
 their evidence; older ones are summarized under
 [Earlier refreshes](#earlier-refreshes), and their full text is in this file's
 Git history.
@@ -37,6 +37,83 @@ Conventions:
   floors for the latest 100 unique `(format, source)` identities; a recurring
   file is deduplicated on insertion.
 - Private machine-readable states live under `work/`, which Git ignores.
+
+<a id="d2-and-r3-kept-24-november"></a>
+
+## D2 and R3 kept on 24 November 2026
+
+### Method audit
+
+An audit of `5ffe227` skipped each step that refines a stream in turn on 120
+Default rows, every eighth row of the DeflOpt benchmark, and the two weakest
+together on all 957:
+
+| Skipped | Rows | Bytes | Rows larger / smaller | Share of Default time |
+| --- | ---: | ---: | --- | ---: |
+| D2, integrated proven feedback | 120 | −1 | 0 / 2 | 1.1% |
+| R3, literal/length span | 120 | 0 | 0 / 0 | 0.2% |
+| D2 and R3 | 957 | −9 | 4 / 11 | |
+
+Builds without them ran the benchmarks against the 22 November reports from
+`77391176…` (`08515bc`), whose outputs `5ffe227` keeps
+([entry below](#benchmark-regressions-23-november)). Both steps stay, and no
+source changed.
+
+### R3
+
+Without D2 and R3, `basi4a16.png` and `bgai4a16.png` end at 2,822 bytes (21,940
+bits) in Max against 2,821 (21,936), at 10 and at 30 seconds. On their path R3
+saves one bit, 21,937 to 21,936, and the steps after it end lower from there.
+Without R3, `kskinmkr_src.zip` also ends 2 bits larger in Default.
+
+### D2
+
+Without D2, with R3:
+
+| Benchmark | Result |
+| --- | --- |
+| Defluff, 66 rows | Identical |
+| DeflOpt Default, 957 rows | 11 smaller, 3 larger, none by a byte; −9 bytes / −64 bits |
+| DeflOpt Max, 957 rows | 40 changed, all at the deadline; reruns match or overlap |
+| deft4j Max, 1,621 rows | 78 changed, −120 bytes / −980 bits; 74 at the deadline. The same 12 strict-policy misses |
+| deft4j Default, 1,447 rows | 7 smaller by 1–3 bytes (−11), 4 larger by 1–2 (+5) |
+
+The deft4j Default rows are the 837 that complete in Max and the 610 others
+under 64 KB. All four completing deft4j Max rows that changed come from D2, on
+two alternating runs of each build:
+
+- **`011-Metapod-0.png`.** D2 takes the ordinary route's 1,425 bits to 1,419,
+  and the compact payload-tree floor and original-match restoration then reach
+  1,413: 423 bytes. Without it, Default ends at 425 bytes and Max, in under a
+  second, at 424.
+- **`054-Psyduck-1.png`**, `070-Weepinbell-2.png` and `020-Raticate.png`, at
+  equal bytes: 2 bits and 1 bit larger, and 1 bit smaller.
+
+D2's other byte gains are in Default, or at the deadline:
+
+- **`128-Tauros-1.png`.** D2 replans the two-block source as one block of 1,008
+  bits, exactly 126 bytes; without it, 1,010 bits and 127 bytes in Default.
+- **`Dither.playdate-pulp.zip`.** D2 takes stream 28 of 30 from the ordinary
+  route's 1,907 bits to 1,906, and the later steps then reach 1,872 bits,
+  exactly 234 bytes, against 1,873. The archive is 10,667 bytes against 10,668
+  in Max at its 10-second deadline, on both alternating runs, and 10,668
+  against 10,669 in Default.
+- **`Lines.playdate-pulp.zip`** is a byte larger without D2 in Default and in
+  the benchmark's Max row.
+
+On the seven rows smaller without D2, D2's candidate was also strictly smaller
+than the ordinary route's, by 1–5 bits; the later steps, which are not
+monotone, end lower from the ordinary stream. Which start ends lower shows only
+after those steps, so no acceptance rule for D2 separates the two groups. Ten
+deadline-bound deft4j rows that grew, mostly small ones, were rerun twice,
+alternating with `5ffe227`: nine give the same bytes from both builds, so their
+changes were host timing, and the tenth is `Dither.playdate-pulp.zip`.
+
+### Decision
+
+Without D2, Max ends a byte larger on small streams and no completing Max row
+gets a byte smaller, against about 1.1% of Default time and −6 to −9 bytes of
+Default churn. D2 stays, and the `5ffe227` reports stand.
 
 <a id="benchmark-regressions-23-november"></a>
 
