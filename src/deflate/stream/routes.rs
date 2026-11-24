@@ -12,7 +12,7 @@
 //! fragmented collection and replay (M11) serve highly fragmented streams.
 
 use crate::deflate::block::{plan_block, plan_block_cached, CanonicalPlanCache};
-use crate::deflate::model::{ParsedBlock, PlannedBlock, SourceBlockType};
+use crate::deflate::model::{alignment_after, ParsedBlock, PlannedBlock, SourceBlockType};
 use crate::deflate::search::{
     improve_plan_with_integrated_proven_floor, improve_plan_with_proven_submatches,
     improve_plan_with_short_family_floor, plan_block_with_complete_integrated_proven_search,
@@ -106,11 +106,10 @@ pub(crate) fn plan_proven_submatch_route(
     plans.try_reserve_exact(blocks.len()).ok()?;
     let mut output_bits = 0_u64;
     let mut changed = false;
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let floor_options = options.without_exhaustive();
 
     for block in blocks {
-        let alignment = ((u64::from(start_alignment) + output_bits) & 7) as u8;
+        let alignment = alignment_after(start_alignment, output_bits);
         // The caller reparses the completed ordinary route first, so this cheap
         // plan branches from the selected table without repeating the ordinary
         // floor.
@@ -145,15 +144,14 @@ pub(crate) fn plan_integrated_proven_source_route(
     let mut plans = Vec::new();
     plans.try_reserve_exact(blocks.len()).ok()?;
     let mut output_bits = 0_u64;
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let floor_options = options.without_exhaustive();
     let mut plan_cache = CanonicalPlanCache::new();
 
     for block in blocks {
         if stop.reached() {
             return None;
         }
-        let alignment = ((u64::from(start_alignment) + output_bits) & 7) as u8;
+        let alignment = alignment_after(start_alignment, output_bits);
         let base = plan_block_cached(block, alignment, &floor_options, &mut plan_cache);
         let base =
             improve_plan_with_integrated_proven_floor(block, alignment, &floor_options, true, base);

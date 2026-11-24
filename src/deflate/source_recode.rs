@@ -26,7 +26,7 @@ use super::huffman::{
     make_lengths_deft4j_java_heap, FIXED_DISTANCE_CODE_LENGTHS, FIXED_LITERAL_CODE_LENGTHS,
 };
 use super::model::{
-    count_frequencies, distance_extra, distance_extra_bits, length_extra, length_extra_bits,
+    alignment_after, distance_extra, distance_extra_bits, length_extra, length_extra_bits,
     same_tokens, token_extra_bits, DynamicPlan, ParsedBlock, PlannedBlock, Representation,
     SourceBlockType, Token, TOKEN_CHARGE_BYTES,
 };
@@ -1616,7 +1616,7 @@ fn plan_source_blocks_with_budget(
             break;
         }
         let bits = block.plan(alignment, options, &mut budget, stop)?;
-        alignment = ((u64::from(alignment) + bits) & 7) as u8;
+        alignment = alignment_after(alignment, bits);
     }
 
     // Greedy left-to-right merge, as in deft4j's `mergeBlocks()`. The right
@@ -1630,7 +1630,7 @@ fn plan_source_blocks_with_budget(
         let current = prefix[index].as_mut()?;
         let neighbor = tail[0].as_mut()?;
         let current_bits = current.plan(alignment, options, &mut budget, stop)?;
-        let next_alignment = ((u64::from(alignment) + current_bits) & 7) as u8;
+        let next_alignment = alignment_after(alignment, current_bits);
         let next_bits = neighbor.plan(next_alignment, options, &mut budget, stop)?;
 
         let left_type = current.block.source_type;
@@ -1689,7 +1689,7 @@ fn plan_source_blocks_with_budget(
     alignment = start_alignment & 7;
     for block in blocks.iter_mut().flatten() {
         let plan = block.take_plan(alignment, options, &mut budget, stop)?;
-        alignment = ((u64::from(alignment) + plan.bits) & 7) as u8;
+        alignment = alignment_after(alignment, plan.bits);
         output.push(plan);
     }
     Some(output)
@@ -1818,20 +1818,13 @@ fn merge_blocks(
     for &split in &right.source_splits {
         source_splits.push(left.plain.len().checked_add(split)?);
     }
-    let (literal_frequencies, distance_frequencies) = count_frequencies(&tokens);
     Some(MergedBlock {
-        block: ParsedBlock {
-            tokens: Arc::new(tokens),
-            plain: Arc::new(plain),
-            literal_frequencies,
-            distance_frequencies,
-            original_literal_lengths: None,
-            original_distance_lengths: None,
-            original_dynamic: None,
-            original: None,
+        block: ParsedBlock::from_tokens(
+            Arc::new(tokens),
+            Arc::new(plain),
             source_splits,
-            source_type: merged_type,
-        },
+            merged_type,
+        ),
         token_payload_bytes,
         other_model_bytes,
     })

@@ -45,12 +45,23 @@ impl Hasher for FingerprintHasher {
     }
 }
 
+/// Count one cache event; only test builds keep these counters.
+#[cfg(test)]
+fn count_event(counter: &mut usize) {
+    *counter = counter.saturating_add(1);
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct HeaderPlanCacheStats {
+    #[cfg(test)]
     pub(crate) lookups: usize,
+    #[cfg(test)]
     pub(crate) hits: usize,
+    #[cfg(test)]
     pub(crate) misses: usize,
+    #[cfg(test)]
     pub(crate) inserts: usize,
+    #[cfg(test)]
     pub(crate) collision_checks: usize,
     pub(crate) saturated: usize,
 }
@@ -107,10 +118,12 @@ impl HeaderPlanCache {
     ) -> Option<DynamicPlan> {
         let fingerprint =
             header_plan_fingerprint(literal_lengths, distance_lengths, exhaustive, rle_mask);
-        self.stats.lookups = self.stats.lookups.saturating_add(1);
+        #[cfg(test)]
+        count_event(&mut self.stats.lookups);
         let mut candidate = self.first_by_hash.get(&fingerprint).copied();
         while let Some(index) = candidate {
-            self.stats.collision_checks = self.stats.collision_checks.saturating_add(1);
+            #[cfg(test)]
+            count_event(&mut self.stats.collision_checks);
             let entry = self.entries.get(index)?;
             let next = entry.next_same_hash;
             let matches = entry.fingerprint == fingerprint
@@ -120,7 +133,8 @@ impl HeaderPlanCache {
                 && entry.kernel.distance_lengths == distance_lengths;
             if matches {
                 let bits = entry.kernel.bits.checked_add(data_bits)?;
-                self.stats.hits = self.stats.hits.saturating_add(1);
+                #[cfg(test)]
+                count_event(&mut self.stats.hits);
                 if below.is_some_and(|below| bits >= below) {
                     return None;
                 }
@@ -130,7 +144,8 @@ impl HeaderPlanCache {
             }
             candidate = next;
         }
-        self.stats.misses = self.stats.misses.saturating_add(1);
+        #[cfg(test)]
+        count_event(&mut self.stats.misses);
 
         // Its one caller has checked both payload trees' shapes.
         let mut plan = stored_header_plan_kernel_keeping(
@@ -173,7 +188,8 @@ impl HeaderPlanCache {
             kernel,
         });
         self.first_by_hash.insert(fingerprint, index);
-        self.stats.inserts = self.stats.inserts.saturating_add(1);
+        #[cfg(test)]
+        count_event(&mut self.stats.inserts);
     }
 }
 

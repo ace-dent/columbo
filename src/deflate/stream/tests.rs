@@ -547,7 +547,14 @@ fn mandatory_floor_reuse_matches_independent_candidate_order() {
         ..Options::default()
     };
     let mut expected_cache = CanonicalPlanCache::new();
-    let floor = plan_block_with_floor_cached(&block, 3, &options, true, &mut expected_cache);
+    let floor_options = options.without_exhaustive();
+    let floor = improve_plan_with_floor(
+        &block,
+        3,
+        &floor_options,
+        true,
+        plan_block_cached(&block, 3, &floor_options, &mut expected_cache),
+    );
     let short = plan_block_with_short_family_floor_cached(&block, 3, &options, &mut expected_cache);
     let expected = if short.bits < floor.bits {
         short

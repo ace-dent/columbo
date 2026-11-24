@@ -155,10 +155,9 @@ pub(super) fn source_aligned_huffman_floor_with_limit(
     }
 
     let composite = Composite::new(blocks)?;
-    let mut structural_options = options.clone();
     // Deterministic and deadline-independent; Max keeps the result as an upper
     // bound for deeper searches.
-    structural_options.exhaustive = false;
+    let structural_options = options.without_exhaustive();
 
     struct Node {
         bits: u64,

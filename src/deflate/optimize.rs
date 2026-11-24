@@ -22,7 +22,8 @@ use crate::{Error, Options, Result};
 use super::bitstream::BitWriter;
 use super::block::emit_block;
 use super::model::{
-    ParsedBlock, ParsedStream, PlannedBlock, Representation, SourceBlockType, Token,
+    alignment_after, ParsedBlock, ParsedStream, PlannedBlock, Representation, SourceBlockType,
+    Token,
 };
 use super::parse::{parse_stream, parse_stream_sharing};
 use super::search::{
@@ -770,16 +771,6 @@ fn build_candidate(
     replay_limit: usize,
     expired: &mut SearchStop<'_>,
 ) -> Result<Candidate> {
-    build_candidate_with_proven_policy(source, options, replay_limit, true, expired)
-}
-
-fn build_candidate_with_proven_policy(
-    source: CandidateInput<'_>,
-    options: &Options,
-    replay_limit: usize,
-    run_proven_lineage: bool,
-    expired: &mut SearchStop<'_>,
-) -> Result<Candidate> {
     let Some(plans) = plan_stream(
         source.blocks,
         source.compressed.len(),
@@ -799,7 +790,7 @@ fn build_candidate_with_proven_policy(
         None,
         false,
     )?;
-    if !run_proven_lineage || expired.reached() {
+    if expired.reached() {
         return Ok(candidate);
     }
 
@@ -1276,7 +1267,7 @@ fn capture_planned_block_report(plans: &[PlannedBlock], enabled: bool) -> Option
             plan.tokens.len(),
             plan.bits,
         ));
-        alignment = ((u64::from(alignment) + plan.bits) & 7) as u8;
+        alignment = alignment_after(alignment, plan.bits);
     }
     Some(BlockReport {
         blocks,

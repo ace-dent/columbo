@@ -71,8 +71,7 @@ pub(crate) fn improve_plan_with_short_family_floor(
     options: &Options,
     mut best: PlannedBlock,
 ) -> PlannedBlock {
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let floor_options = options.without_exhaustive();
     if block.tokens.len() > SHORT_FAMILY_MAX_TOKENS || block.plain.len() > SHORT_FAMILY_MAX_PLAIN {
         return best;
     }

@@ -16,7 +16,7 @@ use std::thread;
 
 use crate::deflate::block::CanonicalPlanCache;
 use crate::deflate::model::{
-    token_extra_bits, ParsedBlock, PlannedBlock, Representation, SourceBlockType,
+    alignment_after, token_extra_bits, ParsedBlock, PlannedBlock, Representation, SourceBlockType,
 };
 use crate::deflate::search::{score_short_family_frequencies, ShortFamilyStats};
 use crate::Options;
@@ -55,8 +55,7 @@ pub(super) fn greedy_huffman_blocklist(
 
     // A structural floor, not a second Max search: the exhaustive header
     // search runs when the chosen groups are replayed.
-    let mut structural_options = options.clone();
-    structural_options.exhaustive = false;
+    let structural_options = options.without_exhaustive();
 
     let mut grouped = Vec::new();
     grouped.try_reserve_exact(blocks.len()).ok()?;
@@ -65,23 +64,21 @@ pub(super) fn greedy_huffman_blocklist(
     let mut pending_cache: Option<(u8, PlannedBlock)> = None;
 
     for current in rest {
-        let alignment = ((u64::from(start_alignment) + output_bits) & 7) as u8;
+        let alignment = alignment_after(start_alignment, output_bits);
         let pending_plan = match pending_cache.take() {
             Some((cached_alignment, plan)) if cached_alignment == alignment => plan,
             _ => plan_block_with_floor_cached(
                 pending.as_block(),
                 alignment,
                 &structural_options,
-                false,
                 plan_cache,
             ),
         };
-        let current_alignment = ((u64::from(alignment) + pending_plan.bits) & 7) as u8;
+        let current_alignment = alignment_after(alignment, pending_plan.bits);
         let current_plan = plan_block_with_floor_cached(
             current,
             current_alignment,
             &structural_options,
-            false,
             plan_cache,
         );
         let separate_bits = separate_plan_bits(&pending_plan, &current_plan)?;
@@ -170,12 +167,11 @@ pub(super) fn bounded_huffman_grouping(
         return None;
     }
 
-    let mut structural_options = options.clone();
-    structural_options.exhaustive = false;
+    let structural_options = options.without_exhaustive();
     let mut source_plans = Vec::new();
     source_plans.try_reserve_exact(blocks.len()).ok()?;
     for block in blocks {
-        let plan = plan_block_with_floor_cached(block, 0, &structural_options, false, plan_cache);
+        let plan = plan_block_with_floor_cached(block, 0, &structural_options, plan_cache);
         if matches!(plan.representation, Representation::Stored) {
             return None;
         }

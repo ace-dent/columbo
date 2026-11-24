@@ -102,8 +102,7 @@ pub(crate) fn plan_block_with_floor(
     options: &Options,
     extended: bool,
 ) -> PlannedBlock {
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let floor_options = options.without_exhaustive();
     let base = plan_block(block, alignment, &floor_options, &mut SearchStop::never());
     improve_plan_with_floor(block, alignment, &floor_options, extended, base)
 }
@@ -141,8 +140,7 @@ fn improve_plan_with_floor_policy(
     include_proven: bool,
     mut best: PlannedBlock,
 ) -> PlannedBlock {
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let floor_options = options.without_exhaustive();
 
     if block.tokens.len() > MANDATORY_FLOOR_MAX_TOKENS
         || block.plain.len() > MANDATORY_FLOOR_MAX_PLAIN
@@ -417,14 +415,7 @@ pub(crate) fn plan_block_with_narrow_search(
         block,
         alignment,
         options,
-        SearchPolicy {
-            match_groups: false,
-            individual_prune: allow_individual_prune,
-            ordered_queue: false,
-            replay: false,
-            large_source_bands: true,
-            integrated_proven: false,
-        },
+        SearchPolicy::narrow(allow_individual_prune),
         SearchBase::Price,
         stop,
     )
@@ -444,14 +435,7 @@ pub(crate) fn plan_block_with_seeded_narrow_search(
         block,
         alignment,
         options,
-        SearchPolicy {
-            match_groups: false,
-            individual_prune: allow_individual_prune,
-            ordered_queue: false,
-            replay: false,
-            large_source_bands: true,
-            integrated_proven: false,
-        },
+        SearchPolicy::narrow(allow_individual_prune),
         SearchBase::Additional(seed),
         stop,
     )
@@ -484,6 +468,19 @@ impl SearchPolicy {
         large_source_bands: false,
         integrated_proven: false,
     };
+
+    /// The narrow search: no match groups, ordered queue, replay or integrated
+    /// proven search, with large source bands.
+    fn narrow(individual_prune: bool) -> Self {
+        Self {
+            match_groups: false,
+            individual_prune,
+            ordered_queue: false,
+            replay: false,
+            large_source_bands: true,
+            integrated_proven: false,
+        }
+    }
 }
 
 fn plan_block_with_search_policy(
@@ -757,8 +754,7 @@ fn plan_block_with_search_policy(
     {
         // Replay winning token states through the Default search, which avoids
         // recursive route multiplication.
-        let mut replay_options = options.clone();
-        replay_options.exhaustive = false;
+        let replay_options = options.without_exhaustive();
         let Some(mut replay_tokens) = try_clone_token_candidate(&best.tokens, block.plain.len())
         else {
             return best;

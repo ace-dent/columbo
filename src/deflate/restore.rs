@@ -10,8 +10,9 @@
 use super::block::{reusable_original_bits, stored_block_bits};
 use super::huffman::{FIXED_DISTANCE_CODE_LENGTHS, FIXED_LITERAL_CODE_LENGTHS};
 use super::model::{
-    canonical_length_encoding, distance_extra_bits, length_extra_bits, ParsedBlock, PlannedBlock,
-    Representation, SourceBlockType, Token, LENGTH_BASE, LENGTH_EXTRA_BITS,
+    alignment_after, canonical_length_encoding, distance_extra_bits, length_extra_bits,
+    ParsedBlock, PlannedBlock, Representation, SourceBlockType, Token, LENGTH_BASE,
+    LENGTH_EXTRA_BITS,
 };
 use super::stop::SearchStop;
 
@@ -474,7 +475,7 @@ pub(crate) fn plan_original_match_restoration(
             }
         }
         offset += block.plain.len();
-        alignment = ((u64::from(alignment) + plan.bits) & 7) as u8;
+        alignment = alignment_after(alignment, plan.bits);
         plans.push(plan);
     }
     changed.then_some(plans)

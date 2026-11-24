@@ -14,6 +14,7 @@
 
 use super::super::block::{plan_reusable_block, stored_block_bits};
 use super::*;
+use crate::deflate::model::alignment_after;
 
 /// A block of the pass and, once merged, its plan at the bit alignment where
 /// it starts, which no later merge changes.
@@ -82,10 +83,7 @@ impl MergePass {
     /// like R6 and R15.
     fn new(options: &Options, work: usize) -> Self {
         Self {
-            bounded: Options {
-                exhaustive: false,
-                ..options.clone()
-            },
+            bounded: options.without_exhaustive(),
             work_left: work,
         }
     }
@@ -121,7 +119,7 @@ impl MergePass {
             return Some(None);
         }
         self.work_left -= pair_work;
-        let right_alignment = ((u64::from(alignment) + left_bits) % 8) as u8;
+        let right_alignment = alignment_after(alignment, left_bits);
         let right_bits = right_bits(right, right_alignment, strict)?;
         let Some(block) = merge(&left.block, &right.block) else {
             return Some(None);

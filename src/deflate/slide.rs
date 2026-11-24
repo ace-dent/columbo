@@ -18,8 +18,7 @@ use crate::Options;
 use super::block::{plan_block, reusable_original_bits, stored_block_bits};
 use super::huffman::{FIXED_DISTANCE_CODE_LENGTHS, FIXED_LITERAL_CODE_LENGTHS};
 use super::model::{
-    count_frequencies, DynamicPlan, ParsedBlock, PlannedBlock, Representation, SourceBlockType,
-    Token,
+    alignment_after, DynamicPlan, ParsedBlock, PlannedBlock, Representation, SourceBlockType, Token,
 };
 use super::restore::token_cost;
 use super::stop::SearchStop;
@@ -468,19 +467,12 @@ fn replan(
     options: &Options,
     stop: &mut SearchStop<'_>,
 ) -> Option<PlannedBlock> {
-    let (literal_frequencies, distance_frequencies) = count_frequencies(&slot.tokens);
-    let moved = ParsedBlock {
-        tokens: Arc::clone(&slot.tokens),
-        plain: Arc::clone(&slot.plain),
-        literal_frequencies,
-        distance_frequencies,
-        original_literal_lengths: None,
-        original_distance_lengths: None,
-        original_dynamic: None,
-        original: None,
-        source_splits: Vec::new(),
-        source_type: block.source_type,
-    };
+    let moved = ParsedBlock::from_tokens(
+        Arc::clone(&slot.tokens),
+        Arc::clone(&slot.plain),
+        Vec::new(),
+        block.source_type,
+    );
     (!stop.reached()).then(|| plan_block(&moved, alignment, options, stop))
 }
 
@@ -751,7 +743,7 @@ fn assemble(
                 _ => current,
             }
         };
-        alignment = ((u64::from(alignment) + bits) & 7) as u8;
+        alignment = alignment_after(alignment, bits);
         plans.push(PlannedBlock {
             tokens: Arc::clone(&slot.tokens),
             plain: Arc::clone(&slot.plain),

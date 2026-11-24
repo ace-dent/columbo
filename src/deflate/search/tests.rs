@@ -17,8 +17,7 @@ fn plan_block_with_short_family_floor(
     alignment: u8,
     options: &Options,
 ) -> PlannedBlock {
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let floor_options = options.without_exhaustive();
     let base = plan_block(block, alignment, &floor_options, &mut SearchStop::never());
     let base = improve_plan_with_same_distance_floor(block, alignment, &floor_options, base);
     improve_plan_with_short_family_floor(block, &floor_options, base)
@@ -121,8 +120,7 @@ fn additive_floor_helpers_preserve_independent_candidate_order() {
         exhaustive: true,
         ..Options::default()
     };
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let floor_options = options.without_exhaustive();
 
     let legacy_floor = plan_block_with_floor(&block, 3, &options, true);
     let legacy_short = plan_block_with_short_family_floor(&block, 3, &options);

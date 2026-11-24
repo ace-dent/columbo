@@ -286,10 +286,7 @@ pub(crate) fn plan_entropy_cuts(
     let composite = Composite::new(std::slice::from_ref(block))?;
     let token_count = composite.tokens.len();
     // Pricing uses the bounded table search in both modes, like R6.
-    let bounded = Options {
-        exhaustive: false,
-        ..options.clone()
-    };
+    let bounded = options.without_exhaustive();
     let EntropyCutBudget {
         ranges,
         weighted_logs,

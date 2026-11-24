@@ -92,6 +92,17 @@ pub struct Options {
     pub max_expansion_ratio: Option<u64>,
 }
 
+impl Options {
+    /// These options without Max's exhaustive search, for the bounded table
+    /// search and the structural floors.
+    pub(crate) fn without_exhaustive(&self) -> Self {
+        Self {
+            exhaustive: false,
+            ..self.clone()
+        }
+    }
+}
+
 impl Default for Options {
     fn default() -> Self {
         Self {

@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use crate::deflate::block::{plan_block_cached, reusable_original_bits, CanonicalPlanCache};
 use crate::deflate::model::{
-    count_frequencies, ParsedBlock, PlannedBlock, Representation, SourceBlockType,
+    alignment_after, count_frequencies, ParsedBlock, PlannedBlock, Representation, SourceBlockType,
 };
 use crate::deflate::stop::SearchStop;
 use crate::Options;
@@ -57,8 +57,7 @@ pub(crate) fn plan_compact_source_split_floor_until(
     }
     // Coarse to fine: price every cut non-exhaustively, then exhaustively while
     // time remains.
-    let mut quick_options = options.clone();
-    quick_options.exhaustive = false;
+    let quick_options = options.without_exhaustive();
     let mut priority = plan_compact_source_split_floor_cached(
         blocks,
         start_alignment,
@@ -106,8 +105,7 @@ fn plan_compact_source_split_rescue(
         .filter(|(_, block)| block.tokens.len() >= 16 && block.plain.len() >= 128)
         .max_by_key(|(_, block)| block.plain.len())
         .map(|(index, _)| index)?;
-    let mut quick_options = options.clone();
-    quick_options.exhaustive = false;
+    let quick_options = options.without_exhaustive();
     let mut output = Vec::new();
     output
         .try_reserve_exact(blocks.len().saturating_add(1))
@@ -115,7 +113,7 @@ fn plan_compact_source_split_rescue(
     let mut output_bits = 0_u64;
 
     for (block_index, block) in blocks.iter().enumerate() {
-        let alignment = ((u64::from(start_alignment) + output_bits) & 7) as u8;
+        let alignment = alignment_after(start_alignment, output_bits);
         let base = reusable_original_bits(block, alignment, options.strict)
             .map(|original| PlannedBlock {
                 tokens: Arc::clone(&block.tokens),
@@ -148,7 +146,7 @@ fn plan_compact_source_split_rescue(
             for split in cuts {
                 let left = make_range(&composite, Cut { token: 0, plain: 0 }, split)?;
                 let left_plan = plan_block_cached(&left, alignment, &quick_options, plan_cache);
-                let right_alignment = ((u64::from(alignment) + left_plan.bits) & 7) as u8;
+                let right_alignment = alignment_after(alignment, left_plan.bits);
                 let right = make_range(
                     &composite,
                     split,
@@ -168,7 +166,7 @@ fn plan_compact_source_split_rescue(
             if let Some((_, split)) = best_probe {
                 let left = make_range(&composite, Cut { token: 0, plain: 0 }, split)?;
                 let left_plan = plan_block_cached(&left, alignment, options, plan_cache);
-                let right_alignment = ((u64::from(alignment) + left_plan.bits) & 7) as u8;
+                let right_alignment = alignment_after(alignment, left_plan.bits);
                 let right = make_range(
                     &composite,
                     split,
@@ -216,7 +214,7 @@ fn finalize_compact_split_header_suffix(
         .map_or(0, |index| index + 1);
     let mut output_bits = 0_u64;
     for (index, plan) in plans.iter_mut().enumerate() {
-        let alignment = ((u64::from(start_alignment) + output_bits) & 7) as u8;
+        let alignment = alignment_after(start_alignment, output_bits);
         if index >= first_safe && !stop.reached() {
             if let Some(block) = parsed_from_generated_huffman_plan(plan) {
                 let refined = plan_block_cached(&block, alignment, options, plan_cache);
@@ -270,7 +268,7 @@ pub(super) fn plan_compact_source_split_floor_cached(
     output.try_reserve_exact(blocks.len()).ok()?;
     let mut output_bits = 0_u64;
     for block in blocks {
-        let alignment = ((u64::from(start_alignment) + output_bits) & 7) as u8;
+        let alignment = alignment_after(start_alignment, output_bits);
         // Timed finalization reuses the parent's valid original bits: repeating
         // the Max route's table search could use the whole grace period before
         // the first split.
@@ -322,7 +320,7 @@ pub(super) fn plan_compact_source_split_floor_cached(
                 }
                 let left = make_range(&composite, Cut { token: 0, plain: 0 }, split)?;
                 let left_plan = plan_block_cached(&left, alignment, options, plan_cache);
-                let right_alignment = ((u64::from(alignment) + left_plan.bits) & 7) as u8;
+                let right_alignment = alignment_after(alignment, left_plan.bits);
                 let right = make_range(
                     &composite,
                     split,

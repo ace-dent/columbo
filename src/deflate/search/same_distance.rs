@@ -155,8 +155,7 @@ pub(crate) fn improve_plan_with_same_distance_floor(
     options: &Options,
     mut best: PlannedBlock,
 ) -> PlannedBlock {
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let floor_options = options.without_exhaustive();
     consider_same_distance_runs(
         block,
         alignment,

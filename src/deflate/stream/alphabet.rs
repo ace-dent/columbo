@@ -413,10 +413,7 @@ pub(crate) fn plan_alphabet_boundaries(
     let composite = Composite::new(std::slice::from_ref(block))?;
     // Both modes use the bounded table search, so paired cuts do not start a
     // Max token search at every edge.
-    let bounded = Options {
-        exhaustive: false,
-        ..options.clone()
-    };
+    let bounded = options.without_exhaustive();
     let mut cache = EdgeCache {
         edges: HashMap::new(),
         headers: HeaderPlanCache::new(),

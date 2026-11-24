@@ -21,7 +21,7 @@ use crate::deflate::header::{
     plan_bounded_depth_tree_candidate, plan_columbo_balanced_tree_candidate,
     plan_for_explicit_lengths, plan_rle_smoothed_tree_candidate,
 };
-use crate::deflate::model::{PlannedBlock, Representation, SourceBlockType};
+use crate::deflate::model::{alignment_after, PlannedBlock, Representation, SourceBlockType};
 use crate::deflate::stop::SearchStop;
 
 const RLE_SMOOTHED_TREE_FLOOR_MAX_BLOCKS: usize = 8;
@@ -278,7 +278,7 @@ pub(super) fn refine_with_bounded_depth_tree_floor(
             representation,
             source_type: block.source_type,
         });
-        alignment = ((u64::from(alignment) + bits) & 7) as u8;
+        alignment = alignment_after(alignment, bits);
     }
     if !improved {
         return Ok(None);
@@ -355,7 +355,7 @@ fn refine_with_bounded_depth_tree_rescue(
             representation,
             source_type: block.source_type,
         });
-        alignment = ((u64::from(alignment) + bits) & 7) as u8;
+        alignment = alignment_after(alignment, bits);
     }
     if !improved {
         return Ok(None);
@@ -460,7 +460,7 @@ pub(super) fn refine_with_compact_payload_tree_floor(
             representation,
             source_type: block.source_type,
         });
-        alignment = ((u64::from(alignment) + bits) & 7) as u8;
+        alignment = alignment_after(alignment, bits);
     }
     if !improved {
         return Ok((true, None));

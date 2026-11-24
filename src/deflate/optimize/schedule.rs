@@ -2023,8 +2023,7 @@ fn run_fragmented_collection(context: &RouteContext<'_>, candidate: &mut Candida
     let mut fragmented = if run {
         fragmented_collect_seed(source.blocks, source.compressed.len(), 0, options)
             .map(|plans| {
-                let mut replay_options = options.clone();
-                replay_options.exhaustive = false;
+                let replay_options = options.without_exhaustive();
                 build_candidate_from_plans(
                     source,
                     plans,

@@ -17,7 +17,7 @@ use super::{
     CUMULATIVE_NO_SPLIT_MIN_SOURCE_BLOCKS, DEFAULT_RAW_REPLAY_LIMIT, MAX_RAW_REPLAY_LIMIT,
 };
 use crate::deflate::block::plan_block;
-use crate::deflate::model::{same_tokens, ParsedBlock};
+use crate::deflate::model::{alignment_after, same_tokens, ParsedBlock};
 use crate::deflate::search::{
     plan_block_with_seeded_narrow_search, plan_length_family_chain, plan_respell_from_literals,
 };
@@ -161,7 +161,7 @@ pub(super) fn build_source_family_candidate(
         }
         let plan =
             plan_block_with_seeded_narrow_search(block, alignment, options, false, seed, stop);
-        alignment = ((u64::from(alignment) + plan.bits) & 7) as u8;
+        alignment = alignment_after(alignment, plan.bits);
         plans.push(plan);
     }
     build_candidate_from_plans(source, plans, options, 0, ReplayPlanner::Full, stop)
@@ -311,8 +311,7 @@ pub(super) fn refine_with_default_planner_and_change(
     let stream =
         parse_validated_rewrite(&candidate.data, decoded_limit, identity, &candidate.plans)?;
     let source = rewritten_input(candidate, &stream, decoded_limit, identity);
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let floor_options = options.without_exhaustive();
     let refined = build_candidate(source, &floor_options, DEFAULT_RAW_REPLAY_LIMIT, expired)?
         .named("Default refinement");
     let exposes_new_parent = candidate_exposes_new_parent(&refined, source);
@@ -387,8 +386,7 @@ pub(super) fn refine_with_terminal_merge(
     }
     let stream =
         parse_validated_rewrite(&candidate.data, decoded_limit, identity, &candidate.plans)?;
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let floor_options = options.without_exhaustive();
     let Some(plans) = plan_terminal_merge_route(&stream.blocks, 0, &floor_options, expired) else {
         return Ok(None);
     };

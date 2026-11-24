@@ -461,13 +461,25 @@ pub(crate) fn release_thread_block_plans() {
     });
 }
 
-/// Counters for [`CanonicalPlanCache`], read by tests to confirm real hits.
+/// Count one cache event; only test builds keep these counters.
+#[cfg(test)]
+fn count_event(counter: &mut usize) {
+    *counter = counter.saturating_add(1);
+}
+
+/// Counters for [`CanonicalPlanCache`]. Tests read the hit counters to confirm
+/// real hits; only test builds keep them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct CanonicalPlanCacheStats {
+    #[cfg(test)]
     pub(crate) lookups: usize,
+    #[cfg(test)]
     pub(crate) hits: usize,
+    #[cfg(test)]
     pub(crate) misses: usize,
+    #[cfg(test)]
     pub(crate) inserts: usize,
+    #[cfg(test)]
     pub(crate) collision_checks: usize,
     pub(crate) saturated: usize,
     pub(crate) retained_token_bytes: usize,
@@ -530,10 +542,12 @@ impl CanonicalPlanCache {
         options: &Options,
         fingerprint: u64,
     ) -> Option<ReusableBlockPlan> {
-        self.stats.lookups = self.stats.lookups.saturating_add(1);
+        #[cfg(test)]
+        count_event(&mut self.stats.lookups);
         let mut candidate = self.first_by_hash.get(&fingerprint).copied();
         while let Some(index) = candidate {
-            self.stats.collision_checks = self.stats.collision_checks.saturating_add(1);
+            #[cfg(test)]
+            count_event(&mut self.stats.collision_checks);
             let entry = self.entries.get(index)?;
             let next = entry.next_same_hash;
             let matches = entry.fingerprint == fingerprint
@@ -546,14 +560,16 @@ impl CanonicalPlanCache {
                     || same_tokens(&entry.tokens, &block.tokens));
             if matches {
                 if let Some(plan) = entry.plan.try_clone() {
-                    self.stats.hits = self.stats.hits.saturating_add(1);
+                    #[cfg(test)]
+                    count_event(&mut self.stats.hits);
                     return Some(plan);
                 }
                 break;
             }
             candidate = next;
         }
-        self.stats.misses = self.stats.misses.saturating_add(1);
+        #[cfg(test)]
+        count_event(&mut self.stats.misses);
         None
     }
 
@@ -626,7 +642,8 @@ impl CanonicalPlanCache {
             plan: cached_plan,
         });
         self.first_by_hash.insert(fingerprint, index);
-        self.stats.inserts = self.stats.inserts.saturating_add(1);
+        #[cfg(test)]
+        count_event(&mut self.stats.inserts);
         self.stats.retained_token_bytes = retained_token_bytes;
     }
 }

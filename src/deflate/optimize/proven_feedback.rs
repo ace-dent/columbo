@@ -54,8 +54,7 @@ pub(super) fn build_compact_proven_feedback_candidate(
     {
         return Ok(None);
     }
-    let mut route_options = options.clone();
-    route_options.exhaustive = false;
+    let route_options = options.without_exhaustive();
     let floor_base = plan_block(block, 0, &route_options, &mut *expired);
     let mut floor_plan =
         improve_plan_with_integrated_proven_floor(block, 0, &route_options, true, floor_base);
@@ -158,8 +157,7 @@ pub(super) fn build_compact_integrated_proven_feedback_candidate(
     if !compact_source_has_bounded_integrated_proven_feedback(source) || expired.reached() {
         return Ok(None);
     }
-    let mut route_options = options.clone();
-    route_options.exhaustive = false;
+    let route_options = options.without_exhaustive();
     let Some(plans) =
         plan_integrated_proven_source_route(source.blocks, 0, &route_options, &mut *expired)
     else {

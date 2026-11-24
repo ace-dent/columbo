@@ -17,7 +17,9 @@ use crate::deflate::block::{
     lookup_block_cached, plan_block, plan_block_cached, CanonicalPlanCache,
 };
 use crate::deflate::header::score_existing_dynamic;
-use crate::deflate::model::{ParsedBlock, PlannedBlock, Representation, SourceBlockType};
+use crate::deflate::model::{
+    alignment_after, ParsedBlock, PlannedBlock, Representation, SourceBlockType,
+};
 use crate::deflate::search::{
     improve_plan_with_floor, plan_block_with_narrow_search, plan_block_with_seeded_narrow_search,
 };
@@ -134,7 +136,7 @@ fn walk_source_blocks(
 
     for (index, current) in rest.iter().enumerate() {
         let pending_block = pending.as_block();
-        let alignment = ((u64::from(start_alignment) + output_bits) & 7) as u8;
+        let alignment = alignment_after(start_alignment, output_bits);
         if let Some(progress) = progress {
             progress.item(index + 1, pending_block.tokens.len());
             progress.activity("Columbo token and split search");
@@ -152,7 +154,7 @@ fn walk_source_blocks(
             ),
         };
         let pending_bits = total_bits(&pending_plans);
-        let current_alignment = ((u64::from(alignment) + pending_bits) & 7) as u8;
+        let current_alignment = alignment_after(alignment, pending_bits);
         if let Some(progress) = progress {
             progress.item(index + 2, current.tokens.len());
             progress.activity("Columbo token and split search");
@@ -269,7 +271,7 @@ fn walk_source_blocks(
         }
     }
 
-    let alignment = ((u64::from(start_alignment) + output_bits) & 7) as u8;
+    let alignment = alignment_after(start_alignment, output_bits);
     if let Some(progress) = progress {
         progress.item(blocks.len(), pending.as_block().tokens.len());
         progress.activity("Columbo token and split search");
@@ -336,8 +338,7 @@ fn plan_source_with_search(
                     plan_block(block, alignment, options, &mut SearchStop::always())
                 })
             } else {
-                let mut floor_options = options.clone();
-                floor_options.exhaustive = false;
+                let floor_options = options.without_exhaustive();
                 let base = plan_block_cached(block, alignment, &floor_options, plan_cache);
                 improve_plan_with_floor(block, alignment, &floor_options, true, base)
             };

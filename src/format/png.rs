@@ -176,8 +176,7 @@ pub(super) fn optimize_preflight(
         && parallel_apng_file_floor_is_bounded(&parsed)?
     {
         let started = Instant::now();
-        let mut floor_options = options.clone();
-        floor_options.exhaustive = false;
+        let mut floor_options = options.without_exhaustive();
         floor_options.verbose = false;
         let parsed = &parsed;
 
@@ -660,8 +659,7 @@ fn precompute_max_metadata_floors(
         return Ok(());
     }
 
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let floor_options = options.without_exhaustive();
     for (index, chunk) in parsed.chunks.iter().enumerate() {
         if should_strip(chunk.kind, options)
             || compressed_zlib_offset(chunk.kind, chunk.data).is_none()
@@ -1860,8 +1858,7 @@ fn optimize_quick_image_floor_lineage(
     deadline: &SearchDeadline,
 ) -> Result<zlib::StreamOptimization> {
     let started = Instant::now();
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let mut floor_options = options.without_exhaustive();
     floor_options.timeout = scale_duration(options.timeout, QUICK_FLOOR_SEARCH_FRACTION);
     // The refinement starts from this quick parent and takes the rest of the
     // lineage's time, so the parent keeps the grace its finish needs: its

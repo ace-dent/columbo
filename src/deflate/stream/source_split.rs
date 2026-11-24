@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use crate::deflate::block::{lookup_block_cached, plan_block, CanonicalPlanCache};
-use crate::deflate::model::{ParsedBlock, PlannedBlock, Representation, Token};
+use crate::deflate::model::{alignment_after, ParsedBlock, PlannedBlock, Representation, Token};
 use crate::deflate::search::{
     improve_plan_with_integrated_proven_floor, improve_plan_with_short_family_floor,
     plan_block_with_complete_base_search, plan_block_with_complete_integrated_proven_search,
@@ -479,7 +479,7 @@ fn plan_searched_split(
     if stop.reached() {
         return None;
     }
-    let right_alignment = ((u64::from(alignment) + left_plan.bits) & 7) as u8;
+    let right_alignment = alignment_after(alignment, left_plan.bits);
     let right = make_range(composite, split, end)?;
     let right_plan = plan_block_with_search(&right, right_alignment, options, stop);
     Some(vec![left_plan, right_plan])

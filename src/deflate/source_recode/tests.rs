@@ -4,6 +4,7 @@
 use std::cell::Cell;
 
 use super::*;
+use crate::deflate::model::count_frequencies;
 
 fn literal_block(bytes: &[u8], source_type: SourceBlockType) -> ParsedBlock {
     let tokens: Vec<_> = bytes.iter().copied().map(Token::Literal).collect();

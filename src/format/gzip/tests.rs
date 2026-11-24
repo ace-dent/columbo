@@ -600,10 +600,7 @@ fn strip_max_keeps_the_merged_default_endpoints_when_they_are_smaller() {
     let fixed = optimize_member(
         &input,
         members[0],
-        &Options {
-            exhaustive: false,
-            ..options.clone()
-        },
+        &options.without_exhaustive(),
         Duration::ZERO,
         false,
     )

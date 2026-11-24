@@ -88,8 +88,9 @@ use super::block::{
     CanonicalPlanCache,
 };
 use super::model::{
-    canonical_length_encoding, count_frequencies, distance_extra_bits, length_extra_bits,
-    ParsedBlock, PlannedBlock, Representation, SourceBlockType, Token, TOKEN_CHARGE_BYTES,
+    alignment_after, canonical_length_encoding, count_frequencies, distance_extra_bits,
+    length_extra_bits, ParsedBlock, PlannedBlock, Representation, SourceBlockType, Token,
+    TOKEN_CHARGE_BYTES,
 };
 use super::search::{
     improve_plan_with_floor, improve_plan_with_integrated_proven_floor,
@@ -635,14 +636,13 @@ fn direct_structural_plan(
     options: &Options,
     plan_cache: &mut CanonicalPlanCache,
 ) -> Option<Vec<PlannedBlock>> {
-    let mut structural_options = options.clone();
-    structural_options.exhaustive = false;
+    let structural_options = options.without_exhaustive();
     let mut plans = Vec::new();
     plans.try_reserve_exact(blocks.len()).ok()?;
     let mut output_bits = 0_u64;
 
     for block in blocks {
-        let alignment = ((u64::from(start_alignment) + output_bits) & 7) as u8;
+        let alignment = alignment_after(start_alignment, output_bits);
         let plan = plan_block_cached(block, alignment, &structural_options, plan_cache);
         append_output_plan(&mut plans, &mut output_bits, plan, true)?;
     }
@@ -672,10 +672,9 @@ fn mandatory_token_floor_plan(
     // proven-submatch resegmentation works on, so the floor composes the two.
     // Otherwise proven resegmentation stays in its own lineage.
     let compose_repartition_proven = same_distance_opportunities(blocks).repartition_runs != 0;
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let floor_options = options.without_exhaustive();
     for block in blocks {
-        let alignment = ((u64::from(start_alignment) + output_bits) & 7) as u8;
+        let alignment = alignment_after(start_alignment, output_bits);
         let base = plan_block_cached(block, alignment, &floor_options, plan_cache);
         let mut plan = if compose_repartition_proven {
             improve_plan_with_integrated_proven_floor(
@@ -701,13 +700,11 @@ fn plan_block_with_floor_cached(
     block: &ParsedBlock,
     alignment: u8,
     options: &Options,
-    extended: bool,
     plan_cache: &mut CanonicalPlanCache,
 ) -> PlannedBlock {
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let floor_options = options.without_exhaustive();
     let base = plan_block_cached(block, alignment, &floor_options, plan_cache);
-    improve_plan_with_floor(block, alignment, &floor_options, extended, base)
+    improve_plan_with_floor(block, alignment, &floor_options, false, base)
 }
 
 fn plan_block_with_short_family_floor_cached(
@@ -716,8 +713,7 @@ fn plan_block_with_short_family_floor_cached(
     options: &Options,
     plan_cache: &mut CanonicalPlanCache,
 ) -> PlannedBlock {
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let floor_options = options.without_exhaustive();
     let base = plan_block_cached(block, alignment, &floor_options, plan_cache);
     let base = improve_plan_with_same_distance_floor(block, alignment, &floor_options, base);
     improve_plan_with_short_family_floor(block, &floor_options, base)
@@ -770,7 +766,7 @@ fn repack_all_stored_blocks(
             }
         }
 
-        let alignment = ((u64::from(start_alignment) + output_bits) & 7) as u8;
+        let alignment = alignment_after(start_alignment, output_bits);
         let bits = stored_block_bits(alignment, chunk_len);
         output_bits = output_bits.checked_add(bits)?;
         bytes_written = bytes_written.checked_add(chunk_len)?;
@@ -944,7 +940,7 @@ fn plan_structural_ranges(
         let range = make_range(composite, pair[0], pair[1])?;
         let plan = lookup_block_cached(&range, alignment, options, plan_cache)
             .unwrap_or_else(|| plan_block(&range, alignment, options, &mut *stop));
-        alignment = ((u64::from(alignment) + plan.bits) & 7) as u8;
+        alignment = alignment_after(alignment, plan.bits);
         plans.push(plan);
     }
     Some(plans)
@@ -1001,7 +997,7 @@ fn merge_below_floor(
     plan_cache: &mut CanonicalPlanCache,
 ) -> Option<(ParsedBlock, PlannedBlock)> {
     let mut merged = try_merge_parsed_blocks(left, right)?;
-    let plan = plan_block_with_floor_cached(&merged, alignment, floor_options, false, plan_cache);
+    let plan = plan_block_with_floor_cached(&merged, alignment, floor_options, plan_cache);
     if plan.bits >= separate_bits {
         return None;
     }

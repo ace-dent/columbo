@@ -404,8 +404,7 @@ fn optimize_max_parallel(
                 })
             });
 
-        let mut floor_options = options.clone();
-        floor_options.exhaustive = false;
+        let floor_options = options.without_exhaustive();
         let floor = crate::progress::with_route_lineage(StreamNote::DefaultFloor, || {
             optimize_once(
                 input,
@@ -456,8 +455,7 @@ fn optimize_max_sequential(
         ],
     );
     let started = Instant::now();
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let floor_options = options.without_exhaustive();
     let floor = optimize_once(
         input,
         &floor_options,

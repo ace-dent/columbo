@@ -536,8 +536,7 @@ pub(super) fn build_bounded_floor_candidate(
     options: &Options,
     expired: &mut SearchStop<'_>,
 ) -> Result<Candidate> {
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let floor_options = options.without_exhaustive();
     build_candidate(source, &floor_options, DEFAULT_RAW_REPLAY_LIMIT, expired)
         .map(|candidate| candidate.named("Normal floor"))
 }

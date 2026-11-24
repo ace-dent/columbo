@@ -43,8 +43,7 @@ pub(crate) fn improve_plan_with_deft4j_tree_floor(
     options: &Options,
     mut best: PlannedBlock,
 ) -> PlannedBlock {
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let floor_options = options.without_exhaustive();
     if block.tokens.len() > MANDATORY_FLOOR_MAX_TOKENS
         || block.plain.len() > MANDATORY_FLOOR_MAX_PLAIN
     {

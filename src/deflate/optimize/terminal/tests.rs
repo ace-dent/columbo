@@ -1256,10 +1256,7 @@ fn terminal_max_closure_revisits_methods_after_a_later_tree_or_split_win() {
     // An expired optional budget must not turn the mandatory Default sweep
     // into repeated work. It retains exactly the ordinary terminal endpoint.
     let expired = deadline_with_grace(Instant::now(), Duration::ZERO);
-    let ordinary_options = Options {
-        exhaustive: false,
-        ..options.clone()
-    };
+    let ordinary_options = options.without_exhaustive();
     let ordinary = improve_with_terminal_searches(
         source,
         &ordinary_options,

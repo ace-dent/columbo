@@ -80,21 +80,13 @@ pub(crate) fn tighten_terminal_plan(plan: &mut PlannedBlock, options: &Options) 
     {
         return;
     }
-    let (literal_frequencies, distance_frequencies) = count_frequencies(&plan.tokens);
-    let block = ParsedBlock {
-        tokens: plan.tokens.clone(),
-        plain: plan.plain.clone(),
-        literal_frequencies,
-        distance_frequencies,
-        original_literal_lengths: None,
-        original_distance_lengths: None,
-        original_dynamic: None,
-        original: None,
-        source_splits: Vec::new(),
-        source_type: plan.source_type,
-    };
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let block = ParsedBlock::from_tokens(
+        plan.tokens.clone(),
+        plan.plain.clone(),
+        Vec::new(),
+        plan.source_type,
+    );
+    let floor_options = options.without_exhaustive();
     let seeds = feedback_tree_seeds(&block, options.strict);
     consider_feedback_seed_trees(&block, &floor_options, &seeds, plan);
 
@@ -169,8 +161,7 @@ pub(crate) fn replay_table_ladder(
     let mut seed_tokens = plan.tokens.clone();
     let mut best = None;
     let mut best_bits = plan.bits;
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let floor_options = options.without_exhaustive();
 
     for _ in 0..TABLE_REPLAY_PASSES {
         let Some(tokens) = expand_matches_with_token_limit(

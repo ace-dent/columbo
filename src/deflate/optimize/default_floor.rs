@@ -407,8 +407,7 @@ pub(super) fn build_complete_default_floor(
     terminal_work: DefaultFloorWork<'_>,
     retain_exact: bool,
 ) -> Result<CompleteDefaultFloor> {
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let floor_options = options.without_exhaustive();
     let candidate = build_candidate(
         source,
         &floor_options,
@@ -534,10 +533,7 @@ pub(super) fn build_complete_apng_default_floor_candidate(
     progress: Progress,
     terminal_work: DefaultFloorWork<'_>,
 ) -> Result<(Candidate, Option<Candidate>)> {
-    let floor_options = Options {
-        exhaustive: false,
-        ..options.clone()
-    };
+    let floor_options = options.without_exhaustive();
     let initial = build_apng_default_candidate(source, &floor_options, &mut SearchStop::never())?;
     let mut parse_cache = TerminalParseCache::default();
     let (mut complete, mut slid) = finish_complete_default_lineages(

@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use crate::deflate::block::CanonicalPlanCache;
-use crate::deflate::model::{count_frequencies, ParsedBlock, PlannedBlock};
+use crate::deflate::model::{alignment_after, ParsedBlock, PlannedBlock};
 use crate::deflate::search::try_clone_planned_block;
 use crate::deflate::stop::SearchStop;
 use crate::Options;
@@ -63,11 +63,10 @@ pub(super) fn plan_selected_huffman_merge_floor(
     let mut output = Vec::new();
     output.try_reserve_exact(plans.len()).ok()?;
     let mut output_bits = 0_u64;
-    let mut floor_options = options.clone();
-    floor_options.exhaustive = false;
+    let floor_options = options.without_exhaustive();
 
     for current in rest {
-        let alignment = ((u64::from(start_alignment) + output_bits) & 7) as u8;
+        let alignment = alignment_after(start_alignment, output_bits);
         let current_plan = try_clone_planned_block(current)?;
         let current_block = parsed_from_selected_plan(current);
         let separate_bits = separate_plan_bits(&pending_plan, &current_plan)?;
@@ -154,7 +153,7 @@ pub(super) fn plan_selected_huffman_boundary_reseat(
             prefix_bits = prefix_bits.checked_add(plans[pair_index].bits)?;
             continue;
         };
-        let alignment = ((u64::from(start_alignment) + prefix_bits) & 7) as u8;
+        let alignment = alignment_after(start_alignment, prefix_bits);
         let Some(replacement) = plan_structural_ranges(
             &composite,
             &[start, split, end],
@@ -241,7 +240,7 @@ pub(super) fn plan_forced_split_boundary_escape(
     let prefix_bits = plans[..block_index]
         .iter()
         .try_fold(0_u64, |bits, plan| bits.checked_add(plan.bits))?;
-    let alignment = ((u64::from(start_alignment) + prefix_bits) & 7) as u8;
+    let alignment = alignment_after(start_alignment, prefix_bits);
     let replacement = plan_structural_ranges(
         &composite,
         &[start, split, end],
@@ -280,19 +279,12 @@ pub(super) fn plan_forced_split_boundary_escape(
 }
 
 fn parsed_from_selected_plan(plan: &PlannedBlock) -> ParsedBlock {
-    let (literal_frequencies, distance_frequencies) = count_frequencies(&plan.tokens);
-    ParsedBlock {
-        tokens: Arc::clone(&plan.tokens),
-        plain: Arc::clone(&plan.plain),
-        literal_frequencies,
-        distance_frequencies,
-        original_literal_lengths: None,
-        original_distance_lengths: None,
-        original_dynamic: None,
-        original: None,
-        source_splits: Vec::new(),
-        source_type: plan.source_type,
-    }
+    ParsedBlock::from_tokens(
+        Arc::clone(&plan.tokens),
+        Arc::clone(&plan.plain),
+        Vec::new(),
+        plan.source_type,
+    )
 }
 
 #[cfg(test)]

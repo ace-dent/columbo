@@ -199,10 +199,7 @@ pub(crate) fn plan_distance_bands(
         }
     }
 
-    let plan_options = Options {
-        exhaustive: false,
-        ..options.clone()
-    };
+    let plan_options = options.without_exhaustive();
     let mut best: Option<PlannedBlock> = None;
     let mut best_bits = original.len;
     for (_, keep) in selected.into_iter().flatten() {

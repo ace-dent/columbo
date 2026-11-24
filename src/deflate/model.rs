@@ -42,6 +42,12 @@ const LENGTH_FAMILY: [u8; 256] = {
     families
 };
 
+/// The bit position within a byte, 0–7, after `bits` more bits from
+/// `alignment`.
+pub(crate) fn alignment_after(alignment: u8, bits: u64) -> u8 {
+    ((u64::from(alignment) + bits) & 7) as u8
+}
+
 /// Return the RFC 1951 length symbol, extra-bits value and extra-bit count for
 /// a match length.
 ///
@@ -280,6 +286,29 @@ pub(crate) struct ParsedBlock {
 }
 
 impl ParsedBlock {
+    /// A block of `tokens` with no source encoding to reuse: no original
+    /// trees, header or bits.
+    pub(crate) fn from_tokens(
+        tokens: Arc<Vec<Token>>,
+        plain: Arc<Vec<u8>>,
+        source_splits: Vec<usize>,
+        source_type: SourceBlockType,
+    ) -> Self {
+        let (literal_frequencies, distance_frequencies) = count_frequencies(&tokens);
+        Self {
+            tokens,
+            plain,
+            literal_frequencies,
+            distance_frequencies,
+            original_literal_lengths: None,
+            original_distance_lengths: None,
+            original_dynamic: None,
+            original: None,
+            source_splits,
+            source_type,
+        }
+    }
+
     pub(crate) fn recount_frequencies(&mut self) {
         let (literal, distance) = count_frequencies(&self.tokens);
         self.literal_frequencies = literal;
