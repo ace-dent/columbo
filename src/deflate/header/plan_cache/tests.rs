@@ -119,9 +119,7 @@ fn header_plan_cache_verifies_lengths_after_a_hash_collision() {
         .expect("the first header kernel is valid");
 
     let fingerprint = header_plan_fingerprint(&second_literal, &distance, false, 0xff);
-    cache.entries[0].fingerprint = fingerprint;
-    cache.first_by_hash.clear();
-    cache.first_by_hash.insert(fingerprint, 0);
+    cache.entries.chain_first_under(fingerprint);
     let second = plan_for_explicit_lengths_with_cost_cached(
         &second_literal,
         &distance,
@@ -133,7 +131,7 @@ fn header_plan_cache_verifies_lengths_after_a_hash_collision() {
 
     assert_eq!(second.literal_lengths, second_literal);
     assert_eq!(cache.entries.len(), 2);
-    assert_eq!(cache.entries[1].next_same_hash, Some(0));
+    assert_eq!(cache.entries.next_same_hash(1), Some(0));
     assert_eq!(cache.stats().hits, 0);
     assert_eq!(cache.stats().misses, 2);
     assert_eq!(cache.stats().collision_checks, 1);

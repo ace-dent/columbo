@@ -16,6 +16,7 @@ use super::{
     header_bits_for_valid_trimmed_lengths_uncached, plan_for_trimmed_lengths_uncached,
     plan_for_valid_trimmed_lengths_uncached,
 };
+use crate::deflate::chained::ChainedTable;
 use crate::deflate::model::{DynamicPlan, RleToken};
 
 const MAX_HEADER_PLAN_CACHE_ENTRIES: usize = 512;
@@ -67,8 +68,6 @@ pub(crate) struct HeaderPlanCacheStats {
 }
 
 struct CachedHeaderPlan {
-    fingerprint: u64,
-    next_same_hash: Option<usize>,
     exhaustive: bool,
     rle_mask: u8,
     /// A complete dynamic plan priced with zero payload bits.
@@ -79,8 +78,7 @@ struct CachedHeaderPlan {
 /// callers add the payload cost. Every hash hit compares the complete code
 /// lengths and policy before reuse.
 pub(crate) struct HeaderPlanCache {
-    first_by_hash: HashMap<u64, usize>,
-    entries: Vec<CachedHeaderPlan>,
+    entries: ChainedTable<CachedHeaderPlan>,
     pub(super) stats: HeaderPlanCacheStats,
     max_entries: usize,
 }
@@ -94,8 +92,7 @@ impl Default for HeaderPlanCache {
 impl HeaderPlanCache {
     pub(crate) fn new() -> Self {
         Self {
-            first_by_hash: HashMap::new(),
-            entries: Vec::new(),
+            entries: ChainedTable::new(),
             stats: HeaderPlanCacheStats::default(),
             max_entries: MAX_HEADER_PLAN_CACHE_ENTRIES,
         }
@@ -120,14 +117,10 @@ impl HeaderPlanCache {
             header_plan_fingerprint(literal_lengths, distance_lengths, exhaustive, rle_mask);
         #[cfg(test)]
         count_event(&mut self.stats.lookups);
-        let mut candidate = self.first_by_hash.get(&fingerprint).copied();
-        while let Some(index) = candidate {
+        for entry in self.entries.chain(fingerprint) {
             #[cfg(test)]
             count_event(&mut self.stats.collision_checks);
-            let entry = self.entries.get(index)?;
-            let next = entry.next_same_hash;
-            let matches = entry.fingerprint == fingerprint
-                && entry.exhaustive == exhaustive
+            let matches = entry.exhaustive == exhaustive
                 && entry.rle_mask == rle_mask
                 && entry.kernel.literal_lengths == literal_lengths
                 && entry.kernel.distance_lengths == distance_lengths;
@@ -142,7 +135,6 @@ impl HeaderPlanCache {
                 plan.bits = bits;
                 return Some(plan);
             }
-            candidate = next;
         }
         #[cfg(test)]
         count_event(&mut self.stats.misses);
@@ -171,23 +163,21 @@ impl HeaderPlanCache {
             self.stats.saturated = self.stats.saturated.saturating_add(1);
             return;
         }
-        if self.entries.try_reserve(1).is_err() || self.first_by_hash.try_reserve(1).is_err() {
+        if !self.entries.try_reserve_one() {
             self.stats.saturated = self.stats.saturated.saturating_add(1);
             return;
         }
         let Some(kernel) = kernel.try_clone() else {
             return;
         };
-        let next_same_hash = self.first_by_hash.get(&fingerprint).copied();
-        let index = self.entries.len();
-        self.entries.push(CachedHeaderPlan {
+        self.entries.push(
             fingerprint,
-            next_same_hash,
-            exhaustive,
-            rle_mask,
-            kernel,
-        });
-        self.first_by_hash.insert(fingerprint, index);
+            CachedHeaderPlan {
+                exhaustive,
+                rle_mask,
+                kernel,
+            },
+        );
         #[cfg(test)]
         count_event(&mut self.stats.inserts);
     }

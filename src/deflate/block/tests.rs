@@ -222,15 +222,13 @@ fn canonical_cache_verifies_exact_state_after_a_hash_collision() {
     // Force the first entry into the second block's chain; the mismatched block
     // must still miss and append a separate entry.
     let collision = canonical_plan_fingerprint(&second, &options);
-    cache.entries[0].fingerprint = collision;
-    cache.first_by_hash.clear();
-    cache.first_by_hash.insert(collision, 0);
+    cache.entries.chain_first_under(collision);
 
     let expected = plan_block(&second, 5, &options, &mut SearchStop::never());
     let actual = plan_block_cached(&second, 5, &options, &mut cache);
     assert_same_plan(&actual, &expected);
     assert_eq!(cache.entries.len(), 2);
-    assert_eq!(cache.entries[1].next_same_hash, Some(0));
+    assert_eq!(cache.entries.next_same_hash(1), Some(0));
     let stats = cache.stats();
     assert_eq!(stats.hits, 0);
     assert_eq!(stats.misses, 2);

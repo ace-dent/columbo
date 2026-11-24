@@ -4,12 +4,12 @@
 //! Planning and emission for one structural Deflate block.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::{Error, Options, Result};
 
 use super::bitstream::BitWriter;
+use super::chained::ChainedTable;
 use super::header::{
     best_dynamic_plan_cached, token_bits, token_bits_from_frequencies, HeaderPlanCache,
     PackedDynamicPlan,
@@ -486,8 +486,6 @@ pub(crate) struct CanonicalPlanCacheStats {
 }
 
 struct CachedReusablePlan {
-    fingerprint: u64,
-    next_same_hash: Option<usize>,
     tokens: Arc<Vec<Token>>,
     literal_frequencies: [u32; 286],
     distance_frequencies: [u32; 30],
@@ -501,8 +499,7 @@ struct CachedReusablePlan {
 /// under a deadline may look up entries, but only
 /// [`Self::plan_reusable_complete`], which plans without a stop, inserts them.
 pub(crate) struct CanonicalPlanCache {
-    first_by_hash: HashMap<u64, usize>,
-    entries: Vec<CachedReusablePlan>,
+    entries: ChainedTable<CachedReusablePlan>,
     stats: CanonicalPlanCacheStats,
     max_entries: usize,
     max_token_bytes: usize,
@@ -518,8 +515,7 @@ impl Default for CanonicalPlanCache {
 impl CanonicalPlanCache {
     pub(crate) fn new() -> Self {
         Self {
-            first_by_hash: HashMap::new(),
-            entries: Vec::new(),
+            entries: ChainedTable::new(),
             stats: CanonicalPlanCacheStats::default(),
             max_entries: MAX_CANONICAL_PLAN_CACHE_ENTRIES,
             max_token_bytes: MAX_CANONICAL_PLAN_CACHE_TOKEN_BYTES,
@@ -544,14 +540,10 @@ impl CanonicalPlanCache {
     ) -> Option<ReusableBlockPlan> {
         #[cfg(test)]
         count_event(&mut self.stats.lookups);
-        let mut candidate = self.first_by_hash.get(&fingerprint).copied();
-        while let Some(index) = candidate {
+        for entry in self.entries.chain(fingerprint) {
             #[cfg(test)]
             count_event(&mut self.stats.collision_checks);
-            let entry = self.entries.get(index)?;
-            let next = entry.next_same_hash;
-            let matches = entry.fingerprint == fingerprint
-                && entry.strict == options.strict
+            let matches = entry.strict == options.strict
                 && entry.exhaustive == options.exhaustive
                 && entry.literal_frequencies == block.literal_frequencies
                 && entry.distance_frequencies == block.distance_frequencies
@@ -566,7 +558,6 @@ impl CanonicalPlanCache {
                 }
                 break;
             }
-            candidate = next;
         }
         #[cfg(test)]
         count_event(&mut self.stats.misses);
@@ -624,24 +615,22 @@ impl CanonicalPlanCache {
         let Some(cached_plan) = plan.try_clone() else {
             return;
         };
-        if self.entries.try_reserve(1).is_err() || self.first_by_hash.try_reserve(1).is_err() {
+        if !self.entries.try_reserve_one() {
             return;
         }
 
-        let next_same_hash = self.first_by_hash.get(&fingerprint).copied();
-        let index = self.entries.len();
-        self.entries.push(CachedReusablePlan {
+        self.entries.push(
             fingerprint,
-            next_same_hash,
-            tokens: Arc::clone(&block.tokens),
-            literal_frequencies: block.literal_frequencies,
-            distance_frequencies: block.distance_frequencies,
-            original_dynamic,
-            strict: options.strict,
-            exhaustive: options.exhaustive,
-            plan: cached_plan,
-        });
-        self.first_by_hash.insert(fingerprint, index);
+            CachedReusablePlan {
+                tokens: Arc::clone(&block.tokens),
+                literal_frequencies: block.literal_frequencies,
+                distance_frequencies: block.distance_frequencies,
+                original_dynamic,
+                strict: options.strict,
+                exhaustive: options.exhaustive,
+                plan: cached_plan,
+            },
+        );
         #[cfg(test)]
         count_event(&mut self.stats.inserts);
         self.stats.retained_token_bytes = retained_token_bytes;
