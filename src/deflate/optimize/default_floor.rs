@@ -343,6 +343,30 @@ fn finish_complete_default_lineages(
     )
 }
 
+/// R6–R9 in their sweep order, under the caller's Max allowance rather than as
+/// mandatory work.
+fn improve_with_max_code_length_searches(
+    source: CandidateInput<'_>,
+    floor_options: &Options,
+    terminal_work: DefaultFloorWork<'_>,
+    progress: Progress,
+    parse_cache: &mut TerminalParseCache,
+    mut candidate: Candidate,
+) -> Result<Candidate> {
+    for search in TerminalHeaderSearch::MAX_CODE_LENGTH_SEARCHES {
+        candidate = improve_with_terminal_header_search(
+            search,
+            source,
+            floor_options,
+            terminal_work,
+            progress,
+            parse_cache,
+            candidate,
+        )?;
+    }
+    Ok(candidate)
+}
+
 /// Default's R2–R5 terminal header searches, in their sweep order.
 fn finish_default_header_searches(
     source: CandidateInput<'_>,
@@ -351,12 +375,7 @@ fn finish_default_header_searches(
     parse_cache: &mut TerminalParseCache,
     mut candidate: Candidate,
 ) -> Result<Candidate> {
-    for search in [
-        TerminalHeaderSearch::PayloadTradeoff,
-        TerminalHeaderSearch::LiteralSpan,
-        TerminalHeaderSearch::JointTreeRle,
-        TerminalHeaderSearch::SymbolSets,
-    ] {
+    for search in TerminalHeaderSearch::HEADER_FIT {
         candidate = improve_with_terminal_header_search(
             search,
             source,
@@ -436,23 +455,14 @@ pub(super) fn build_complete_default_floor(
         slid = Some(first_route_cut);
     }
     keep_default_endpoint(&mut slid, &complete)?;
-    // R6–R9 run under the caller's Max allowance, not as mandatory work.
-    for search in [
-        TerminalHeaderSearch::AlphabetBoundaries,
-        TerminalHeaderSearch::HeaderTree,
-        TerminalHeaderSearch::CodeLengthRotations,
-        TerminalHeaderSearch::CoupledLengthSwaps,
-    ] {
-        complete = improve_with_terminal_header_search(
-            search,
-            source,
-            &floor_options,
-            terminal_work,
-            progress,
-            &mut parse_cache,
-            complete,
-        )?;
-    }
+    complete = improve_with_max_code_length_searches(
+        source,
+        &floor_options,
+        terminal_work,
+        progress,
+        &mut parse_cache,
+        complete,
+    )?;
 
     Ok(CompleteDefaultFloor {
         max_seed,
@@ -539,22 +549,14 @@ pub(super) fn build_complete_apng_default_floor_candidate(
         HeaderFit::AfterTreeFloors,
     )?;
     keep_default_endpoint(&mut slid, &complete)?;
-    for search in [
-        TerminalHeaderSearch::AlphabetBoundaries,
-        TerminalHeaderSearch::HeaderTree,
-        TerminalHeaderSearch::CodeLengthRotations,
-        TerminalHeaderSearch::CoupledLengthSwaps,
-    ] {
-        complete = improve_with_terminal_header_search(
-            search,
-            source,
-            &floor_options,
-            terminal_work,
-            progress,
-            &mut parse_cache,
-            complete,
-        )?;
-    }
+    complete = improve_with_max_code_length_searches(
+        source,
+        &floor_options,
+        terminal_work,
+        progress,
+        &mut parse_cache,
+        complete,
+    )?;
     Ok((complete, slid))
 }
 

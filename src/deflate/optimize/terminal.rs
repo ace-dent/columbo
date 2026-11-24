@@ -169,6 +169,45 @@ struct TerminalSearchBudget {
 }
 
 impl TerminalHeaderSearch {
+    /// The sweep's methods in order: R1b, R2–R11, R1c and R13–R15.
+    const SWEEP: [Self; 15] = [
+        Self::StrictDistanceCompletion,
+        Self::PayloadTradeoff,
+        Self::LiteralSpan,
+        Self::JointTreeRle,
+        Self::SymbolSets,
+        Self::AlphabetBoundaries,
+        Self::HeaderTree,
+        Self::CodeLengthRotations,
+        Self::CoupledLengthSwaps,
+        Self::HeaderResponse,
+        Self::LengthExchange,
+        Self::BoundarySlide,
+        Self::DistanceBands,
+        Self::SmoothedTrees,
+        Self::EntropyCuts,
+    ];
+
+    /// R2–R5, which fit the header to the codes as they stand, in sweep
+    /// order.
+    pub(super) const HEADER_FIT: [Self; 4] = [
+        Self::PayloadTradeoff,
+        Self::LiteralSpan,
+        Self::JointTreeRle,
+        Self::SymbolSets,
+    ];
+
+    /// R6–R9, Max's code-length searches, in sweep order.
+    pub(super) const MAX_CODE_LENGTH_SEARCHES: [Self; 4] = [
+        Self::AlphabetBoundaries,
+        Self::HeaderTree,
+        Self::CodeLengthRotations,
+        Self::CoupledLengthSwaps,
+    ];
+
+    /// R13–R15, the sweep's linear tree finish, in order.
+    const TREE_FINISH: [Self; 3] = [Self::DistanceBands, Self::SmoothedTrees, Self::EntropyCuts];
+
     fn name(self) -> &'static str {
         match self {
             Self::StrictDistanceCompletion => "Strict distance completion",
@@ -199,17 +238,10 @@ impl TerminalHeaderSearch {
         if self.is_linear() {
             return usize::MAX;
         }
-        if exhaustive {
-            return MAX_TERMINAL_HEADER_MAX_BYTES;
-        }
-        match self {
-            Self::AlphabetBoundaries
-            | Self::HeaderTree
-            | Self::CodeLengthRotations
-            | Self::CoupledLengthSwaps
-            | Self::HeaderResponse
-            | Self::LengthExchange => MAX_TERMINAL_HEADER_MAX_BYTES,
-            _ => TERMINAL_HEADER_MAX_BYTES,
+        if exhaustive || self.max_only() {
+            MAX_TERMINAL_HEADER_MAX_BYTES
+        } else {
+            TERMINAL_HEADER_MAX_BYTES
         }
     }
 
@@ -229,48 +261,30 @@ impl TerminalHeaderSearch {
     /// Max methods that run only when no earlier method in the sweep changed
     /// the candidate.
     fn waits_for_settled_sweep(self) -> bool {
-        matches!(
-            self,
-            Self::DistanceBands
-                | Self::SmoothedTrees
-                | Self::EntropyCuts
-                | Self::HeaderResponse
-                | Self::LengthExchange
-                | Self::BoundarySlide
-        )
+        self.slides_or_finishes_sweep()
+            || matches!(self, Self::HeaderResponse | Self::LengthExchange)
+    }
+
+    /// R1c and R13–R15, the sweep's last methods.
+    fn slides_or_finishes_sweep(self) -> bool {
+        self == Self::BoundarySlide || Self::TREE_FINISH.contains(&self)
     }
 
     /// R13–R17: linear finishing steps, each followed by R1c after a win.
     fn is_tree_finish(self) -> bool {
-        matches!(
-            self,
-            Self::DistanceBands
-                | Self::SmoothedTrees
-                | Self::EntropyCuts
-                | Self::Merges
-                | Self::TokenReplay
-        )
+        Self::TREE_FINISH.contains(&self) || matches!(self, Self::Merges | Self::TokenReplay)
     }
 
     /// R2–R5: fits to the codes as they stand, or compares against that fit
     /// ([`HeaderFit`]).
     fn fits_codes(self) -> bool {
-        matches!(
-            self,
-            Self::PayloadTradeoff | Self::LiteralSpan | Self::JointTreeRle | Self::SymbolSets
-        )
+        Self::HEADER_FIT.contains(&self)
     }
 
+    /// R6–R11.
     fn max_only(self) -> bool {
-        matches!(
-            self,
-            Self::AlphabetBoundaries
-                | Self::HeaderTree
-                | Self::CodeLengthRotations
-                | Self::CoupledLengthSwaps
-                | Self::HeaderResponse
-                | Self::LengthExchange
-        )
+        Self::MAX_CODE_LENGTH_SEARCHES.contains(&self)
+            || matches!(self, Self::HeaderResponse | Self::LengthExchange)
     }
 
     fn plan(
@@ -490,26 +504,7 @@ pub(super) fn improve_with_terminal_searches_noting_fit(
                 kept.append(&mut candidate.replaced_parents);
             }
         }
-        for (index, search) in [
-            TerminalHeaderSearch::StrictDistanceCompletion,
-            TerminalHeaderSearch::PayloadTradeoff,
-            TerminalHeaderSearch::LiteralSpan,
-            TerminalHeaderSearch::JointTreeRle,
-            TerminalHeaderSearch::SymbolSets,
-            TerminalHeaderSearch::AlphabetBoundaries,
-            TerminalHeaderSearch::HeaderTree,
-            TerminalHeaderSearch::CodeLengthRotations,
-            TerminalHeaderSearch::CoupledLengthSwaps,
-            TerminalHeaderSearch::HeaderResponse,
-            TerminalHeaderSearch::LengthExchange,
-            TerminalHeaderSearch::BoundarySlide,
-            TerminalHeaderSearch::DistanceBands,
-            TerminalHeaderSearch::SmoothedTrees,
-            TerminalHeaderSearch::EntropyCuts,
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (index, search) in TerminalHeaderSearch::SWEEP.into_iter().enumerate() {
             let max_only = search.max_only();
             if max_only && !options.exhaustive {
                 continue;
@@ -525,13 +520,7 @@ pub(super) fn improve_with_terminal_searches_noting_fit(
             // later search. R1c and R13–R15 still run once no later sweep can
             // start, as in Default.
             let later_sweep_possible = options.exhaustive
-                && !(matches!(
-                    search,
-                    TerminalHeaderSearch::BoundarySlide
-                        | TerminalHeaderSearch::DistanceBands
-                        | TerminalHeaderSearch::SmoothedTrees
-                        | TerminalHeaderSearch::EntropyCuts
-                ) && !max_work.can_start_route());
+                && !(search.slides_or_finishes_sweep() && !max_work.can_start_route());
             if later_sweep_possible && search.waits_for_settled_sweep() && score != before {
                 continue;
             }
@@ -815,11 +804,7 @@ pub(super) fn improve_with_repeated_tree_finish(
 ) -> Result<Candidate> {
     for _ in 0..passes {
         let before = (candidate.data.len(), candidate.bits);
-        for search in [
-            TerminalHeaderSearch::DistanceBands,
-            TerminalHeaderSearch::SmoothedTrees,
-            TerminalHeaderSearch::EntropyCuts,
-        ] {
+        for search in TerminalHeaderSearch::TREE_FINISH {
             candidate = improve_with_tree_finish(
                 search,
                 source,
@@ -1047,12 +1032,7 @@ pub(super) fn improve_with_final_header_fit(
     parse_cache: &mut TerminalParseCache,
     mut candidate: Candidate,
 ) -> Result<Candidate> {
-    for search in [
-        TerminalHeaderSearch::PayloadTradeoff,
-        TerminalHeaderSearch::LiteralSpan,
-        TerminalHeaderSearch::JointTreeRle,
-        TerminalHeaderSearch::SymbolSets,
-    ] {
+    for search in TerminalHeaderSearch::HEADER_FIT {
         let before = (candidate.data.len(), candidate.bits);
         candidate = improve_with_terminal_header_search(
             search,
