@@ -29,9 +29,9 @@ use super::source_routes::{
 };
 use super::{
     build_candidate, build_candidate_from_established_floor, build_candidate_from_plans,
-    join_route, parse_validated_rewrite, replace_optional_if_smaller, rewritten_input,
-    run_route_with_cancellation, spawn_route, Candidate, CandidateInput, DefaultFloorWork,
-    ReplayPlanner, StreamIdentity, DEFAULT_RAW_REPLAY_LIMIT, MAX_RAW_REPLAY_LIMIT,
+    parse_validated_rewrite, replace_optional_if_smaller, rewritten_input,
+    run_route_with_cancellation, Candidate, CandidateInput, DefaultFloorWork, ReplayPlanner,
+    RouteTask, StreamIdentity, DEFAULT_RAW_REPLAY_LIMIT, MAX_RAW_REPLAY_LIMIT,
     NARROW_SOURCE_MAX_COMPRESSED,
 };
 use crate::deflate::block::reusable_original_bits;
@@ -378,50 +378,45 @@ pub(super) fn build_bounded_phase_candidates(
     }
 
     thread::scope(|scope| {
-        let deft4j_worker = run_deft4j
-            .then(|| {
-                spawn_route(scope, "columbo-deft4j-derived", deadline, || {
-                    build_deft4j_source_candidate(source, options, &mut route_window.stop())
-                })
-            })
-            .flatten();
-        let narrow_worker = run_narrow
-            .then(|| {
-                spawn_route(scope, "columbo-no-split", deadline, || {
-                    build_narrow_source_candidate(
-                        source,
-                        options,
-                        &mut route_window.stop(),
-                        &mut route_window.stop(),
-                    )
-                })
-            })
-            .flatten();
-        let source_max_worker = run_source_max
-            .then(|| {
-                spawn_route(scope, "columbo-source-max-initial", deadline, || {
-                    build_source_max_candidate(
-                        source,
-                        options,
-                        progress,
-                        deadline,
-                        false,
-                        &mut route_window.stop(),
-                    )
-                })
-            })
-            .flatten();
-        let proven_feedback_worker = run_proven_feedback
-            .then(|| {
-                spawn_route(scope, "columbo-proven-feedback-initial", deadline, || {
-                    build_compact_proven_feedback_candidate(
-                        source,
-                        options,
-                        &mut route_window.stop(),
-                    )
-                })
-            })
-            .flatten();
+        let deft4j_task = RouteTask::start(
+            scope,
+            "columbo-deft4j-derived",
+            deadline,
+            run_deft4j,
+            || build_deft4j_source_candidate(source, options, &mut route_window.stop()),
+        );
+        let narrow_task = RouteTask::start(scope, "columbo-no-split", deadline, run_narrow, || {
+            build_narrow_source_candidate(
+                source,
+                options,
+                &mut route_window.stop(),
+                &mut route_window.stop(),
+            )
+        });
+        let source_max_task = RouteTask::start(
+            scope,
+            "columbo-source-max-initial",
+            deadline,
+            run_source_max,
+            || {
+                build_source_max_candidate(
+                    source,
+                    options,
+                    progress,
+                    deadline,
+                    false,
+                    &mut route_window.stop(),
+                )
+                .map(Some)
+            },
+        );
+        let proven_feedback_task = RouteTask::start(
+            scope,
+            "columbo-proven-feedback-initial",
+            deadline,
+            run_proven_feedback,
+            || build_compact_proven_feedback_candidate(source, options, &mut route_window.stop()),
+        );
 
         // Join every spawned worker before applying the fixed error order
         // below.
@@ -436,48 +431,10 @@ pub(super) fn build_bounded_phase_candidates(
                 progress,
             )
         });
-        let deft4j = match deft4j_worker {
-            Some(worker) => worker.join(),
-            None if run_deft4j => Ok(run_route_with_cancellation(deadline, || {
-                build_deft4j_source_candidate(source, options, &mut route_window.stop())
-            })),
-            None => Ok(Ok(None)),
-        };
-        let narrow = match narrow_worker {
-            Some(worker) => worker.join(),
-            None if run_narrow => Ok(run_route_with_cancellation(deadline, || {
-                build_narrow_source_candidate(
-                    source,
-                    options,
-                    &mut route_window.stop(),
-                    &mut route_window.stop(),
-                )
-            })),
-            None => Ok(Ok(None)),
-        };
-        let source_max = match source_max_worker {
-            Some(worker) => join_route(worker).map(Some),
-            None if run_source_max => run_route_with_cancellation(deadline, || {
-                build_source_max_candidate(
-                    source,
-                    options,
-                    progress,
-                    deadline,
-                    false,
-                    &mut route_window.stop(),
-                )
-            })
-            .map(Some),
-            None => Ok(None),
-        };
-        let proven_feedback = match proven_feedback_worker {
-            Some(worker) => join_route(worker),
-            None if run_proven_feedback => run_route_with_cancellation(deadline, || {
-                build_compact_proven_feedback_candidate(source, options, &mut route_window.stop())
-            }),
-            None => Ok(None),
-        };
-
+        let deft4j = deft4j_task.join_keeping_panic(deadline);
+        let narrow = narrow_task.join_keeping_panic(deadline);
+        let source_max = source_max_task.join(deadline);
+        let proven_feedback = proven_feedback_task.join(deadline);
         // All workers have joined, so resuming a panic cannot strand a sibling.
         let worker_deft4j = match deft4j {
             Ok(result) => result,
@@ -775,44 +732,32 @@ pub(super) fn build_bounded_generic_max_candidates(
 ) -> Result<BoundedPhaseCandidates> {
     let route_window = RouteWindow::full(deadline);
     thread::scope(|scope| {
-        let run_source_max = deadline.can_start_route();
-        let source_worker = run_source_max
-            .then(|| {
-                spawn_route(scope, "columbo-source-max", deadline, || {
-                    build_source_max_candidate(
-                        source,
-                        options,
-                        progress,
-                        deadline,
-                        false,
-                        &mut deadline.hard_stop(),
-                    )
-                })
-            })
-            .flatten();
+        let source_max_task = RouteTask::start(
+            scope,
+            "columbo-source-max",
+            deadline,
+            deadline.can_start_route(),
+            || {
+                build_source_max_candidate(
+                    source,
+                    options,
+                    progress,
+                    deadline,
+                    false,
+                    &mut deadline.hard_stop(),
+                )
+                .map(Some)
+            },
+        );
 
         let floor = run_route_with_cancellation(deadline, || {
             build_bounded_floor_lineage(source, options, &route_window, completed_floor)
         });
-        let source_max = match source_worker {
-            Some(worker) => match worker.join() {
-                Ok(result) => result.map(Some),
-                Err(payload) => std::panic::resume_unwind(payload),
-            },
-            None if run_source_max && deadline.can_start_route() => {
-                run_route_with_cancellation(deadline, || {
-                    build_source_max_candidate(
-                        source,
-                        options,
-                        progress,
-                        deadline,
-                        false,
-                        &mut deadline.hard_stop(),
-                    )
-                })
-                .map(Some)
-            }
-            None => Ok(None),
+        let source_max = match source_max_task {
+            // Without a worker, source max runs here only if routes may still
+            // start once the floor is done.
+            RouteTask::Inline(_) if !deadline.can_start_route() => Ok(None),
+            task => task.join(deadline),
         };
 
         // A floor error takes precedence over a source-max error.

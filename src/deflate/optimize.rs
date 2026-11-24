@@ -678,6 +678,52 @@ fn join_route<T>(worker: thread::ScopedJoinHandle<'_, T>) -> T {
     }
 }
 
+/// A route started on a named worker or, when no worker could be spawned,
+/// kept to run on this thread when it is joined.
+enum RouteTask<'scope, T, F> {
+    Worker(thread::ScopedJoinHandle<'scope, Result<T>>),
+    Inline(F),
+    Off,
+}
+
+impl<'scope, T, F> RouteTask<'scope, T, F>
+where
+    T: Default + Send + 'scope,
+    F: FnOnce() -> Result<T> + Copy + Send + 'scope,
+{
+    /// Start `route` on a worker if `run`, keeping it to run inline if no
+    /// worker spawns.
+    fn start(
+        scope: &'scope thread::Scope<'scope, '_>,
+        name: &str,
+        deadline: &'scope Deadline,
+        run: bool,
+        route: F,
+    ) -> Self {
+        if !run {
+            return Self::Off;
+        }
+        spawn_route(scope, name, deadline, route).map_or(Self::Inline(route), Self::Worker)
+    }
+
+    /// Join the worker, returning its panic instead of resuming it, or run the
+    /// kept route here, cancelling siblings if it fails. A route that was not
+    /// started gives `T::default()`.
+    fn join_keeping_panic(self, deadline: &Deadline) -> thread::Result<Result<T>> {
+        match self {
+            Self::Worker(worker) => worker.join(),
+            Self::Inline(route) => Ok(run_route_with_cancellation(deadline, route)),
+            Self::Off => Ok(Ok(T::default())),
+        }
+    }
+
+    /// As [`Self::join_keeping_panic`], resuming a worker's panic here.
+    fn join(self, deadline: &Deadline) -> Result<T> {
+        self.join_keeping_panic(deadline)
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+    }
+}
+
 /// Whether Default comparison work may be interrupted. Max uses `Mandatory`
 /// only for the Default result it must never lose.
 #[derive(Clone, Copy)]
