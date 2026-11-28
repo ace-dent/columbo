@@ -17,7 +17,7 @@ changes, why that saves bits, and how to price, verify and schedule the result.
 For Columbo itself, it is the authority on production routing: the format,
 topology, work, memory, mode and deadline gates that decide which optional
 routes build complete candidates. Code comments and other documents cite its
-labels (R1–R20, D1–D4, M0–M15, G0, G0t, S0) and its anchors.
+labels (R1–R21, D1–D4, M0–M15, G0, G0t, S0) and its anchors.
 
 The code under [`src/`](../src/) is the ground truth. Where this document and
 the code disagree, the code is right and the document needs fixing.
@@ -56,7 +56,7 @@ Reading notes:
   15-bit and 7-bit code-length limits. Every other bound is one Columbo chose to
   limit work, memory or time, not a format limit.
 - Each exact gate or bound is written in one place, and other sections link to
-  it. R1–R20 and D1–D4 keep theirs in their Part 2 entry, under "Columbo's gates
+  it. R1–R21 and D1–D4 keep theirs in their Part 2 entry, under "Columbo's gates
   and bounds", except R12, whose rule is in
   [Sweep repetition (R12)](#sweep-repetition-r12). G0, G0t, M0–M15, S0 and the
   replay limits are in the [route-gate reference](#route-gate-reference), and
@@ -356,19 +356,20 @@ Routes and modes:
   route (M2), source max and compact proven feedback (M3). `Complete` and
   `MandatoryComplete` have no bounded phase
   ([Raw-stream route tree](#raw-stream-route-tree)).
-- **Terminal methods**: R1–R20, bounded passes applied to a complete incumbent
+- **Terminal methods**: R1–R21, bounded passes applied to a complete incumbent
   after the main search. R19 and R20 are outside the finish: they run once, on
   the candidate that every route has finished, R19 in relaxed mode only
   ([Relaxed distance code (R19)](#relaxed-distance-code-r19),
   [Payload/header chain (R20)](#payloadheader-chain-r20)).
-- **Sweep**: one ordered pass of the terminal methods R1, R1b, R2–R11 (Default
-  skips R6–R11), R1c, R13, R14 and R15. R12 is the rule that repeats the sweep
-  in Max, not a member of it ([Sweep repetition (R12)](#sweep-repetition-r12)).
-  R16 and R17 follow once the sweeps settle, and R18 runs last, except that
+- **Sweep**: one ordered pass of the terminal methods R1, R1b, R2–R11, R21
+  (Default skips R6–R11 and R21), R1c, R13, R14 and R15. R12 is the rule that
+  repeats the sweep in Max, not a member of it
+  ([Sweep repetition (R12)](#sweep-repetition-r12)). R16 and R17 follow once
+  the sweeps settle, and R18 runs last, except that
   Default fits headers once more (R2–R5) when those steps changed the stream
   ([Terminal sweep order](#terminal-sweep-order),
   [Late tree floor (R18)](#late-tree-floor-r18)).
-- **Finish**: taking a candidate through R1–R18.
+- **Finish**: taking a candidate through R1–R18 and, in Max, R21.
 - **Terminal tree floors**: the
   [compact payload-tree floor](#compact-payload-tree-floor) and the
   [bounded-depth tree floor](#bounded-depth-terminal-tree-floor), run after the
@@ -1039,7 +1040,7 @@ What happens to one stream:
    the end. In Max, the complete Default endpoint kept in step 4 joins at one of
    these steps.
 8. **Finish.** The terminal methods then finish the incumbent: Default's sweep
-   skips R6–R11, and Max repeats a sweep that changed the stream
+   skips R6–R11 and R21, and Max repeats a sweep that changed the stream
    ([Terminal sweep order](#terminal-sweep-order),
    [Sweep repetition (R12)](#sweep-repetition-r12)). Each mode adds steps around
    that finish:
@@ -1177,9 +1178,10 @@ linked as evidence.
      every merge step can only lower the result
      ([terminal merges](research/terminal-merge-validation.md#origin)).
    - **In Max, let a sweep settle before the response and finishing steps.**
-     Header-directed match response (R10), length-symbol exchange (R11), R1c and
-     R13–R15 run in a sweep only when nothing earlier in that sweep changed the
-     candidate, as long as another sweep could still start. Placed after R5 in
+     Header-directed match response (R10), length-symbol exchange (R11),
+     code-length code proposals (R21), R1c and R13–R15 run in a sweep only when
+     nothing earlier in that sweep changed the candidate, as long as another
+     sweep could still start. Placed after R5 in
      Max's sweep, R13 redirected the Max-only header methods R6–R9 and stopped a
      closure test at 36,675 bits instead of at most 36,637
      ([R13 placement](research/distance-ladder-validation.md#placement)).
@@ -1441,8 +1443,8 @@ Default therefore:
 - runs strict distance completion (R1b) and R2–R5 only on candidates of at most
   128 KiB compressed and 128 blocks, from streams of at most 128 KiB decoded,
   where Max allows 1 MiB ([Shared terminal rules](#shared-terminal-rules));
-- runs one terminal sweep without R6–R11, with one extra R13–R15 pass after a
-  win and no sweep repetition (R12)
+- runs one terminal sweep without R6–R11 and R21, with one extra R13–R15 pass
+  after a win and no sweep repetition (R12)
   ([Terminal sweep order](#terminal-sweep-order));
 - runs none of the Max routes M0–M15, so it makes one pass over a file
   ([Route-gate reference](#route-gate-reference));
@@ -1769,7 +1771,7 @@ first, on the time model from stage 3 ([Time limits](#time-limits),
 [Floors and the Max guarantee](#floors-and-the-max-guarantee)). Then add Max's
 routes: the deft4j source route (M1), the no-split source route (M2), source
 max, floor-seeded and rewritten-seed refinement, the Max-only terminal methods
-R6–R11, sweep repetition (R12) with reserved terminal time (G0t), the
+R6–R11 and R21, sweep repetition (R12) with reserved terminal time (G0t), the
 replaced-candidate close (M14) and later source max's replay-parent closes (M12)
 ([Whole-stream routes](#whole-stream-routes),
 [Route-gate reference](#route-gate-reference)). Thread the independent routes
@@ -1795,6 +1797,9 @@ against deft4j. Its measured effects:
   the 836 deft4j rows that complete in Max, they leave 14 files 18 bytes larger
   and none smaller, and every method but R8 saves a byte or more there
   ([28 November audit](benchmark-miss-regression-audit.md#max-search-memo-28-november)).
+  Code-length code proposals (R21) made 155 of those rows 185 bytes smaller,
+  for 15–39% more user CPU
+  ([validation](research/code-length-proposal-validation.md)).
 - **Closes:** M14 made 2 of 369 early-finishing timed deft4j rows smaller and
   none larger
   ([replaced candidates](benchmark-miss-regression-audit.md#replaced-candidates-25-october)).
@@ -1882,7 +1887,7 @@ Columbo's earlier C implementation, and **Columbo Rust** behavior added in the
 Rust version. "As labeled in source" means the code names each primitive's
 origin where it is defined.
 
-The terminal methods R1–R20 close the second table in label order; the
+The terminal methods R1–R21 close the second table in label order; the
 [terminal sweep order](#terminal-sweep-order) gives the order in which they run.
 
 ### Speed legend
@@ -1990,6 +1995,7 @@ The terminal methods R1–R20 close the second table in label order; the
 | [Late tree floor (R18)](#late-tree-floor-r18) | Runs the terminal tree floors once more after R17, so blocks the finish cut, merged or re-spelled, and APNG Default frames, get them. | Both | 🟡 | **Columbo** placement of the existing tree floors |
 | [Relaxed distance code (R19)](#relaxed-distance-code-r19) | Gives each dynamic block that uses at most one distance symbol the cheapest of no codes, one 1-bit code and the strict completions, on the selected candidate. | Both; Relaxed | 🟢 | RFC 1951 forms; **Columbo** |
 | [Payload/header chain (R20)](#payloadheader-chain-r20) | Repeats R2 from each winning swap until no swap saves, once, on the selected candidate. | Both | 🟡 | **Columbo** |
+| [Code-length code proposals (R21)](#code-length-code-proposals-r21) | Runs R4 under code-length codes rebuilt with one length's count removed or moved to a neighbor, refining each plan under its own code-length code. | Max | 🟡 | **Columbo** |
 
 ### Structural and max routes
 
@@ -3253,6 +3259,110 @@ units, below 2^27.
 Validation: [joint tree and RLE](research/joint-tree-rle-validation.md).
 Provenance: **Columbo**; proposal 3 in
 [new byte-saving methods](research/new-byte-saving-methods.md).
+
+### Code-length code proposals (R21)
+
+🟡 Max only · terminal method ·
+[`src/deflate/joint.rs`](../src/deflate/joint.rs)
+(`plan_code_length_proposals`)
+
+R4 is exact for one code-length code, the parent's, and the
+[code-length tree (R7)](#code-length-tree-r7) is exact for one set of data
+lengths. A data length that only another code-length code makes cheap is a cost
+R4 never sees, and a code-length code that pays only once the data lengths use
+it is one R7 never meets. R21 alternates the two: R4 under a proposed
+code-length code, the full header planner on the lengths it finds, then R4
+again under the code that planner chose. Tokens, HLIT and HDIST stay fixed.
+
+On PngSuite's `s34n3p04`, a completed Max endpoint of one 612-byte block that
+every other header method leaves at 772 bits, the first round moves one length's
+count to a neighbor and finds 770 bits; two more rounds, each proposing from the
+last round's counts, reach 755 bits, and the stream falls from 97 to 95 bytes.
+
+**How it works**
+
+1. The parent must be dynamic and strictly compatible, in both modes, as for
+   R4. Count the code-length symbols of the incumbent's run-length encoding,
+   the parent's at first.
+2. For each length 1–15 that the encoding spells, propose three code-length
+   codes, each the variant-0 Huffman code (at most 7 bits) of those counts:
+   with that length's count removed, moved to the next shorter length, and
+   moved to the next longer length (lengths 1–15 only). Skip a proposal whose
+   code is incomplete, which happens when one symbol is left. HCLEN is the
+   shortest that sends the code.
+3. Run R4's search under the proposal for any block below the parent's bits
+   plus its header (the parent's bits minus its payload), since a proposal only
+   approximates the code its plan will need. As in R4, reprice the winner with
+   the full header planner and keep the cheaper.
+4. Refine: run R4 again under the code-length code of the plan just found,
+   below that plan's bits, while it finds one.
+5. The round's best refined plan below the incumbent becomes the incumbent, and
+   the next round proposes from its run-length counts. Rounds repeat until one
+   finds nothing.
+6. Within one block, a code already solved is solved again only if it found
+   nothing and the new bar is higher: a code that found a plan finds it again,
+   and that plan's refinements were tried.
+
+**Acceptance.** The block must beat the parent's bits, and the whole stream must
+be strictly smaller.
+
+**Pitfalls and lessons.**
+
+- On the 147 small blocks of settled Max outputs, R4 under the parent's
+  code-length code with one length removed found 26 bits, and under codes
+  rebuilt without that length 157: the saving comes from the rebuilt code's
+  shorter codewords, and R4's target, priced with the old ones, prunes those
+  plans.
+- The first plan's bar matters most. Held to the parent's bits, R21 found 490
+  bits on 251 settled Max blocks; held to the parent plus a quarter of its
+  header, 821; plus half or a whole header, or with no bar, 828. One header
+  keeps a margin over the half that sufficed there, for 22% more work. Half a
+  header without the removal proposals cut R21's instructions by a third, but
+  on the DeflOpt benchmark's Max rows ended 292 bytes larger.
+- Proposals with two lengths' counts removed added 7 bits for 76% more R4 calls
+  once rounds repeat, and are not made.
+- Different proposals often reach the same code: 39% of R4 calls repeated one
+  within a block until the solved-code record removed them, with no block's
+  result changed.
+- Re-spelling matches under code moves and merges of used length and distance
+  codes found only 6 bits beyond R21, for about 4,300 header prices per block,
+  and is not implemented.
+
+**Measured.** Against `6a14857`, both built for distribution: Default stays
+byte-identical on 1,476 inputs. On the 836 deft4j rows that complete in Max
+(`--max -t 60`), 155 end smaller by 185 bytes in total and none larger, for
+14.8% more instructions and 15–39% more user CPU over two runs: R4's search is
+memory-bound, and R21 repeats it about 30 times per block. On the method
+audit's 40-file Max sample at 10 seconds, 14 files end 49 bytes smaller and one
+ends 1 byte larger, a size HEAD also gives when rerun. On the 194 DeflOpt Max
+rows of at least 20 KB, at their own allowances, R21 is 307 bytes larger in
+total, within host timing except on one 90 KB stream where a single R21 pass
+took 1.28 of its 10 seconds and found nothing. Isolated on 251 blocks of settled Max outputs, R21
+improves 115 by 828 bits.
+
+**Columbo's gates and bounds**
+
+- **Runs:** Max only, on Max's own sweep incumbent, never on the retained
+  Default endpoints. R21 follows R11, and runs only when the candidate's
+  (bytes, meaningful bits) are still those the sweep started with before R1,
+  so R1–R11 changed nothing. It needs [G0](#g0-timed-route-start) under Max's
+  allowance, and [R12](#sweep-repetition-r12) reruns it when its input changes.
+  A candidate it replaces is kept for the
+  [replaced-candidate close (M14)](#m14-replaced-candidate-close).
+- **Eligible:** R6–R11's size class, at most 1 MiB and 128 parsed blocks
+  ([shared terminal rules](#shared-terminal-rules)); per block, as R4: dynamic,
+  with a strictly compatible parent in both modes.
+- **Bounds:** 2^31 work units per invocation, shared by its blocks and charged
+  as R4 charges; R4's depth limit of 9 and its scratch; header repricing, at
+  most one per R4 plan, is not charged. The stop and budget are checked before
+  each proposal and inside R4's search. A block search that ran to its end and
+  found nothing is kept in the stream's memo of repeated searches.
+- **After a win:** in Max, R12 may sweep again.
+
+Validation: [code-length code proposals](research/code-length-proposal-validation.md).
+Provenance: **Columbo**; found while testing proposal 4 in
+[novel formulations](research/novel-deflate-formulations.md) (synthesize short
+headers first).
 
 ### Code-length tree (R7)
 
@@ -9225,7 +9335,7 @@ with a strictly smaller whole stream:
    tree/RLE, symbol set removal.
 4. Max only, under G0: R6–R9 (alphabet boundaries, code-length tree, code-length
    rotations, coupled swaps), then R10 and R11 (header-directed match response,
-   length exchange).
+   length exchange), then R21 (code-length code proposals).
 5. Fixed-tree boundary slide (R1c), until the hard stop.
 6. Distance-alphabet ladder (R13), smoothed-tree finish (R14) and entropy cuts
    (R15), until the hard stop, each followed by one more R1c after a win.
@@ -9235,7 +9345,7 @@ both checks ([Shared terminal rules](#shared-terminal-rules)).
 
 **Default** runs one sweep and its finish:
 
-1. The sweep without R6–R11.
+1. The sweep without R6–R11 and R21.
 2. If the stream changed between the start of R13 and the end of R15, re-slides
    included, R13, R14 and R15 run once more, each with its R1c after a win.
    There is at most one extra pass, which kept 89% of a fixed point's gain on
@@ -9259,16 +9369,16 @@ both checks ([Shared terminal rules](#shared-terminal-rules)).
 
 **Max** runs the same sweep repeatedly:
 
-1. The full sweep, R6–R11 included. While another sweep can still start (G0 on
-   the terminal deadline), R10, R11, R1c and R13–R15 run only if the stream is
-   unchanged since this sweep began, before R1; fitting payloads, boundaries or
-   trees too early can redirect a later search, and the next sweep will revisit
-   them.
+1. The full sweep, R6–R11 and R21 included. While another sweep can still
+   start (G0 on the terminal deadline), R10, R11, R21, R1c and R13–R15 run only
+   if the stream is unchanged since this sweep began, before R1; fitting
+   payloads, boundaries or trees too early can redirect a later search, and the
+   next sweep will revisit them.
 2. Once G0 on the terminal deadline has closed, so that no later sweep can start
    (the "last sweep" of the [late max diagram](#late-max-sequence)), R1c and
    R13–R15 run regardless, as in Default, and R13–R15 get Default's single extra
-   pass when they changed the stream. R10 and R11 need G0, so they cannot run
-   then.
+   pass when they changed the stream. R10, R11 and R21 need G0, so they cannot
+   run then.
 3. If the sweep changed the stream and G0 allows, [R12](#sweep-repetition-r12)
    starts another sweep.
 4. Otherwise the sweep has settled, and R16 and R17 run as in Default.
@@ -9277,8 +9387,9 @@ both checks ([Shared terminal rules](#shared-terminal-rules)).
 6. M14 then closes and finishes each kept replaced candidate and closes the
    candidates the sweeps replaced ([Late max sequence](#late-max-sequence)).
 
-In Max's own sweeps, each candidate that R1 or R1b–R11 replaces is kept, and M14
-closes it at the end; candidates that R1c and R13–R17 replace are not kept
+In Max's own sweeps, each candidate that R1, R1b–R11 or R21 replaces is kept,
+and M14 closes it at the end; candidates that R1c and R13–R17 replace are not
+kept
 ([Shared terminal rules](#shared-terminal-rules),
 [M14: replaced-candidate close](#m14-replaced-candidate-close)).
 
@@ -9364,33 +9475,33 @@ finite: a stream of L bytes has at most 8L positive meaningful-bit scores.
 **How it works**
 
 1. Before R1, record the candidate's score: (bytes, meaningful bits).
-2. Keep 16 input-score slots: one for R1 and one for each of the 15 sweep
-   methods (R1b, R2–R11, R1c, R13, R14 and R15). A method is tried only when the
-   current score differs from its slot, and records the score each time it is
-   tried, even if its own size or deadline gate then skips it. A Max method that
-   waits for a settled sweep records nothing while it waits, so the next sweep
-   can still run it. Every accepted change strictly lowers the score, so an
-   equal score means the method already saw this exact candidate.
+2. Keep 17 input-score slots: one for R1 and one for each of the 16 sweep
+   methods (R1b, R2–R11, R21, R1c, R13, R14 and R15). A method is tried only
+   when the current score differs from its slot, and records the score each
+   time it is tried, even if its own size or deadline gate then skips it. A Max
+   method that waits for a settled sweep records nothing while it waits, so the
+   next sweep can still run it. Every accepted change strictly lowers the
+   score, so an equal score means the method already saw this exact candidate.
 3. Run the sweep under Max's rules above
    ([Terminal sweep order](#terminal-sweep-order)).
 4. The sweep has settled when the score equals the score recorded before R1, or
    when G0 no longer allows a route to start. If it has not settled, sweep
    again.
-5. Once settled, run R16 and R17 unless a seventeenth score, shared by R16, its
+5. Once settled, run R16 and R17 unless an eighteenth score, shared by R16, its
    follow-up R15 and R17, already holds the current score. If they changed the
    stream and G0 allows, sweep again; otherwise finish with R18.
 
 **Example.** Max, with G0 open throughout. Sweep 1 starts at (1,000 bytes, 7,995
 bits). R1, R1b, R2 and R3 find nothing, and R4 wins, giving (1,000, 7,990).
-R5–R9 run on that and find nothing. R10, R11, R1c and R13–R15 wait, because the
-stream changed in this sweep, so they record nothing. The sweep changed the
-stream, so R12 starts sweep 2.
+R5–R9 run on that and find nothing. R10, R11, R21, R1c and R13–R15 wait,
+because the stream changed in this sweep, so they record nothing. The sweep
+changed the stream, so R12 starts sweep 2.
 
 In sweep 2, R1, R1b and R2–R4 recorded (1,000, 7,995) and now see (1,000,
 7,990), so they run again; suppose none wins. R5–R9 recorded (1,000, 7,990) in
-sweep 1, so they are skipped. R10, R11, R1c and R13–R15 now see an unchanged
-stream and run for the first time. If none wins, the score equals the sweep's
-starting score, the sweep has settled, and R16 and R17 run.
+sweep 1, so they are skipped. R10, R11, R21, R1c and R13–R15 now see an
+unchanged stream and run for the first time. If none wins, the score equals the
+sweep's starting score, the sweep has settled, and R16 and R17 run.
 
 **Acceptance.** R12 accepts nothing itself; each rerun method keeps its own
 strict whole-stream test.
@@ -9431,12 +9542,12 @@ added since, such as R10, R11 and R13–R18, were not part of it.
   bytes and fewer meaningful bits), and only while G0 allows on the terminal
   deadline, which is the full allowance under a G0t share.
 - **Bounds:** no round cap; each rerun method keeps its usual per-invocation
-  bounds, and an R6–R11 block search that already found nothing on the same
-  input is answered from the stream's memo
-  ([Shared terminal rules](#shared-terminal-rules)); no primary-planner replay, no extra grace and no mandatory Default
-  rework: only Max's own incumbent changes, and Default's slid final competitor
-  is compared unchanged after the terminal stage. Every Max sweep runs under the
-  terminal deadline. The first sweep's non-Max-only methods formally take the
+  bounds, and an R6–R11 or R21 block search that already found nothing on the
+  same input is answered from the stream's memo
+  ([Shared terminal rules](#shared-terminal-rules)); no primary-planner replay,
+  no extra grace and no mandatory Default rework: only Max's own incumbent
+  changes, and Default's slid final competitor is compared unchanged after the
+  terminal stage. Every Max sweep runs under the terminal deadline. The first sweep's non-Max-only methods formally take the
   Default work policy, but in Max that policy is the terminal deadline too; it
   differs only under `MandatoryComplete`, a Default-mode branch that runs one
   sweep.
@@ -9532,7 +9643,7 @@ terminal methods and S for the source-max state order
 | M15 | Repeated passes | Max, the whole file | After a pass that changed the file, while time remains | [M15](#m15-repeated-passes) |
 | R1 | Original-match restoration | Both modes | First in every sweep | [Original-match restoration (R1)](#original-match-restoration-r1) |
 | R1b | Strict distance completion | Both modes; strict only | After R1 | [Strict distance completion (R1b)](#strict-distance-completion-r1b) |
-| R1c | Fixed-tree boundary slide | Both modes | After R5 (Default; R1b under `ApngDefault`) or R11 (Max); again after each R13–R17 win | [Fixed-tree boundary slide (R1c)](#fixed-tree-boundary-slide-r1c) |
+| R1c | Fixed-tree boundary slide | Both modes | After R5 (Default; R1b under `ApngDefault`) or R21 (Max); again after each R13–R17 win | [Fixed-tree boundary slide (R1c)](#fixed-tree-boundary-slide-r1c) |
 | R2 | Payload/header tradeoff | Both modes | After R1b; under `ApngDefault` after R18 | [Payload/header tradeoff (R2)](#payloadheader-tradeoff-r2) |
 | R3 | Literal/length span | Both modes | After R2 | [Literal/length span (R3)](#literallength-span-r3) |
 | R4 | Joint tree and RLE | Both modes | After R3 | [Joint tree and RLE (R4)](#joint-tree-and-rle-r4) |
@@ -9552,6 +9663,7 @@ terminal methods and S for the source-max state order
 | R18 | Late tree floor | Both modes | Last in every finish, except that `ApngDefault` runs R2–R5 after it | [Late tree floor (R18)](#late-tree-floor-r18) |
 | R19 | Relaxed distance code | Both modes; relaxed only | Once, on the candidate every route has finished | [Relaxed distance code (R19)](#relaxed-distance-code-r19) |
 | R20 | Payload/header chain | Both modes | Once, after R19, on the candidate every route has finished | [Payload/header chain (R20)](#payloadheader-chain-r20) |
+| R21 | Code-length code proposals | Max's own sweeps only | After R11, when R1–R11 changed nothing in the sweep | [Code-length code proposals (R21)](#code-length-code-proposals-r21) |
 | S0 | Source-max state order | Max, `CompleteThenBounded` | Set after M3; read by later source-max starts | [S0](#s0-source-max-state-order); [method](#source-max-route) |
 
 ### Shared terminal rules
@@ -9576,19 +9688,19 @@ the [terminal sweep order](#terminal-sweep-order).
   if its codes are strictly compatible. A stored block is repriced for its new
   padding instead. If any other unchanged block cannot reuse its bits, the
   invocation yields nothing.
-- **Size class (R1b–R11).** The parsed candidate must have at most 128 blocks,
-  and the candidate's compressed size and the stream's decoded size must each
-  stay within the method's limit:
+- **Size class (R1b–R11, R21).** The parsed candidate must have at most 128
+  blocks, and the candidate's compressed size and the stream's decoded size must
+  each stay within the method's limit:
   - R1b–R5: at most 128 KiB with Default options, which covers Default, Max's
     mandatory Default floors and `MandatoryComplete`; at most 1 MiB with Max
     options, in Max's own sweeps.
-  - R6–R11: at most 1 MiB always, including R6–R9 on Max's complete Default and
-    APNG Default endpoints, which run with Default options.
+  - R6–R11 and R21: at most 1 MiB always, including R6–R9 on Max's complete
+    Default and APNG Default endpoints, which run with Default options.
   - R1c and R13–R17 have no size or block limit: they are linear and parse one
     candidate, so they cost no more than a replay round (code comment).
-- **Start.** R1b–R11 start only under [G0](#g0-timed-route-start). R1c and
-  R13–R17 are linear finalization and may start until the hard stop. Mandatory
-  work checks neither.
+- **Start.** R1b–R11 and R21 start only under [G0](#g0-timed-route-start). R1c
+  and R13–R17 are linear finalization and may start until the hard stop.
+  Mandatory work checks neither.
 - **Stop.** Each method polls its stop. When the stop arrives partway through,
   blocks already re-planned keep their new plans, the rest keep their current
   encoding, and the complete result still competes.
@@ -9602,32 +9714,33 @@ the [terminal sweep order](#terminal-sweep-order).
 - **Budgets.** Each invocation builds fresh work and price budgets, shared by
   all of that invocation's blocks. A budget given "per stream" in a method entry
   is therefore per invocation, and each R12 sweep starts with full budgets.
-- **Repeated searches (R6–R11).** Max runs R6–R11 on the same blocks many
-  times: in each R12 sweep, on its Default endpoints, in each lineage's finish
-  and on the candidates M14 closes. It keeps one memo per stream, shared by its
-  threads, of the block searches that ran to their end and found nothing: no
-  stop, no refused charge, and work and prices left. R7–R11 read only the block
-  (tokens, decoded bytes, source boundaries and type, alignment and strictness)
-  and its parent's encoding, so the same search of the same input is skipped.
+- **Repeated searches (R6–R11, R21).** Max runs R6–R11 and R21 on the same
+  blocks many times: in each R12 sweep, on its Default endpoints, in each
+  lineage's finish and on the candidates M14 closes. It keeps one memo per
+  stream, shared by its threads, of the block searches that ran to their end and
+  found nothing: no stop, no refused charge, and work and prices left. R7–R11
+  and R21 read only the block (tokens, decoded bytes, source boundaries and
+  type, alignment and strictness) and its parent's encoding, so the same search
+  of the same input is skipped.
   R6 reads only the block and must beat the parent's bits, so a search that
   found nothing against one parent also answers every parent with no more bits.
   A skipped search is charged the work and prices it spent, and is skipped only
   while strictly more remain, so every later block sees the allowance a search
   would have left and no output changes. The key holds a 128-bit fingerprint, so
   a collision can only skip a search, never change a stream. Default runs none
-  of R6–R11 and keeps no memo
+  of R6–R11 and R21 and keeps no memo
   ([measured](benchmark-miss-regression-audit.md#max-search-memo-28-november)).
-- **Kept candidates.** In Max's own finish, a win by R1 or R1b–R11, the methods
-  that need G0, keeps the replaced candidate for M14's sweep closes. R1c and
-  R13–R17 keep nothing.
+- **Kept candidates.** In Max's own finish, a win by R1, R1b–R11 or R21, the
+  methods that need G0, keeps the replaced candidate for M14's sweep closes. R1c
+  and R13–R17 keep nothing.
 - **Mandatory floors.** Max's mandatory Default floors run R1 and R1b–R5 as
   mandatory work, with no G0 test and no stop. Default's own finish (R1c,
   R13–R18) runs the same way but yields only a final competitor
   ([Floors and the Max guarantee](#floors-and-the-max-guarantee)). R6–R9 then
   strengthen the complete endpoint only within the Max allowance: they need G0
   and stop at the primary deadline's hard stop, or at the route window's end
-  when the bounded phase builds that endpoint. R10 and R11 never run there. The
-  Max-only methods therefore add no mandatory work and no time beyond the
+  when the bounded phase builds that endpoint. R10, R11 and R21 never run there.
+  The Max-only methods therefore add no mandatory work and no time beyond the
   allowance. Under `MandatoryComplete`, R1 and Default's sweep through R17 are
   mandatory too, but R18 stays timed.
 
@@ -11190,7 +11303,7 @@ explains its part.
 | deft4j-derived source route (M1) | [`src/deflate/source_recode.rs`](../src/deflate/source_recode.rs) |
 | Original-match restoration (R1) | [`src/deflate/restore.rs`](../src/deflate/restore.rs) |
 | Fixed-tree boundary slide (R1c) | [`src/deflate/slide.rs`](../src/deflate/slide.rs) |
-| Joint tree and RLE (R4) | [`src/deflate/joint.rs`](../src/deflate/joint.rs) |
+| Joint tree and RLE (R4) and code-length code proposals (R21) | [`src/deflate/joint.rs`](../src/deflate/joint.rs) |
 | Symbol set removal (R5) | [`src/deflate/symbol_set.rs`](../src/deflate/symbol_set.rs) |
 | Distance-alphabet ladder (R13) | [`src/deflate/distance_band.rs`](../src/deflate/distance_band.rs) |
 | Shared index sorting for code off the hot paths | [`src/sort.rs`](../src/sort.rs) |

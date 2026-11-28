@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Andrew C.E. Dent <https://github.com/ace-dent>
 
-//! One stream's memo of the Max-only block searches (R6–R11) that found
-//! nothing.
+//! One stream's memo of the Max-only block searches (R6–R11 and R21) that
+//! found nothing.
 //!
 //! Max runs these searches on the same blocks many times: in each repeated
 //! sweep (R12), on its Default endpoints, in each lineage's finish and on the
 //! candidates its wins replaced. R6 reads only the block, and a parent with
-//! fewer bits only raises the bar it must beat; R7–R11 read the block and its
-//! parent's encoding. A search that ran to its end and found nothing therefore
-//! finds nothing again on the same input. The memo answers it without
+//! fewer bits only raises the bar it must beat; R7–R11 and R21 read the block
+//! and its parent's encoding. A search that ran to its end and found nothing
+//! therefore finds nothing again on the same input. The memo answers it without
 //! searching, and the caller charges the work and prices the search spent, so
 //! the blocks after it see the same allowance and no output changes.
 
@@ -22,8 +22,8 @@ use crate::deflate::model::{DynamicPlan, ParsedBlock, SourceBlockType, Token};
 /// Most searches one stream's memo records; later searches still run, unrecorded.
 const MAX_SEARCHES: usize = 1 << 15;
 
-/// One stream's record of R6–R11 block searches that found nothing, shared
-/// by Max's threads.
+/// One stream's record of R6–R11 and R21 block searches that found nothing,
+/// shared by Max's threads.
 #[derive(Default)]
 pub(crate) struct TerminalSearchMemo {
     searches: Mutex<HashMap<SearchKey, EmptySearch, BuildHasherDefault<KeyHasher>>>,
@@ -80,7 +80,8 @@ pub(super) enum SearchReads {
     /// R6: the tokens, decoded bytes, source boundaries and type. It compares
     /// the parent's bits instead ([`TerminalSearchMemo::empty_search`]).
     Block,
-    /// R7–R9: the symbol counts and the parent's code lengths, header and bits.
+    /// R7–R9 and R21: the symbol counts and the parent's code lengths, header
+    /// and bits.
     CountsAndParent,
     /// R10 and R11: the block and its parent.
     BlockAndParent,

@@ -5,7 +5,7 @@
 Status:
 
 - Proposal 1: a bounded form is implemented as R1 ([validation](permanent-match-proofs-validation.md)), restoring original matches under a completed candidate's unchanged trees.
-- Proposal 4: bounded tree-first instances are implemented in Max as R10 ([validated match-response gains](header-response-validation.md)) and R11 ([validated length-symbol-exchange gains](length-symbol-exchange-validation.md)).
+- Proposal 4: bounded tree-first instances are implemented in Max as R10 ([validated match-response gains](header-response-validation.md)) and R11 ([validated length-symbol-exchange gains](length-symbol-exchange-validation.md)). Its first decisive experiment, on 28 November 2026, led to R21, which alternates R4 with the code-length codes its plans need ([validation](code-length-proposal-validation.md)).
 - The broader response-envelope (2), neutral-exchange (3) and serialized-header-grammar (4) formulations remain unvalidated as compression improvements.
 
 The most promising change is to make original match proofs permanent, so search can try alternative spellings without losing them; this allows reversible search and better handling of alternatives whose immediate cost ties. The [earlier research memo](new-byte-saving-methods.md) holds incremental candidates and measured gains.
@@ -158,6 +158,19 @@ with a differently placed spare code has a cheaper header.
 Both are limited joint tree/spelling moves. They do not synthesize serialized
 header programs, enumerate an unrestricted response envelope or prove the
 larger formulation above.
+
+### First experiment, 28 November 2026
+
+On the small blocks of Max's own completed outputs, which no header method
+could improve, an oracle tried splits, merges, code moves and their pairs with
+certified re-spelling. It improved 24 of 147 blocks by 46 bits. Most of that
+needed no new spelling: the data lengths and the code-length code had to change
+together, which neither R4 nor R7 can do. R4 run under code-length codes
+rebuilt from the parent's run-length counts, then refined under the codes its
+plans need, found far more, and became
+[R21](../routes-and-methods.md#code-length-code-proposals-r21). The re-spelled
+moves added only 6 bits beyond it and were not implemented
+([validation](code-length-proposal-validation.md)).
 
 ### Finite, bounded search
 

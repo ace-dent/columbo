@@ -130,7 +130,7 @@ fn optimize_stream(
         crc32: parsed.crc32,
         adler32: parsed.adler32,
     };
-    // Shared by Max's threads; Default runs none of R6–R11.
+    // Shared by Max's threads; Default runs none of R6–R11 and R21.
     let search_memo = TerminalSearchMemo::default();
     let source = CandidateInput {
         compressed: original,

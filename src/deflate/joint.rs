@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Andrew C.E. Dent <https://github.com/ace-dent>
 
 //! Joint search over payload code lengths and their run-length encoding, with
-//! the code-length code held fixed.
+//! the code-length code held fixed (R4), and the same search under code-length
+//! codes proposed from the parent's run-length counts (R21).
 //!
 //! A dynamic-programming state is (next symbol position, remaining Kraft
 //! capacity, previous length). Each edge emits one code-length symbol (a
@@ -12,8 +13,10 @@
 //! previous length.
 
 use super::header::{plan_for_advertised_lengths, token_bits};
+use super::huffman::{code_length_tree_shape_is_valid, make_lengths_into, TreeBuildScratch};
 use super::model::{
-    token_extra_bits, DynamicPlan, ParsedBlock, RleToken, MAX_DYNAMIC_CODE_LENGTH_COUNT,
+    token_extra_bits, DynamicPlan, ParsedBlock, RleToken, CODE_LENGTH_ORDER,
+    MAX_DYNAMIC_CODE_LENGTH_COUNT,
 };
 use super::stop::SearchStop;
 
@@ -30,6 +33,21 @@ pub(crate) struct JointBudget {
 impl JointBudget {
     pub(crate) fn new() -> Self {
         Self { work_left: 1 << 27 }
+    }
+
+    /// R21's allowance for one terminal pass: 2^31 work units.
+    pub(crate) fn code_length_proposals() -> Self {
+        Self { work_left: 1 << 31 }
+    }
+
+    pub(crate) fn work_left(&self) -> u64 {
+        self.work_left
+    }
+
+    /// Charge the `work` that a search skipped in its place would have spent,
+    /// which the caller checked remains.
+    pub(crate) fn charge_skipped(&mut self, work: u64) {
+        self.work_left = self.work_left.saturating_sub(work);
     }
 
     fn spend(&mut self, work: u64) -> bool {
@@ -533,33 +551,46 @@ fn solve(
     Some(Solution { lengths, rle, bits })
 }
 
-pub(crate) fn plan_joint_tree_rle(
+/// The payload counts R4 assigns lengths to: the parent's HLIT literal/length
+/// counts, then its HDIST distance counts.
+fn joint_frequencies(
     block: &ParsedBlock,
-    budget: &mut JointBudget,
-    stop: &mut SearchStop<'_>,
-) -> Option<DynamicPlan> {
-    let parent = block.original_dynamic.as_ref()?;
-    // The search produces only strictly compatible codes. Sources outside
-    // that domain (possible in relaxed mode) keep their original header.
-    if !parent.has_strictly_compatible_huffman_codes() || stop.reached() {
-        return None;
-    }
+    parent: &DynamicPlan,
+) -> [u32; MAX_DYNAMIC_CODE_LENGTH_COUNT] {
     let n = parent.hlit + parent.hdist;
     let mut frequencies = [0u32; MAX_DYNAMIC_CODE_LENGTH_COUNT];
     frequencies[..parent.hlit].copy_from_slice(&block.literal_frequencies[..parent.hlit]);
     for (i, frequency) in frequencies[parent.hlit..n].iter_mut().enumerate() {
         *frequency = block.distance_frequencies.get(i).copied().unwrap_or(0);
     }
-    let fixed = 17 + 3 * parent.hclen as u64 + token_extra_bits(&block.tokens);
+    frequencies
+}
+
+/// The cheapest block below `bar` bits that R4's search finds with the
+/// code-length code `costs` sent in `hclen` entries, keeping the parent's HLIT,
+/// HDIST and tokens.
+#[allow(clippy::too_many_arguments)]
+fn plan_under_code_length_code(
+    block: &ParsedBlock,
+    parent: &DynamicPlan,
+    frequencies: &[u32],
+    costs: &[u8; 19],
+    hclen: usize,
+    bar: u64,
+    budget: &mut JointBudget,
+    stop: &mut SearchStop<'_>,
+) -> Option<DynamicPlan> {
+    let n = frequencies.len();
+    let fixed = 17 + 3 * hclen as u64 + token_extra_bits(&block.tokens);
     let solution = solve(
         &Problem {
-            frequencies: &frequencies[..n],
+            frequencies,
             split: parent.hlit,
             reserved_from: n.min(parent.hlit + 30),
-            costs: &parent.code_length_lengths,
+            costs,
             max_depth: MAX_DEPTH,
         },
-        block.original?.len.checked_sub(fixed)?,
+        bar.checked_sub(fixed)?,
         budget,
         stop,
     )?;
@@ -569,11 +600,11 @@ pub(crate) fn plan_joint_tree_rle(
     let mut plan = DynamicPlan {
         literal_lengths: lengths,
         distance_lengths,
-        code_length_lengths: parent.code_length_lengths,
+        code_length_lengths: *costs,
         rle: solution.rle,
         hlit: parent.hlit,
         hdist: parent.hdist,
-        hclen: parent.hclen,
+        hclen,
         bits: fixed + solution.bits,
     };
     if !plan.has_strictly_compatible_huffman_codes() {
@@ -592,6 +623,197 @@ pub(crate) fn plan_joint_tree_rle(
         }
     }
     Some(plan)
+}
+
+pub(crate) fn plan_joint_tree_rle(
+    block: &ParsedBlock,
+    budget: &mut JointBudget,
+    stop: &mut SearchStop<'_>,
+) -> Option<DynamicPlan> {
+    let parent = block.original_dynamic.as_ref()?;
+    // The search produces only strictly compatible codes. Sources outside
+    // that domain (possible in relaxed mode) keep their original header.
+    if !parent.has_strictly_compatible_huffman_codes() || stop.reached() {
+        return None;
+    }
+    let frequencies = joint_frequencies(block, parent);
+    plan_under_code_length_code(
+        block,
+        parent,
+        &frequencies[..parent.hlit + parent.hdist],
+        &parent.code_length_lengths,
+        parent.hclen,
+        block.original?.len,
+        budget,
+        stop,
+    )
+}
+
+/// One block's R21 search: R4's inputs, and the code-length codes solved so
+/// far, each with the highest bar it was solved below and whether that solve
+/// found a plan.
+struct ProposalSearch<'a> {
+    block: &'a ParsedBlock,
+    parent: &'a DynamicPlan,
+    frequencies: &'a [u32],
+    codes: Vec<SolvedCode>,
+}
+
+struct SolvedCode {
+    costs: [u8; 19],
+    hclen: usize,
+    bar: u64,
+    found: bool,
+}
+
+impl ProposalSearch<'_> {
+    /// R4's search under `costs` sent in `hclen` entries, below `bar`, unless
+    /// it cannot find a plan not explored already: a code that found one
+    /// finds the same plan again, whose refinements were tried, and one that
+    /// found none below a bar at least as high finds none again.
+    fn solve(
+        &mut self,
+        costs: &[u8; 19],
+        hclen: usize,
+        bar: u64,
+        budget: &mut JointBudget,
+        stop: &mut SearchStop<'_>,
+    ) -> Option<DynamicPlan> {
+        let at = self
+            .codes
+            .iter()
+            .position(|code| code.hclen == hclen && code.costs == *costs);
+        let at = match at {
+            Some(at) if self.codes[at].found || self.codes[at].bar >= bar => return None,
+            Some(at) => at,
+            None => {
+                self.codes.try_reserve(1).ok()?;
+                self.codes.push(SolvedCode {
+                    costs: *costs,
+                    hclen,
+                    bar,
+                    found: false,
+                });
+                self.codes.len() - 1
+            }
+        };
+        let plan = plan_under_code_length_code(
+            self.block,
+            self.parent,
+            self.frequencies,
+            costs,
+            hclen,
+            bar,
+            budget,
+            stop,
+        );
+        let code = &mut self.codes[at];
+        code.bar = bar;
+        code.found = plan.is_some();
+        plan
+    }
+}
+
+/// R21: R4's search under code-length codes proposed from the incumbent's
+/// run-length counts. R4 is exact for one code-length code, the parent's, so
+/// it never pays for lengths that only a different code-length code makes
+/// cheap. For each code length that the incumbent's run-length encoding
+/// spells, two kinds of code are proposed, each the variant-0 Huffman code
+/// (at most 7 bits) of the incumbent's run-length counts:
+///
+/// - with that length's count removed, so the length can be given up;
+/// - with that count moved to the next shorter, and then the next longer,
+///   length.
+///
+/// R4 runs under each proposal for any block below the parent's bits plus its
+/// header, since a proposal only approximates the code its plan needs, and the
+/// plan it finds is refined: R4 runs again under that plan's code-length code,
+/// below its bits, while it finds one. A round's best refined plan below the
+/// incumbent becomes the incumbent, and rounds repeat while one improves. A
+/// code already solved is solved again only below a higher bar after it found
+/// nothing.
+pub(crate) fn plan_code_length_proposals(
+    block: &ParsedBlock,
+    budget: &mut JointBudget,
+    stop: &mut SearchStop<'_>,
+) -> Option<DynamicPlan> {
+    let parent = block.original_dynamic.as_ref()?;
+    if !parent.has_strictly_compatible_huffman_codes() || stop.reached() {
+        return None;
+    }
+    let original = block.original?.len;
+    let header = original.checked_sub(token_bits(
+        &block.tokens,
+        &parent.literal_lengths,
+        &parent.distance_lengths,
+    )?)?;
+    let start_bar = original + header;
+    let frequencies = joint_frequencies(block, parent);
+    let frequencies = &frequencies[..parent.hlit + parent.hdist];
+    let mut scratch = TreeBuildScratch::default();
+    let mut search = ProposalSearch {
+        block,
+        parent,
+        frequencies,
+        codes: Vec::new(),
+    };
+    let mut bar = original;
+    let mut best: Option<DynamicPlan> = None;
+    loop {
+        let mut counts = [0_u32; 19];
+        for token in &best.as_ref().unwrap_or(parent).rle {
+            counts[usize::from(token.symbol)] += 1;
+        }
+        let mut round: Option<DynamicPlan> = None;
+        for length in 1..16 {
+            if counts[length] == 0 {
+                continue;
+            }
+            for neighbor in [None, Some(length - 1), Some(length + 1)] {
+                if neighbor.is_some_and(|neighbor| !(1..16).contains(&neighbor)) {
+                    continue;
+                }
+                if budget.work_left == 0 || stop.reached() {
+                    return round.or(best);
+                }
+                let mut proposed = counts;
+                proposed[length] = 0;
+                if let Some(neighbor) = neighbor {
+                    proposed[neighbor] += counts[length];
+                }
+                let mut costs = [0_u8; 19];
+                make_lengths_into(&proposed, &mut costs, 7, 0, &mut scratch);
+                // A single remaining length has an incomplete code.
+                if !code_length_tree_shape_is_valid(&costs) {
+                    continue;
+                }
+                let hclen = (4..=19)
+                    .rev()
+                    .find(|&hclen| costs[CODE_LENGTH_ORDER[hclen - 1]] != 0)
+                    .unwrap_or(4);
+                let Some(mut plan) = search.solve(&costs, hclen, start_bar, budget, stop) else {
+                    continue;
+                };
+                while let Some(refined) = search.solve(
+                    &plan.code_length_lengths,
+                    plan.hclen,
+                    plan.bits,
+                    budget,
+                    stop,
+                ) {
+                    plan = refined;
+                }
+                if plan.bits < round.as_ref().map_or(bar, |round| round.bits) {
+                    round = Some(plan);
+                }
+            }
+        }
+        let Some(round) = round else {
+            return best;
+        };
+        bar = round.bits;
+        best = Some(round);
+    }
 }
 
 #[cfg(test)]

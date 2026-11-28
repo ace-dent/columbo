@@ -599,8 +599,8 @@ struct CandidateInput<'a> {
     meaningful_bits: u64,
     decoded_limit: u64,
     identity: StreamIdentity,
-    /// The stream's memo of R6–R11 block searches that found nothing; `None`
-    /// for a rewrite's input, which only builds candidates.
+    /// The stream's memo of R6–R11 and R21 block searches that found nothing;
+    /// `None` for a rewrite's input, which only builds candidates.
     search_memo: Option<&'a TerminalSearchMemo>,
 }
 

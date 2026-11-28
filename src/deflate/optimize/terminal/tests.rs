@@ -1436,7 +1436,8 @@ fn terminal_parse_cache_reuses_only_identical_validated_bytes() {
 #[test]
 fn search_memo_skips_only_repeats_of_max_searches_that_found_nothing() {
     use crate::deflate::header::test_support::{
-        coupled_swap_test_stream, header_response_test_stream, length_exchange_test_stream,
+        code_length_proposal_test_stream, coupled_swap_test_stream, header_response_test_stream,
+        length_exchange_test_stream,
     };
 
     let mut blocks = vec![
@@ -1450,6 +1451,7 @@ fn search_memo_skips_only_repeats_of_max_searches_that_found_nothing() {
         coupled_swap_test_stream(),
         header_response_test_stream(),
         length_exchange_test_stream(),
+        code_length_proposal_test_stream(),
     ] {
         blocks.extend(parse_stream(&stream, 1 << 16).unwrap().blocks);
     }
@@ -1460,6 +1462,7 @@ fn search_memo_skips_only_repeats_of_max_searches_that_found_nothing() {
         TerminalHeaderSearch::CoupledLengthSwaps,
         TerminalHeaderSearch::HeaderResponse,
         TerminalHeaderSearch::LengthExchange,
+        TerminalHeaderSearch::CodeLengthProposals,
     ];
     let left = |budget: &TerminalSearchBudget, search| {
         let allowance = budget.max_allowance(search).unwrap();
@@ -1549,7 +1552,7 @@ fn search_memo_reuses_only_searches_that_ran_to_their_end_with_more_left() {
     assert!(allowance(101, 4, 0).covers(spent, true));
     assert!(!allowance(100, 4, 0).covers(spent, true));
     assert!(!allowance(101, 3, 0).covers(spent, true));
-    // R7 counts no prices.
+    // R7 and R21 count no prices.
     assert!(allowance(101, 0, 0).covers(spent, false));
 
     let before = allowance(1000, 10, 2);

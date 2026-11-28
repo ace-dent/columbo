@@ -752,3 +752,64 @@ fn specialized_search_matches_per_edge_reference() {
     }
     assert!(cut_off > 50);
 }
+
+#[test]
+fn code_length_proposals_improve_a_completed_max_parent_that_r4_cannot() {
+    use crate::deflate::bitstream::BitWriter;
+    use crate::deflate::block::emit_block;
+    use crate::deflate::header::test_support::code_length_proposal_test_stream;
+    use crate::deflate::model::{same_tokens, PlannedBlock, Representation};
+    use crate::deflate::parse::parse_stream;
+
+    let stream = code_length_proposal_test_stream();
+    let block = parse_stream(&stream, 1 << 16).unwrap().blocks.remove(0);
+    let parent = block.original_dynamic.clone().unwrap();
+    let never = || SearchStop::never();
+    assert!(plan_joint_tree_rle(&block, &mut JointBudget::new(), &mut never()).is_none());
+    let plan = plan_code_length_proposals(
+        &block,
+        &mut JointBudget::code_length_proposals(),
+        &mut never(),
+    )
+    .unwrap();
+    assert!(plan.bits < block.original.unwrap().len);
+    assert!(plan.has_strictly_compatible_huffman_codes());
+    assert_eq!((plan.hlit, plan.hdist), (parent.hlit, parent.hdist));
+
+    // The plan emits in exactly its bits and decodes to the same tokens.
+    let planned = PlannedBlock {
+        tokens: block.tokens.clone(),
+        plain: block.plain.clone(),
+        bits: plan.bits,
+        representation: Representation::Dynamic(plan.clone()),
+        source_type: block.source_type,
+    };
+    let mut writer = BitWriter::default();
+    emit_block(&mut writer, &[], &planned, true).unwrap();
+    let improved = parse_stream(&writer.into_bytes(), 1 << 16)
+        .unwrap()
+        .blocks
+        .remove(0);
+    assert_eq!(improved.original.unwrap().len, plan.bits);
+    assert_eq!(improved.plain, block.plain);
+    assert!(same_tokens(&improved.tokens, &block.tokens));
+
+    // Its rounds stop at a fixed point: a rerun on the result finds nothing.
+    assert!(plan_code_length_proposals(
+        &improved,
+        &mut JointBudget::code_length_proposals(),
+        &mut never(),
+    )
+    .is_none());
+
+    // A stop or an empty allowance ends the search with nothing.
+    assert!(plan_code_length_proposals(
+        &block,
+        &mut JointBudget::code_length_proposals(),
+        &mut SearchStop::always(),
+    )
+    .is_none());
+    let mut empty = JointBudget::code_length_proposals();
+    empty.charge_skipped(u64::MAX);
+    assert!(plan_code_length_proposals(&block, &mut empty, &mut never()).is_none());
+}

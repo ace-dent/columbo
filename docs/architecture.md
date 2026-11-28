@@ -53,12 +53,12 @@ never skips validation or produces partial output.
 | `stream` | Plan block merges, splits, and boundary changes. The parent holds the planner's entry points and shared floors; `grouping` builds greedy, bounded, and collected layouts, `sequential_walk` walks source blocks with adjacent merges, `source_split` and `adaptive_split` split source blocks, `entropy_scout` proposes entropy-state cuts, `boundary_graph` runs the source-aligned floor and the global boundary graph, `selected_plan` reseats and cleans up a selected plan, `compact_split` is the compact split floor (M10c, M10d), and `routes` holds the whole-stream routes (M2, D1, D2, M11, and the terminal merge). `alphabet` finds alphabet-support cuts (R6), `entropy_cut` cuts blocks where their symbol statistics change (R15), and `merge` merges neighbors after the finish (R16) and at the boundaries of joined streams. |
 | `source_recode` | Run the deft4j-derived source-order recoding and merge route. |
 | `restore` | Restore original match choices after other routes settle (R1). |
-| `joint` | Search payload code lengths and header run-length encoding together (R4). |
+| `joint` | Search payload code lengths and header run-length encoding together under one code-length code (R4), and under code-length codes proposed from the parent's run-length counts (R21). |
 | `symbol_set` | Price removal of small sets of payload symbols (R5). |
 | `slide` | Slide block boundaries under the transmitted Huffman trees (R1c). |
 | `distance_band` | Collapse a block's distance alphabet to a kept set of distance symbols (R13). |
 | `stop` | Apply shared deadlines, grace periods, and cooperative cancellation. |
-| `optimize` | Build, schedule, and compare complete candidates, as described above. `schedule` runs the phases, `gates` holds the route gates, `default_floor` builds the complete Default floor, `bounded` runs the bounded phase, `source_routes` builds M1, M2, D4, and source max, `compact_split` holds M10c and M10d, `proven_feedback` holds D1, D2, and M3, `tree_floor` holds the terminal tree floors, and `terminal` runs the terminal sweep (R1 to R17), with `terminal/memo` keeping Max's record of the R6–R11 block searches that found nothing. |
+| `optimize` | Build, schedule, and compare complete candidates, as described above. `schedule` runs the phases, `gates` holds the route gates, `default_floor` builds the complete Default floor, `bounded` runs the bounded phase, `source_routes` builds M1, M2, D4, and source max, `compact_split` holds M10c and M10d, `proven_feedback` holds D1, D2, and M3, `tree_floor` holds the terminal tree floors, and `terminal` runs the terminal sweep (R1 to R17), with `terminal/memo` keeping Max's record of the R6–R11 and R21 block searches that found nothing. |
 
 The engine never discovers new LZ77 matches. Keep source-proof checks, fallible
 allocation, work limits, exact candidate pricing, and tie order visible when
@@ -97,8 +97,8 @@ Code comments and the route documentation rely on these project terms.
 - **Proven submatch**: a shorter match at an existing match's distance, inside
   that match's decoded interval; the source match proves those bytes repeat.
 - **Sweep**: one ordered pass of the terminal methods over the incumbent: R1,
-  R1b in strict mode, R2–R5, R6–R11 in Max only, the fixed-tree boundary slide
-  (R1c), then R13–R15. Max repeats the sweep (R12) while it improves and time
+  R1b in strict mode, R2–R5, R6–R11 and R21 in Max only, the fixed-tree
+  boundary slide (R1c), then R13–R15. Max repeats the sweep (R12) while it improves and time
   remains. R16 and R17 follow the settled sweeps, and the late tree floor (R18)
   ends the finish; Default then fits headers once more (R2–R5) if the stream
   changed after the sweep's fit. In relaxed mode the relaxed distance code (R19) then runs
