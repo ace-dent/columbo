@@ -1791,7 +1791,10 @@ against deft4j. Its measured effects:
   [Floors and the Max guarantee](#floors-and-the-max-guarantee) the share's
   DeflOpt result.
 - **Max-only terminal methods:** R6–R11 each won a few dozen bytes at most on
-  frozen Max parents; each method's entry gives its result.
+  frozen Max parents; each method's entry gives its result. Skipped together on
+  the 836 deft4j rows that complete in Max, they leave 14 files 18 bytes larger
+  and none smaller, and every method but R8 saves a byte or more there
+  ([28 November audit](benchmark-miss-regression-audit.md#max-search-memo-28-november)).
 - **Closes:** M14 made 2 of 369 early-finishing timed deft4j rows smaller and
   none larger
   ([replaced candidates](benchmark-miss-regression-audit.md#replaced-candidates-25-october)).
@@ -9428,7 +9431,9 @@ added since, such as R10, R11 and R13–R18, were not part of it.
   bytes and fewer meaningful bits), and only while G0 allows on the terminal
   deadline, which is the full allowance under a G0t share.
 - **Bounds:** no round cap; each rerun method keeps its usual per-invocation
-  bounds; no primary-planner replay, no extra grace and no mandatory Default
+  bounds, and an R6–R11 block search that already found nothing on the same
+  input is answered from the stream's memo
+  ([Shared terminal rules](#shared-terminal-rules)); no primary-planner replay, no extra grace and no mandatory Default
   rework: only Max's own incumbent changes, and Default's slid final competitor
   is compared unchanged after the terminal stage. Every Max sweep runs under the
   terminal deadline. The first sweep's non-Max-only methods formally take the
@@ -9597,6 +9602,21 @@ the [terminal sweep order](#terminal-sweep-order).
 - **Budgets.** Each invocation builds fresh work and price budgets, shared by
   all of that invocation's blocks. A budget given "per stream" in a method entry
   is therefore per invocation, and each R12 sweep starts with full budgets.
+- **Repeated searches (R6–R11).** Max runs R6–R11 on the same blocks many
+  times: in each R12 sweep, on its Default endpoints, in each lineage's finish
+  and on the candidates M14 closes. It keeps one memo per stream, shared by its
+  threads, of the block searches that ran to their end and found nothing: no
+  stop, no refused charge, and work and prices left. R7–R11 read only the block
+  (tokens, decoded bytes, source boundaries and type, alignment and strictness)
+  and its parent's encoding, so the same search of the same input is skipped.
+  R6 reads only the block and must beat the parent's bits, so a search that
+  found nothing against one parent also answers every parent with no more bits.
+  A skipped search is charged the work and prices it spent, and is skipped only
+  while strictly more remain, so every later block sees the allowance a search
+  would have left and no output changes. The key holds a 128-bit fingerprint, so
+  a collision can only skip a search, never change a stream. Default runs none
+  of R6–R11 and keeps no memo
+  ([measured](benchmark-miss-regression-audit.md#max-search-memo-28-november)).
 - **Kept candidates.** In Max's own finish, a win by R1 or R1b–R11, the methods
   that need G0, keeps the replaced candidate for M14's sweep closes. R1c and
   R13–R17 keep nothing.

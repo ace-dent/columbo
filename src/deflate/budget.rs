@@ -11,6 +11,9 @@
 pub(crate) struct WorkBudget<const EXHAUSTING: bool = false> {
     pub(crate) work_left: usize,
     pub(crate) prices_left: usize,
+    /// Charges [`WorkBudget::spend`] refused so far. A search that had one
+    /// stopped short of its full work.
+    pub(crate) failed_charges: usize,
 }
 
 /// A [`WorkBudget`] that an overspend empties.
@@ -21,6 +24,7 @@ impl WorkBudget {
         Self {
             work_left,
             prices_left,
+            failed_charges: 0,
         }
     }
 }
@@ -30,6 +34,7 @@ impl ExhaustingBudget {
         Self {
             work_left,
             prices_left,
+            failed_charges: 0,
         }
     }
 }
@@ -43,11 +48,19 @@ impl<const EXHAUSTING: bool> WorkBudget<EXHAUSTING> {
                 Some(())
             }
             None => {
+                self.failed_charges = self.failed_charges.saturating_add(1);
                 if EXHAUSTING {
                     self.work_left = 0;
                 }
                 None
             }
         }
+    }
+
+    /// Charge the `work` and `prices` that a search skipped in its place would
+    /// have spent, which the caller checked remain.
+    pub(crate) fn charge_skipped(&mut self, work: usize, prices: usize) {
+        self.work_left = self.work_left.saturating_sub(work);
+        self.prices_left = self.prices_left.saturating_sub(prices);
     }
 }

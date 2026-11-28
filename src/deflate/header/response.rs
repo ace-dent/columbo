@@ -315,6 +315,11 @@ fn proposals(
 /// fixed and re-spell every match under them; the tree is not rebuilt from the
 /// new frequencies. Neither the swap nor the re-spelling needs to improve on
 /// its own: only an exactly priced complete block may replace the parent.
+/// Whether `block` is small enough for R10 and R11 to search it.
+pub(crate) fn response_block_in_class(block: &ParsedBlock) -> bool {
+    block.plain.len() <= MAX_PLAIN && block.tokens.len() <= MAX_TOKENS
+}
+
 pub(crate) fn plan_header_response(
     block: &ParsedBlock,
     strict: bool,
@@ -324,8 +329,7 @@ pub(crate) fn plan_header_response(
     if stop.reached()
         || budget.prices_left == 0
         || budget.work_left == 0
-        || block.plain.len() > MAX_PLAIN
-        || block.tokens.len() > MAX_TOKENS
+        || !response_block_in_class(block)
     {
         return None;
     }

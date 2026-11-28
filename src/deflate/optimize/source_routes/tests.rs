@@ -50,6 +50,7 @@ fn changed_narrow_parent_continues_after_a_source_improvement() {
             crc32: 0,
             adler32: 0,
         },
+        search_memo: None,
     };
     let narrow = comparison_candidate(10, 80, 1);
 
@@ -87,6 +88,7 @@ fn no_split_replay_requires_a_new_parent_state() {
             crc32: 0,
             adler32: 0,
         },
+        search_memo: None,
     };
     let mut candidate = comparison_candidate(1, 7, 1);
 

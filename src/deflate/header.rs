@@ -52,7 +52,7 @@ use plan_cache::{
     HeaderPlanStore, HEADER_PLAN_STORE,
 };
 pub(crate) use plan_cache::{HeaderPlanCache, PackedDynamicPlan};
-pub(crate) use response::{plan_header_response, plan_length_exchange};
+pub(crate) use response::{plan_header_response, plan_length_exchange, response_block_in_class};
 use rle_rewrite::{
     consider_columbo_deflopt_local_rewrite, consider_deft4j_pruned_header,
     rewrite_rle_deflopt_local_into, LocalRewriteSteps,

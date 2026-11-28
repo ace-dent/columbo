@@ -84,7 +84,7 @@ use source_routes::{
 use terminal::{
     improve_with_closing_header_fit, improve_with_final_header_fit,
     improve_with_terminal_searches_noting_fit, refine_with_payload_header_chain,
-    refine_with_relaxed_distance_codes, TerminalParseCache,
+    refine_with_relaxed_distance_codes, TerminalParseCache, TerminalSearchMemo,
 };
 use tree_floor::{improve_with_terminal_tree_floors, refine_with_compact_balanced_tree_floor};
 
@@ -599,6 +599,9 @@ struct CandidateInput<'a> {
     meaningful_bits: u64,
     decoded_limit: u64,
     identity: StreamIdentity,
+    /// The stream's memo of R6–R11 block searches that found nothing; `None`
+    /// for a rewrite's input, which only builds candidates.
+    search_memo: Option<&'a TerminalSearchMemo>,
 }
 
 /// Borrow a validated rewrite in the same shape as the original source.
@@ -616,6 +619,7 @@ fn rewritten_input<'a>(
         meaningful_bits: candidate.bits,
         decoded_limit,
         identity,
+        search_memo: None,
     }
 }
 

@@ -52,8 +52,8 @@ use super::{
     BoundedPngMaxPolicy, BoundedRoutes, Candidate, CandidateInput, CompactSplitSeed,
     CompleteDefaultFloor, ContinuationSourceMax, DefaultEndpoint, DefaultFloor, DefaultFloorWork,
     HeaderFit, RawInfo, RawOptimization, ReplayPlanner, StreamIdentity, TerminalParseCache,
-    TerminalShare, COMPACT_SPLIT_FLOOR_MAX_COMPRESSED, DEFAULT_RAW_REPLAY_LIMIT,
-    MAX_RAW_REPLAY_LIMIT, WEAK_DEFT4J_GAIN_BASIS_POINTS,
+    TerminalSearchMemo, TerminalShare, COMPACT_SPLIT_FLOOR_MAX_COMPRESSED,
+    DEFAULT_RAW_REPLAY_LIMIT, MAX_RAW_REPLAY_LIMIT, WEAK_DEFT4J_GAIN_BASIS_POINTS,
 };
 use crate::deflate::block::release_thread_block_plans;
 use crate::deflate::header::{balanced_tree_opportunities, BalancedTreeOpportunities};
@@ -130,12 +130,15 @@ fn optimize_stream(
         crc32: parsed.crc32,
         adler32: parsed.adler32,
     };
+    // Shared by Max's threads; Default runs none of R6–R11.
+    let search_memo = TerminalSearchMemo::default();
     let source = CandidateInput {
         compressed: original,
         blocks: &blocks,
         meaningful_bits: parsed.meaningful_bits,
         decoded_limit,
         identity,
+        search_memo: options.exhaustive.then_some(&search_memo),
     };
     let context = RouteContext {
         source,

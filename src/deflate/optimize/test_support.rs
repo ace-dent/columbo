@@ -29,6 +29,7 @@ pub(super) fn refine_with_terminal_header_search(
         identity,
         stop,
         &mut TerminalParseCache::default(),
+        None,
     )
 }
 

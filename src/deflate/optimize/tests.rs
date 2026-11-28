@@ -261,6 +261,7 @@ fn candidate_replacement_is_byte_first_strict_and_stable_on_ties() {
             crc32: 0,
             adler32: 0,
         },
+        search_memo: None,
     };
     assert!(comparison_candidate(1, 8, 9).is_strictly_smaller_than_source(source));
     assert!(!comparison_candidate(2, 7, 10).is_strictly_smaller_than_source(source));
@@ -408,6 +409,7 @@ fn smoothed_tree_finish_follows_the_terminal_searches() {
         meaningful_bits: parsed.meaningful_bits,
         decoded_limit: 1 << 20,
         identity,
+        search_memo: None,
     };
     let options = Options::default();
     let deadline = deadline_with_grace(Instant::now(), Duration::MAX);
@@ -532,6 +534,7 @@ fn terminal_merges_follow_the_settled_finish() {
         meaningful_bits: parsed.meaningful_bits,
         decoded_limit: 1 << 20,
         identity,
+        search_memo: None,
     };
     let deadline = deadline_with_grace(Instant::now(), Duration::MAX);
     let progress = Progress::begin(
@@ -1441,6 +1444,7 @@ fn source_max_replays_keep_each_replaced_parent() {
             crc32: parsed.crc32,
             adler32: parsed.adler32,
         },
+        search_memo: None,
     };
     let fixed_seed = || {
         parsed
@@ -1790,6 +1794,7 @@ fn bounded_generic_routes_preserve_complete_candidates() {
         meaningful_bits: parsed.meaningful_bits,
         decoded_limit: 1,
         identity,
+        search_memo: None,
     };
     let deadline = deadline_with_grace(Instant::now(), Duration::MAX);
     let progress = Progress::begin(
@@ -1882,6 +1887,7 @@ fn complete_png_floor_reuses_the_full_default_route_sequence() {
             crc32: parsed.crc32,
             adler32: parsed.adler32,
         },
+        search_memo: None,
     };
     let options = Options {
         exhaustive: true,
@@ -2018,6 +2024,7 @@ fn apng_max_endpoint_keeps_default_source_topology() {
             crc32: parsed.crc32,
             adler32: parsed.adler32,
         },
+        search_memo: None,
     };
     let options = Options {
         exhaustive: true,
@@ -2292,6 +2299,7 @@ fn default_sweep_finishes_with_the_distance_ladder() {
         meaningful_bits: parsed.meaningful_bits,
         decoded_limit: 1 << 20,
         identity,
+        search_memo: None,
     };
     let parent = Candidate {
         data: input.clone(),

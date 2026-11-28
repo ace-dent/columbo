@@ -406,6 +406,7 @@ fn compact_max_scheduling_follows_dependency_topology() {
         meaningful_bits: 1,
         decoded_limit: 2,
         identity,
+        search_memo: None,
     };
     assert!(compact_parallel_source_max_work_class(one_block_source));
     assert!(compact_complementary_source_max_is_cheap(one_block_source));
@@ -422,6 +423,7 @@ fn compact_max_scheduling_follows_dependency_topology() {
         meaningful_bits: 1,
         decoded_limit: 2,
         identity,
+        search_memo: None,
     };
     assert!(!compact_parallel_source_max_work_class(two_block_source));
     assert!(compact_complementary_source_max_is_cheap(two_block_source));
@@ -447,6 +449,7 @@ fn compact_max_scheduling_follows_dependency_topology() {
         meaningful_bits: 1,
         decoded_limit: 2,
         identity,
+        search_memo: None,
     };
     assert!(!compact_complementary_source_max_is_cheap(
         large_token_source
@@ -540,6 +543,7 @@ fn compact_max_scheduling_follows_dependency_topology() {
         meaningful_bits: 1,
         decoded_limit: 2,
         identity,
+        search_memo: None,
     };
     assert!(compact_single_source_route_work_class(
         single_route_token_source
@@ -559,6 +563,7 @@ fn compact_max_scheduling_follows_dependency_topology() {
         meaningful_bits: 1,
         decoded_limit: 2,
         identity,
+        search_memo: None,
     };
     assert!(!compact_single_source_route_work_class(
         oversized_token_source

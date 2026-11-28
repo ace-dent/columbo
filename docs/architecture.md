@@ -58,7 +58,7 @@ never skips validation or produces partial output.
 | `slide` | Slide block boundaries under the transmitted Huffman trees (R1c). |
 | `distance_band` | Collapse a block's distance alphabet to a kept set of distance symbols (R13). |
 | `stop` | Apply shared deadlines, grace periods, and cooperative cancellation. |
-| `optimize` | Build, schedule, and compare complete candidates, as described above. `schedule` runs the phases, `gates` holds the route gates, `default_floor` builds the complete Default floor, `bounded` runs the bounded phase, `source_routes` builds M1, M2, D4, and source max, `compact_split` holds M10c and M10d, `proven_feedback` holds D1, D2, and M3, `tree_floor` holds the terminal tree floors, and `terminal` runs the terminal sweep (R1 to R17). |
+| `optimize` | Build, schedule, and compare complete candidates, as described above. `schedule` runs the phases, `gates` holds the route gates, `default_floor` builds the complete Default floor, `bounded` runs the bounded phase, `source_routes` builds M1, M2, D4, and source max, `compact_split` holds M10c and M10d, `proven_feedback` holds D1, D2, and M3, `tree_floor` holds the terminal tree floors, and `terminal` runs the terminal sweep (R1 to R17), with `terminal/memo` keeping Max's record of the R6–R11 block searches that found nothing. |
 
 The engine never discovers new LZ77 matches. Keep source-proof checks, fallible
 allocation, work limits, exact candidate pricing, and tie order visible when

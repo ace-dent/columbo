@@ -130,6 +130,7 @@ fn build_prepared_compact_source_split_floor_from_plans(
         meaningful_bits: seed.bits,
         decoded_limit,
         identity,
+        search_memo: None,
     };
     let mut never_expires = SearchStop::never();
     build_candidate_from_plans(

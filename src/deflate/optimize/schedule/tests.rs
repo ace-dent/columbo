@@ -79,6 +79,7 @@ fn route_families_require_max_and_a_matching_source_topology() {
             crc32: parsed.crc32,
             adler32: parsed.adler32,
         },
+        search_memo: None,
     };
     let deadline = Deadline::with_grace(started, Duration::from_secs(100), Duration::ZERO);
     for exhaustive in [false, true] {

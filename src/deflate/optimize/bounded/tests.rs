@@ -25,6 +25,7 @@ fn completed_png_floor_is_reused_without_rebuilding() {
             crc32: parsed.crc32,
             adler32: parsed.adler32,
         },
+        search_memo: None,
     };
     let options = Options::default();
     let completed = build_candidate(
@@ -78,6 +79,7 @@ fn deferred_bounded_png_floor_retains_exact_default_at_zero_timeout() {
             crc32: parsed.crc32,
             adler32: parsed.adler32,
         },
+        search_memo: None,
     };
     let options = Options {
         exhaustive: true,

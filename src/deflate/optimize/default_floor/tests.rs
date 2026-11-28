@@ -45,6 +45,7 @@ fn strict_completion_competes_only_after_max_searches_its_parent() {
             crc32: parsed.crc32,
             adler32: parsed.adler32,
         },
+        search_memo: None,
     };
     let options = Options {
         exhaustive: true,
@@ -122,6 +123,7 @@ fn complete_png_floor_includes_terminal_tree_methods() {
             crc32: parsed.crc32,
             adler32: parsed.adler32,
         },
+        search_memo: None,
     };
     let options = Options {
         exhaustive: true,

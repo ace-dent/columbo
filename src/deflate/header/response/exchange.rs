@@ -5,8 +5,8 @@
 //! the matches under the new code lengths.
 
 use super::{
-    match_families, match_price, plan_for_advertised_lengths, price, response, token_bits,
-    MAX_MATCHES, MAX_PLAIN, MAX_TOKENS,
+    match_families, match_price, plan_for_advertised_lengths, price, response,
+    response_block_in_class, token_bits, MAX_MATCHES,
 };
 use crate::deflate::budget::ExhaustingBudget;
 use crate::deflate::model::{DynamicPlan, ParsedBlock, PlannedBlock, Representation, Token};
@@ -101,8 +101,7 @@ pub(crate) fn plan_length_exchange(
     if stop.reached()
         || budget.prices_left == 0
         || budget.work_left == 0
-        || block.plain.len() > MAX_PLAIN
-        || block.tokens.len() > MAX_TOKENS
+        || !response_block_in_class(block)
     {
         return None;
     }
