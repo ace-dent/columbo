@@ -3,7 +3,8 @@
 # Code-length code proposals
 
 28 November 2026. Baseline: `6a14857`, with R6–R11 and their search memo.
-**Accepted and implemented in Max only** as
+Extended on 29 November to give up and take up code-length symbols (baseline
+`a175fa8`). **Accepted and implemented in Max only** as
 [R21](../routes-and-methods.md#code-length-code-proposals-r21), whose entry
 gives the current method, gates and budgets.
 
@@ -181,8 +182,8 @@ the implemented setting, both built for distribution:
 
 On the DeflOpt rows the variant won on outputs under 20 KB (net −122 bytes)
 and lost on the 81 over 100 KB (net +369 bytes), much of it on three PNGs of
-0.5–0.85 MB (+83 to +181 bytes each). Since it is not smaller overall even at the shorter
-allowance, R21 keeps the one-header bar and both proposal kinds.
+0.5–0.85 MB (+83 to +181 bytes each). Since it is not smaller overall even at
+the shorter allowance, R21 keeps the one-header bar and both proposal kinds.
 
 Run two at a time, both settings ended larger than HEAD's own 28 November
 benchmark on outputs over 100 KB (by about 2,300 and 2,600 bytes) and smaller
@@ -202,14 +203,110 @@ one R21 search of its stream took 1.28 seconds of the 10 and found nothing,
 time HEAD spent finishing a better candidate. Without that row, the 193 others
 are 79 bytes larger, within host timing.
 
-**Test fixture.** R21 now finds in Max's first pass the saving that the
-repeated-pass test (M15) needed a second pass for, so that test uses a new
-generated zlib stream on which a second pass still saves a byte.
+**Test fixture.** R21 found in Max's first pass the saving that the
+repeated-pass test (M15) needed a second pass for, in its first version and
+again once it took up symbols, so that test uses a generated zlib stream on
+which a second pass still saves a byte: now 227 bytes of 11 values, whose
+first pass ends at 85 bytes.
+
+## Giving up and taking up symbols
+
+The first version proposed changes only to the counts of lengths 1–15. To see
+what it left, an exact search ran on the Max outputs of the same 365 streams
+made with `a175fa8`: for each dynamic block with a strictly compatible parent,
+every complete code-length code (lengths 1–7) over the parent's code-length
+symbols, that set less one symbol, and that set plus one of 0–9 and 16–18, at
+most 8 symbols, with R4 under each below the best so far, then refinement, up
+to 180 seconds a block. Of 250 blocks in 227 of the 294 streams that
+finished, 156 were searched to the end, 70 reached the cap, and 24 with more
+than 8 symbols were skipped. R21 itself finds nothing more on any of them.
+
+The search improved 34 blocks by 134 bits; each witness stream decodes under
+zlib to the input's bytes at the predicted size, 18 bytes over 17 streams. 10
+of the 34 give up symbol 0 (single zeros), including the two largest wins of 14
+and 10 bits, and 15 take up a symbol the parent does not spell: a length, 16, 17
+or 18. R21 proposed neither. The rest keep the symbol set with other codeword
+lengths.
+
+Run on the same blocks with unlimited work:
+
+| Proposals | Blocks improved | Bits | R4 work units |
+| --- | ---: | ---: | ---: |
+| First version (control) | 0 | 0 | 2.27 × 10^10 |
+| Also give up 0, 16, 17 or 18 | 13 | 64 | 2.93 × 10^10 |
+| Also take up one unused symbol (count 1) | 19 | 74 | 4.32 × 10^10 |
+| Both | 30 | 143 | 5.13 × 10^10 |
+| Both, additions held to the incumbent's bits | 25 | 129 | 3.86 × 10^10 |
+| Both, additions of 0 and 16–18 only | 16 | 81 | 3.19 × 10^10 |
+
+Both together cover 87 of the search's 134 bits and find 56 bits it did not,
+on capped and skipped blocks and with codes that R21's rounds reach outside its
+family. On the 296 streams settled before R21, they raise R21's result from 828
+to 987 bits over 118 streams.
+
+A length taken up deepens R4's search when it is longer than any length the
+block spells. Taking up lengths only to one longer than the longest spelled
+(at most R4's 9) kept all 987 and 143 bits and cut the work by 15%: 6.88 instead
+of 8.13 × 10^10 units on the first set, 4.33 instead of 5.13 on the second.
+Under R21's 2^31 units per stream it keeps 983 of the 987 bits. Solving every
+proposal first below the incumbent's bits instead of the parent plus its
+header, so that hopeless proposals end sooner, found 890 bits for more work.
+
+End to end, against `a175fa8`, both built for distribution:
+
+| Check | Result |
+| --- | --- |
+| Max, 836 completing deft4j rows | 27 smaller by 28 bytes, none larger; instructions +9.2%. Against `6a14857`: 172 smaller by 213 bytes, +25.3% |
+| Max at 10 s, the method audit's 40 files, rotated | 4 bytes smaller in total; the extension gave the same total in a second run |
+| DeflOpt's 194 Max rows of at least 20 KB, rotated, two files at a time | 854 bytes larger in one run, most of it on two PNGs of 0.5–0.85 MB; two runs of the extension alone differed by 428 bytes |
+
+The 90 KB `interlaced_palette_8_should_be_grayscale_8.png`, whose first-version
+R21 search took 1.28 seconds and lost 228 bytes, now ends 2 and 46 bytes larger
+than `6a14857` in two runs. In the test suite, R21 starts 59 R4 searches on
+the coupled-swap fixture's 477-token block, about 1 second in release, so the
+search memo's test no longer runs R21 there.
+
+## Scheduling under a deadline
+
+In Max's terminal stage, each candidate is finished (sweeps, R12, R18), the
+incumbent first and then each kept parent while routes may start; R21 runs in
+each finish's sweep once R1–R11 settle. Its searches can take the time that a
+later parent's finish needed. Two schedules were tried in a prototype against
+that plain one, each running the deferred R21 afterwards on the finished
+candidates, smallest first, while routes may start, and finishing again after a
+win:
+
+- **Deferred:** no finish runs R21 until every parent is finished.
+- **Deferred for parents:** the incumbent's finish runs R21; the parents' do
+  not.
+
+All three rotated per input, two inputs at a time, at the rows' own allowances.
+Two rounds, a morning and an afternoon:
+
+| Rows | Deferred, against plain | Deferred for parents, against plain |
+| --- | --- | --- |
+| Method audit's 40 files at 10 s | +30 and +39 bytes | identical |
+| 54 DeflOpt rows of 20–50 KB | −11 and −36 bytes | −13 bytes |
+| 115 rows of 50–300 KB | −313 and −262 bytes | +121 bytes |
+| 25 rows over 300 KB | −837 and +178 bytes | +2 bytes |
+| 836 completing deft4j rows (`-t 60`) | 2 rows 1 byte larger; instructions −1.3% | 1 row 1 byte larger; −0.9% |
+
+Two runs of one build differed by 428 and 1,469 bytes over the 194 large rows,
+mostly on those over 300 KB. Deferral's small-file losses repeat on the same
+files (`sample_52-fs8.png` +11, `sample_67-fs8.png` +7, `trucsenvrac2-fs8.png`
++6), whose saving R21 finds on the incumbent before the parents use the time.
+Its gain on mid-sized rows repeats too, but over all 194 large rows it is
+within host timing, and deferring only for parents gains nothing over the plain
+schedule. R21 therefore stays in every finish's sweep.
 
 ## Size
 
-`__text` grows by 3,820 bytes: 2,704 for the proposal loop, 476 for the
-solved-code record, 536 for the shared R4 wrapper, the rest in the terminal
-dispatch. `6a14857` had left 739 bytes before the next 16 KiB page, so the
-distribution executable grows by one page, from 1,040,944 to 1,057,360 bytes,
-past 1 MiB.
+The first version's `__text` grew by 3,820 bytes: 2,704 for the proposal
+loop, 476 for the solved-code record, 536 for the shared R4 wrapper, the rest
+in the terminal dispatch. `6a14857` had left 739 bytes before the next 16 KiB
+page, so the distribution executable grows by one page, from 1,040,944 to
+1,057,360 bytes, past 1 MiB.
+
+Giving up and taking up symbols adds 1,132 bytes of `__text`, which the page
+holds: the executable stays at 1,057,360 bytes, with 12,107 bytes left before
+the next page.

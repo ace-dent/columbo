@@ -1797,8 +1797,8 @@ against deft4j. Its measured effects:
   the 836 deft4j rows that complete in Max, they leave 14 files 18 bytes larger
   and none smaller, and every method but R8 saves a byte or more there
   ([28 November audit](benchmark-miss-regression-audit.md#max-search-memo-28-november)).
-  Code-length code proposals (R21) made 155 of those rows 185 bytes smaller,
-  for 15–39% more user CPU
+  Code-length code proposals (R21) made 172 of those rows 213 bytes smaller,
+  for 25% more instructions
   ([validation](research/code-length-proposal-validation.md)).
 - **Closes:** M14 made 2 of 369 early-finishing timed deft4j rows smaller and
   none larger
@@ -1995,7 +1995,7 @@ The terminal methods R1–R21 close the second table in label order; the
 | [Late tree floor (R18)](#late-tree-floor-r18) | Runs the terminal tree floors once more after R17, so blocks the finish cut, merged or re-spelled, and APNG Default frames, get them. | Both | 🟡 | **Columbo** placement of the existing tree floors |
 | [Relaxed distance code (R19)](#relaxed-distance-code-r19) | Gives each dynamic block that uses at most one distance symbol the cheapest of no codes, one 1-bit code and the strict completions, on the selected candidate. | Both; Relaxed | 🟢 | RFC 1951 forms; **Columbo** |
 | [Payload/header chain (R20)](#payloadheader-chain-r20) | Repeats R2 from each winning swap until no swap saves, once, on the selected candidate. | Both | 🟡 | **Columbo** |
-| [Code-length code proposals (R21)](#code-length-code-proposals-r21) | Runs R4 under code-length codes rebuilt with one length's count removed or moved to a neighbor, refining each plan under its own code-length code. | Max | 🟡 | **Columbo** |
+| [Code-length code proposals (R21)](#code-length-code-proposals-r21) | Runs R4 under code-length codes rebuilt with one code-length symbol given up or taken up, or one length's count moved to a neighbor, refining each plan under its own code-length code. | Max | 🟡 | **Columbo** |
 
 ### Structural and max routes
 
@@ -3284,12 +3284,15 @@ last round's counts, reach 755 bits, and the stream falls from 97 to 95 bytes.
 1. The parent must be dynamic and strictly compatible, in both modes, as for
    R4. Count the code-length symbols of the incumbent's run-length encoding,
    the parent's at first.
-2. For each length 1–15 that the encoding spells, propose three code-length
-   codes, each the variant-0 Huffman code (at most 7 bits) of those counts:
-   with that length's count removed, moved to the next shorter length, and
-   moved to the next longer length (lengths 1–15 only). Skip a proposal whose
-   code is incomplete, which happens when one symbol is left. HCLEN is the
-   shortest that sends the code.
+2. Propose code-length codes, each the variant-0 Huffman code (at most 7
+   bits) of those counts with one change, for each code-length symbol 0–18 in
+   turn. A symbol the encoding spells has its count removed, so it can be given
+   up, and for a length 1–15 also moved to the next shorter and then the next
+   longer length (lengths 1–15 only). A symbol it does not spell gets a count
+   of 1, so it can be taken up: 0, 16, 17, 18, and the lengths up to one
+   longer than the longest spelled, at most 9. Skip a proposal whose code is
+   incomplete, which happens when one symbol is left. HCLEN is the shortest
+   that sends the code.
 3. Run R4's search under the proposal for any block below the parent's bits
    plus its header (the parent's bits minus its payload), since a proposal only
    approximates the code its plan will need. As in R4, reprice the winner with
@@ -3321,6 +3324,24 @@ be strictly smaller.
   on the DeflOpt benchmark's Max rows ended 292 bytes larger.
 - Proposals with two lengths' counts removed added 7 bits for 76% more R4 calls
   once rounds repeat, and are not made.
+- The first version proposed only removals and moves of lengths 1–15. On 250
+  blocks it had settled, an exact search of every complete code-length code
+  over the parent's code-length symbols, one fewer or one more found 134 bits:
+  10 of its 34 wins gave up symbol 0 and 15 took up a symbol the parent did not
+  spell. Giving up 0 and 16–18 and taking up an unused symbol found 143 bits
+  on those blocks, and on the blocks settled before R21, 987 bits instead of
+  828.
+- Taking up a length more than one longer than the longest spelled deepens
+  R4's search and won nothing: limiting additions to that cut 15% of the work
+  with the same bits. Solving each proposal first below the incumbent's bits,
+  to spend less on hopeless ones, lost 97 of the 987 bits and saved no work.
+- Under a deadline, R21's time can cost another candidate its finish.
+  Deferring R21 until every kept parent was finished made the 40-file sample
+  30 and 39 bytes larger at 10 seconds in two runs, as files lost the wins R21
+  finds on the incumbent, and the 115 DeflOpt rows of 50–300 KB 262 and 313
+  bytes smaller; over all 194 rows of at least 20 KB the difference was within
+  host timing. Deferring it for the parents only matched the plain schedule.
+  R21 runs in every finish's sweep.
 - Different proposals often reach the same code: 39% of R4 calls repeated one
   within a block until the solved-code record removed them, with no block's
   result changed.
@@ -3328,17 +3349,23 @@ be strictly smaller.
   codes found only 6 bits beyond R21, for about 4,300 header prices per block,
   and is not implemented.
 
-**Measured.** Against `6a14857`, both built for distribution: Default stays
-byte-identical on 1,476 inputs. On the 836 deft4j rows that complete in Max
-(`--max -t 60`), 155 end smaller by 185 bytes in total and none larger, for
-14.8% more instructions and 15–39% more user CPU over two runs: R4's search is
-memory-bound, and R21 repeats it about 30 times per block. On the method
-audit's 40-file Max sample at 10 seconds, 14 files end 49 bytes smaller and one
-ends 1 byte larger, a size HEAD also gives when rerun. On the 194 DeflOpt Max
-rows of at least 20 KB, at their own allowances, R21 is 307 bytes larger in
-total, within host timing except on one 90 KB stream where a single R21 pass
-took 1.28 of its 10 seconds and found nothing. Isolated on 251 blocks of settled Max outputs, R21
-improves 115 by 828 bits.
+**Measured.** Against `6a14857`, both built for distribution: Default does not
+run R21 and stays byte-identical on 1,476 inputs. On the 836 deft4j rows that
+complete in Max (`--max -t 60`), 172 end smaller by 213 bytes in total and none
+larger, for 25% more instructions; the first version, without additions or
+removals of 0 and 16–18, made 155 rows 185 bytes smaller for 14.8%. User CPU
+grows faster than instructions and varies from run to run: R4's search is
+memory-bound, and R21 repeats it dozens of times per block. On the method
+audit's 40-file Max sample at 10 seconds, the first version ended 48 bytes
+smaller than `6a14857`, and R21 now 4 bytes smaller than that. On the 194
+DeflOpt Max rows of at least 20 KB, at their own allowances, the first version
+was 307 bytes larger in total than `6a14857`, within host timing except on one
+90 KB stream where a single R21 pass took 1.28 of its 10 seconds and found
+nothing. That stream now ends within 46 bytes of `6a14857`; over all 194 rows,
+R21 ended 854 bytes larger than its first version in one paired run, most of it
+on two files of 0.5–0.85 MB, while two runs of R21 alone differed by 428 bytes.
+Isolated on the 296 settled Max streams of those 251 blocks, R21 improves 118
+by 987 bits.
 
 **Columbo's gates and bounds**
 

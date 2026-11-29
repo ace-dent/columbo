@@ -1447,6 +1447,10 @@ fn search_memo_skips_only_repeats_of_max_searches_that_found_nothing() {
         literal_span_test_block(),
         symbol_set_test_block(),
     ];
+    // The coupled stream's second block: R21 takes about 1 s there (14 s
+    // unoptimized), most of its time over these blocks, and wins on seven
+    // others, so its memo cases are checked without it.
+    let coupled_dynamic = blocks.len() + 1;
     for stream in [
         coupled_swap_test_stream(),
         header_response_test_stream(),
@@ -1477,7 +1481,10 @@ fn search_memo_skips_only_repeats_of_max_searches_that_found_nothing() {
                 ..Options::default()
             };
             let memo = TerminalSearchMemo::default();
-            for block in &blocks {
+            for (index, block) in blocks.iter().enumerate() {
+                if search == TerminalHeaderSearch::CodeLengthProposals && index == coupled_dynamic {
+                    continue;
+                }
                 for alignment in [0, 5] {
                     let mut searched = TerminalSearchBudget::for_blocks(&blocks);
                     let expected = search.plan(
@@ -1488,8 +1495,10 @@ fn search_memo_skips_only_repeats_of_max_searches_that_found_nothing() {
                         &mut SearchStop::never(),
                     );
                     // The first call searches and records; the second answers
-                    // from the memo, with the same plan and allowance left.
-                    for _ in 0..2 {
+                    // from the memo, with the same plan and allowance left. A
+                    // win is not recorded, so a second call would repeat it.
+                    let calls = if expected.is_some() { 1 } else { 2 };
+                    for _ in 0..calls {
                         let mut budget = TerminalSearchBudget::for_blocks(&blocks);
                         let plan = plan_remembering_empty_searches(
                             search,

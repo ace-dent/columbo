@@ -714,16 +714,54 @@ impl ProposalSearch<'_> {
     }
 }
 
+/// The run-length counts R21 proposes codes from, in this order, for each
+/// code-length symbol 0–18:
+///
+/// - one the incumbent's run-length encoding spells: its count removed, so the
+///   symbol can be given up, and for a length 1–15, its count moved to the
+///   next shorter and then the next longer length;
+/// - one it does not spell and R4 can use: a count of 1 added, so the symbol
+///   can be taken up. These are 0, 16, 17, 18 and the lengths up to one longer
+///   than the longest the encoding spells, at most 9. A longer length deepens
+///   R4's search and won nothing more on settled Max outputs.
+fn proposed_counts(counts: &[u32; 19], proposals: &mut Vec<[u32; 19]>) -> Option<()> {
+    proposals.clear();
+    proposals.try_reserve(19 * 3).ok()?;
+    let longest = (1..16)
+        .rev()
+        .find(|&length| counts[length] != 0)
+        .unwrap_or(0);
+    let longest_added = (longest + 1).min(MAX_DEPTH);
+    for symbol in 0..19 {
+        let mut proposed = *counts;
+        if counts[symbol] == 0 {
+            if symbol <= longest_added || symbol >= 16 {
+                proposed[symbol] = 1;
+                proposals.push(proposed);
+            }
+            continue;
+        }
+        proposed[symbol] = 0;
+        proposals.push(proposed);
+        if (1..16).contains(&symbol) {
+            for neighbor in [symbol - 1, symbol + 1] {
+                if (1..16).contains(&neighbor) {
+                    let mut moved = proposed;
+                    moved[neighbor] += counts[symbol];
+                    proposals.push(moved);
+                }
+            }
+        }
+    }
+    Some(())
+}
+
 /// R21: R4's search under code-length codes proposed from the incumbent's
 /// run-length counts. R4 is exact for one code-length code, the parent's, so
 /// it never pays for lengths that only a different code-length code makes
-/// cheap. For each code length that the incumbent's run-length encoding
-/// spells, two kinds of code are proposed, each the variant-0 Huffman code
-/// (at most 7 bits) of the incumbent's run-length counts:
-///
-/// - with that length's count removed, so the length can be given up;
-/// - with that count moved to the next shorter, and then the next longer,
-///   length.
+/// cheap. Each proposal is the variant-0 Huffman code (at most 7 bits) of the
+/// incumbent's run-length counts with one symbol given up, taken up or, for a
+/// length, its count moved to a neighbor ([`proposed_counts`]).
 ///
 /// R4 runs under each proposal for any block below the parent's bits plus its
 /// header, since a proposal only approximates the code its plan needs, and the
@@ -759,53 +797,44 @@ pub(crate) fn plan_code_length_proposals(
     };
     let mut bar = original;
     let mut best: Option<DynamicPlan> = None;
+    let mut proposals = Vec::new();
     loop {
         let mut counts = [0_u32; 19];
         for token in &best.as_ref().unwrap_or(parent).rle {
             counts[usize::from(token.symbol)] += 1;
         }
+        if proposed_counts(&counts, &mut proposals).is_none() {
+            return best;
+        }
         let mut round: Option<DynamicPlan> = None;
-        for length in 1..16 {
-            if counts[length] == 0 {
+        for proposed in &proposals {
+            if budget.work_left == 0 || stop.reached() {
+                return round.or(best);
+            }
+            let mut costs = [0_u8; 19];
+            make_lengths_into(proposed, &mut costs, 7, 0, &mut scratch);
+            // A single remaining symbol has an incomplete code.
+            if !code_length_tree_shape_is_valid(&costs) {
                 continue;
             }
-            for neighbor in [None, Some(length - 1), Some(length + 1)] {
-                if neighbor.is_some_and(|neighbor| !(1..16).contains(&neighbor)) {
-                    continue;
-                }
-                if budget.work_left == 0 || stop.reached() {
-                    return round.or(best);
-                }
-                let mut proposed = counts;
-                proposed[length] = 0;
-                if let Some(neighbor) = neighbor {
-                    proposed[neighbor] += counts[length];
-                }
-                let mut costs = [0_u8; 19];
-                make_lengths_into(&proposed, &mut costs, 7, 0, &mut scratch);
-                // A single remaining length has an incomplete code.
-                if !code_length_tree_shape_is_valid(&costs) {
-                    continue;
-                }
-                let hclen = (4..=19)
-                    .rev()
-                    .find(|&hclen| costs[CODE_LENGTH_ORDER[hclen - 1]] != 0)
-                    .unwrap_or(4);
-                let Some(mut plan) = search.solve(&costs, hclen, start_bar, budget, stop) else {
-                    continue;
-                };
-                while let Some(refined) = search.solve(
-                    &plan.code_length_lengths,
-                    plan.hclen,
-                    plan.bits,
-                    budget,
-                    stop,
-                ) {
-                    plan = refined;
-                }
-                if plan.bits < round.as_ref().map_or(bar, |round| round.bits) {
-                    round = Some(plan);
-                }
+            let hclen = (4..=19)
+                .rev()
+                .find(|&hclen| costs[CODE_LENGTH_ORDER[hclen - 1]] != 0)
+                .unwrap_or(4);
+            let Some(mut plan) = search.solve(&costs, hclen, start_bar, budget, stop) else {
+                continue;
+            };
+            while let Some(refined) = search.solve(
+                &plan.code_length_lengths,
+                plan.hclen,
+                plan.bits,
+                budget,
+                stop,
+            ) {
+                plan = refined;
+            }
+            if plan.bits < round.as_ref().map_or(bar, |round| round.bits) {
+                round = Some(plan);
             }
         }
         let Some(round) = round else {
