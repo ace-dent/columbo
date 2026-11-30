@@ -40,9 +40,9 @@ use super::{
     improve_default_floor_with_feedback, improve_with_closing_header_fit,
     improve_with_final_header_fit, improve_with_terminal_searches_noting_fit,
     improve_with_terminal_tree_floors, independent_deft4j_refinement_can_overlap,
-    inspect_raw_prefix, is_strictly_better, join_route, narrow_source_route_eligible,
-    normalize_258_aliases, parallel_route_is_bounded, parse_validated_rewrite,
-    prebuild_bounded_floor, prepare_compact_source_split_seed, refine_bounded_deft4j_lineage,
+    is_strictly_better, join_route, narrow_source_route_eligible, normalize_258_aliases,
+    parallel_route_is_bounded, parse_validated_rewrite, prebuild_bounded_floor,
+    prepare_compact_source_split_seed, refine_bounded_deft4j_lineage,
     refine_with_compact_balanced_tree_floor, refine_with_compact_proven_feedback,
     refine_with_compact_source_split_floor, refine_with_compact_source_split_floor_until,
     refine_with_max_planner, refine_with_no_split_route, refine_with_payload_header_chain,
@@ -74,25 +74,7 @@ pub(crate) fn optimize_raw_prefix_with_floor_and_grace(
     default_floor: DefaultFloor,
     grace: Duration,
 ) -> Result<RawOptimization> {
-    // A stream that an earlier Default pass over this file returned unchanged,
-    // before its deadline, would be returned unchanged again.
-    let settled = crate::deflate::current_settled_streams().and_then(|streams| {
-        SettledKey::for_stream(input, options, decoded_limit, default_floor)
-            .map(|key| (streams, key))
-    });
-    if let Some((streams, key)) = settled.as_ref() {
-        if streams.contains(*key) {
-            return copy_settled_stream(input, options, decoded_limit);
-        }
-    }
     let result = optimize_stream(input, options, decoded_limit, default_floor, grace);
-    if let (Some((streams, key)), Ok(optimized)) = (settled.as_ref(), result.as_ref()) {
-        if !optimized.timed_out
-            && input.get(..optimized.consumed) == Some(optimized.data.as_slice())
-        {
-            streams.insert(*key);
-        }
-    }
     // Block plans, parses and settled slide boundaries repeat within a
     // stream, rarely across streams, and APNG frames and ZIP members reuse
     // worker threads: release this thread's.
@@ -102,45 +84,54 @@ pub(crate) fn optimize_raw_prefix_with_floor_and_grace(
     result
 }
 
-/// A settled stream's result: its source, as the Default pass that settled it
+/// This thread's settled streams and `stream`'s key in them, when a Default
+/// run over this file keeps a record and `stream` is under one of Default's
+/// own policies.
+fn settled_stream_key(
+    stream: &[u8],
+    options: &Options,
+    decoded_limit: u64,
+    default_floor: DefaultFloor,
+) -> Option<(std::sync::Arc<crate::deflate::SettledStreams>, SettledKey)> {
+    let streams = crate::deflate::current_settled_streams()?;
+    let key = SettledKey::for_stream(stream, options, decoded_limit, default_floor)?;
+    Some((streams, key))
+}
+
+/// A settled stream's result: its source, as the Default run that settled it
 /// returned it, reported in one line.
 // Out of line: one cold call per settled stream.
 #[inline(never)]
 fn copy_settled_stream(
-    input: &[u8],
-    options: &Options,
-    decoded_limit: u64,
+    original: &[u8],
+    parsed: &ParsedStream,
+    progress: Progress,
 ) -> Result<RawOptimization> {
-    let started = Instant::now();
-    let (consumed, info) = inspect_raw_prefix(input, decoded_limit.min(options.max_decoded_bytes))?;
-    let progress = Progress::begin(
-        options,
-        started,
-        StreamProgress {
-            blocks: info.source_block_count,
-            compressed_bytes: consumed,
-            decoded_bytes: info.size,
-            empty_blocks: info.source_empty_block_count,
-            meaningful_bits: info.source_deflate_bits,
-            parse_elapsed: started.elapsed(),
-        },
-    );
     progress.finish(
         "Settled stream",
-        consumed,
-        info.deflate_bits,
-        info.source_deflate_bits,
+        original.len(),
+        parsed.meaningful_bits,
+        parsed.meaningful_bits,
         false,
     );
     let mut data = Vec::new();
-    data.try_reserve_exact(consumed)
+    data.try_reserve_exact(original.len())
         .map_err(|_| Error::allocation("settled Deflate stream"))?;
-    data.extend_from_slice(&input[..consumed]);
+    data.extend_from_slice(original);
     Ok(RawOptimization {
         data,
-        consumed,
-        output_max_distance: info.max_distance,
-        info,
+        consumed: parsed.consumed,
+        info: RawInfo {
+            crc32: parsed.crc32,
+            adler32: parsed.adler32,
+            size: parsed.decoded_size,
+            max_distance: parsed.max_distance,
+            source_deflate_bits: parsed.meaningful_bits,
+            deflate_bits: parsed.meaningful_bits,
+            source_block_count: parsed.source_block_count,
+            source_empty_block_count: parsed.source_empty_block_count,
+        },
+        output_max_distance: parsed.max_distance,
         timed_out: false,
         default_endpoint: None,
     })
@@ -180,13 +171,26 @@ fn optimize_stream(
             parse_elapsed,
         },
     );
+    // Unused high bits in the final byte belong to the source bytes and are
+    // retained when the source wins.
+    let original = &input[..parsed.consumed];
+    // A stream that an earlier Default run over this file returned unchanged,
+    // before its deadline, would be returned unchanged again.
+    let settled = settled_stream_key(
+        original,
+        options,
+        decoded_limit.min(options.max_decoded_bytes),
+        default_floor,
+    );
+    if let Some((streams, key)) = settled.as_ref() {
+        if streams.contains(*key) {
+            return copy_settled_stream(original, &parsed, progress);
+        }
+    }
     prepare_source_blocks(options, progress, &mut blocks)?;
     progress.routes();
     let deadlines = StreamDeadlines::new(started, grace, options, default_floor, &parsed);
 
-    // Unused high bits in the final byte belong to the source bytes and are
-    // retained when the source wins.
-    let original = &input[..parsed.consumed];
     let decoded_limit = decoded_limit.min(options.max_decoded_bytes);
     let identity = StreamIdentity {
         decoded_size: parsed.decoded_size,
@@ -329,6 +333,12 @@ fn optimize_stream(
         if floor_won {
             selected_route = "Strict floor";
             final_report = None;
+        }
+    }
+    // Settled: unchanged, with every route that would have started started.
+    if let Some((streams, key)) = settled {
+        if !optimized.timed_out && optimized.data == original {
+            streams.insert(key);
         }
     }
     progress.blocks(final_report);

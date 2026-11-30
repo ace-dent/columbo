@@ -10,10 +10,13 @@
 //! instead of optimizing it again. APNG frames and archive members settle at
 //! different times, so in a later pass many of them already have.
 //!
-//! The file's Default passes install one [`SettledStreams`] for the calling
-//! thread with [`with_settled_streams`], and the containers hand it to their
-//! member and frame workers. Max passes install none: their results depend on
-//! the time they get.
+//! A call that can run Default on a file more than once (`--repeat`, or Max
+//! with M16) installs one [`SettledStreams`] for the calling thread with
+//! [`with_settled_streams`], and the containers hand it to their member and
+//! frame workers. Only Default runs under Default's own floor policies use it,
+//! M16's stream-level runs included: Max's results depend on the time they
+//! get. The stream optimizer checks it after parsing, keyed on the stream's
+//! own bytes, so a stream matches however it is reached.
 
 use std::cell::RefCell;
 use std::collections::HashSet;

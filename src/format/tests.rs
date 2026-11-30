@@ -236,15 +236,7 @@ fn unsettled_max_passes_continue_with_default_passes() {
     };
     let mut optimized =
         optimize_pass(DEFAULT_RERUN_RAW, Format::Raw, Format::Raw, &default, 1).unwrap();
-    let settled = Arc::new(SettledStreams::default());
-    replan_with_default_passes(
-        DEFAULT_RERUN_RAW,
-        Format::Raw,
-        &max,
-        &settled,
-        1,
-        &mut optimized,
-    );
+    replan_with_default_passes(DEFAULT_RERUN_RAW, Format::Raw, &max, 1, &mut optimized);
     assert_eq!(
         optimized.data,
         default_rerun_fixed_point(DEFAULT_RERUN_RAW, default.timeout)
@@ -253,6 +245,14 @@ fn unsettled_max_passes_continue_with_default_passes() {
         optimized.bits_saved,
         8 * (DEFAULT_RERUN_RAW.len() - optimized.data.len()) as u64
     );
+
+    // A Max run that finishes ends at its fixed point, which ends --repeat;
+    // a Default run never does.
+    let (_, fixed_point) = optimize_run(DEFAULT_RERUN_RAW, Format::Raw, Format::Raw, &max).unwrap();
+    assert!(fixed_point);
+    let (_, fixed_point) =
+        optimize_run(DEFAULT_RERUN_RAW, Format::Raw, Format::Raw, &default).unwrap();
+    assert!(!fixed_point);
 
     // A Max run that finishes settles, and needs no Default passes.
     let mut finished = optimize_pass(DEFAULT_RERUN_RAW, Format::Raw, Format::Raw, &max, 1).unwrap();

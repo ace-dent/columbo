@@ -1643,6 +1643,13 @@ either mode, as rerunning Columbo by hand would
   run that is not, as M15 does. A first run that changed nothing is not
   repeated, and a run that fails leaves the result of the run before it.
   Savings are reported against the original input.
+- **Max's fixed point:** a Max run whose M15 passes settled, its last pass
+  changing nothing and ending before the deadline, is already where another
+  Max run would leave it ([M15](#m15-repeated-passes)), so it is the last run.
+  A further run changed none of 186 such small streams and cost half the first
+  run; stopping there made Max `--repeat` 22% cheaper on 254 small streams
+  whose runs finish, with the same bytes. A run whose last pass was cut is
+  followed as usual.
 - **Why it saves:** no route re-plans the streams its own run finished. A later
   run does: the planner, the source-layout search (D4) and the finish see the
   finished tokens and blocks as their source and settle in another basin
@@ -1666,16 +1673,20 @@ either mode, as rerunning Columbo by hand would
   Stopping Columbo then keeps the savings so far, as stopping a rerun by hand
   would. Standard output and `--dry-run` get one result at the end. Library
   callers get each kept run's result from `optimize_with_runs`.
-- **Settled streams:** a Default pass copies a stream that an earlier Default
-  pass over the same file returned unchanged before its soft deadline, since
-  Default would return it unchanged again: the same bytes, floor policy,
-  decoded limit, strictness and stripping give the same result
-  ([`src/deflate/settled.rs`](../src/deflate/settled.rs)). This covers Default's
-  runs and M16's file passes, not Max's own passes, whose results depend on the
-  time they get. A stream that saved even one bit has changed and is optimized
-  again. With `--repeat`, Default's output stayed byte-identical on 120 APNGs
-  and 200 containers, for 37% and 16% fewer instructions; a single Default run
-  costs 0.01% more for the checksums.
+- **Settled streams:** a Default run of a stream copies it when an earlier
+  Default run in the same call returned those exact stream bytes unchanged
+  before its soft deadline, since Default would return them unchanged again:
+  the same bytes, floor policy, decoded limit, strictness and stripping give
+  the same result ([`src/deflate/settled.rs`](../src/deflate/settled.rs)). The
+  check follows the stream's parse and keys the stream's own bytes, so it
+  covers Default's runs, M16's stream-level runs and M16's file passes alike,
+  but not Max's own passes, whose results depend on the time they get. A
+  stream that saved even one bit has changed and is optimized again. Only a
+  call that can run Default on the file twice, `--repeat` or Max, keeps the
+  record. With `--repeat`, Default's output stayed byte-identical on 120 APNGs
+  and 200 containers, for 37% and 16% fewer instructions. In Max, M16's file
+  pass copies the stream its stream-level runs settled: on 7 single-image PNGs
+  cut by the deadline, that pass went from 960 to 10 milliseconds in all.
 - **Reports:** each later run prints `Run      N · bytes`, then reports like a
   first run; a copied stream reports `Selected Settled stream`.
 - **Measured** on 30 November 2026, Default on 2,118 inputs of the standard sets
@@ -10787,7 +10798,7 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
   passes run over Max's output, each with the full allowance as a Default run
   would have. They reach APNG frames and archive members, which have no stream
   part, and both lineages of a single PNG image. Each pass copies the streams
-  that an earlier Default pass left unchanged
+  that an earlier Default run left unchanged, the stream-level runs' included
   ([Repeated runs](#repeated-runs)).
 - **What it guarantees:** at the same allowance, a standalone stream or a
   single PNG image never ends above Default run again on its own output until a

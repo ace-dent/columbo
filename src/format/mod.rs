@@ -82,37 +82,49 @@ pub(crate) fn optimize_with_runs(
         Format::Auto => detect(input).format(),
         explicit => explicit,
     };
-    // The file's Default passes share the streams they leave unchanged.
-    let settled = Arc::new(SettledStreams::default());
-    let mut optimized = optimize_run(input, requested, detected, options, &settled)?;
-    if options.repeat {
-        repeat_runs(input, detected, options, &settled, &mut optimized, on_run);
-    }
-    Ok(optimized)
+    // The file's Default runs share the streams they leave unchanged: later
+    // runs, and in Max M16's Default runs, copy them. A single Default run
+    // could only reuse a stream it meets twice, so it keeps no record.
+    let settled =
+        (options.repeat || options.exhaustive).then(|| Arc::new(SettledStreams::default()));
+    with_settled_streams(settled, || {
+        let (mut optimized, fixed_point) = optimize_run(input, requested, detected, options)?;
+        if options.repeat {
+            repeat_runs(
+                input,
+                detected,
+                options,
+                fixed_point,
+                &mut optimized,
+                on_run,
+            );
+        }
+        Ok(optimized)
+    })
 }
 
 /// One run over a file: its first pass and, in Max, M15's repeated passes and
-/// M16's Default passes, all within one allowance. Default passes copy the
-/// streams that an earlier Default pass over the file settled.
+/// M16's Default passes, all within one allowance. Also returns whether the
+/// run ended at Max's fixed point for its allowance: M15's last pass changed
+/// nothing and ran to its end before the deadline, so another Max run would
+/// change nothing either.
 fn optimize_run(
     input: &[u8],
     requested: Format,
     detected: Format,
     options: &Options,
-    settled: &Arc<SettledStreams>,
-) -> Result<Optimization> {
+) -> Result<(Optimization, bool)> {
     let started = Instant::now();
-    if !options.exhaustive {
-        return with_settled_streams(Some(Arc::clone(settled)), || {
-            optimize_pass(input, requested, detected, options, 1)
-        });
-    }
     let mut optimized = optimize_pass(input, requested, detected, options, 1)?;
+    if !options.exhaustive {
+        return Ok((optimized, false));
+    }
     let (finished, pass) = repeat_max_passes(input, detected, options, started, &mut optimized);
     if !finished {
-        replan_with_default_passes(input, detected, options, settled, pass, &mut optimized);
+        replan_with_default_passes(input, detected, options, pass, &mut optimized);
     }
-    Ok(optimized)
+    let fixed_point = finished && pass > 1 && !optimized.timed_out;
+    Ok((optimized, fixed_point))
 }
 
 /// Repeated runs (`--repeat`): run the whole file again from its own output,
@@ -121,7 +133,9 @@ fn optimize_run(
 /// the stop is M15's. Later runs mostly re-plan the streams that the run
 /// before them finished, which no route of a run does. A run that changed
 /// nothing would only be repeated, and one that fails leaves the result of
-/// the run before it.
+/// the run before it. A Max run that ends at its fixed point is the last: on
+/// 186 small streams whose Max run did, another changed none, for half the
+/// first run's work.
 ///
 /// `on_run` receives the result after the first run and after each later run
 /// that is kept, before the next run starts, so a caller can keep it; a
@@ -132,21 +146,24 @@ fn repeat_runs(
     input: &[u8],
     format: Format,
     options: &Options,
-    settled: &Arc<SettledStreams>,
+    first_run_fixed_point: bool,
     optimized: &mut Optimization,
     on_run: &mut dyn FnMut(&Optimization) -> ControlFlow<()>,
 ) {
-    if optimized.data == input || on_run(optimized).is_break() {
+    if optimized.data == input || on_run(optimized).is_break() || first_run_fixed_point {
         return;
     }
     let mut run = 1_usize;
     loop {
         run += 1;
         crate::progress::run_started(options, run, optimized.data.len());
-        let Ok(next) = optimize_run(&optimized.data, format, format, options, settled) else {
+        let Ok((next, fixed_point)) = optimize_run(&optimized.data, format, format, options) else {
             return;
         };
-        if !optimized.replace_with_later_pass(input.len(), next) || on_run(optimized).is_break() {
+        if !optimized.replace_with_later_pass(input.len(), next)
+            || on_run(optimized).is_break()
+            || fixed_point
+        {
             return;
         }
     }
@@ -160,24 +177,22 @@ fn repeat_runs(
 /// stream of every container, APNG frames and archive members included. Like
 /// R19 and R20 it runs whatever the deadline, and each pass has the full
 /// allowance, as a Default run would. One that fails leaves the result of the
-/// pass before it. Each pass copies the streams that an earlier one settled.
+/// pass before it. Each pass copies the streams that an earlier Default run
+/// over the file settled, M16's stream-level runs included.
 // Out of line: one cold call per Max file.
 #[inline(never)]
 fn replan_with_default_passes(
     input: &[u8],
     format: Format,
     options: &Options,
-    settled: &Arc<SettledStreams>,
     mut pass: usize,
     optimized: &mut Optimization,
 ) {
     let default_options = options.without_exhaustive();
     loop {
         pass += 1;
-        let next = with_settled_streams(Some(Arc::clone(settled)), || {
-            optimize_pass(&optimized.data, format, format, &default_options, pass)
-        });
-        let Ok(next) = next else {
+        let Ok(next) = optimize_pass(&optimized.data, format, format, &default_options, pass)
+        else {
             return;
         };
         if !optimized.replace_with_later_pass(input.len(), next) {

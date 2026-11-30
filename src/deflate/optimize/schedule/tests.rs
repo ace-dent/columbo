@@ -170,49 +170,47 @@ fn max_candidate_is_closed_before_defaults_endpoint_replaces_it() {
 #[test]
 fn a_settled_stream_is_copied_as_default_returned_it() {
     let options = Options::default();
+    let no_time = Options {
+        timeout: Duration::ZERO,
+        ..options.clone()
+    };
     let limit = 1 << 20;
     let grace = timeout_grace(options.timeout);
-    let optimize = |input: &[u8]| {
-        optimize_raw_prefix_with_floor_and_grace(
-            input,
-            &options,
-            limit,
-            DefaultFloor::Complete,
-            grace,
-        )
-        .unwrap()
+    let optimize = |input: &[u8], options: &Options| {
+        optimize_stream(input, options, limit, DefaultFloor::Complete, grace).unwrap()
     };
     // Default's own fixed point, which Default returns unchanged.
     let mut input = crate::format::test_support::DEFAULT_RERUN_RAW.to_vec();
     loop {
-        let next = optimize(&input);
+        let next = optimize(&input, &options);
         if next.data == input {
             break;
         }
         input = next.data;
     }
+    // A real run with no time is cut.
+    assert!(optimize(&input, &no_time).timed_out);
 
     let settled = std::sync::Arc::new(crate::deflate::SettledStreams::default());
     let key = SettledKey::for_stream(&input, &options, limit, DefaultFloor::Complete).unwrap();
-    let (optimized, again) =
+    let (optimized, copied) =
         crate::deflate::with_settled_streams(Some(std::sync::Arc::clone(&settled)), || {
-            let optimized = optimize(&input);
+            let optimized = optimize(&input, &options);
             assert!(settled.contains(key), "an unchanged stream settles");
-            (optimized, optimize(&input))
+            // Under the record, the settled stream is copied, so even a run
+            // with no time returns it uncut, as the full run did.
+            (optimized, optimize(&input, &no_time))
         });
-    let copied = copy_settled_stream(&input, &options, limit).unwrap();
-    for result in [&again, &copied] {
-        assert_eq!(result.data, optimized.data);
-        assert_eq!(result.consumed, optimized.consumed);
-        assert_eq!(result.info, optimized.info);
-        assert_eq!(result.output_max_distance, optimized.output_max_distance);
-        assert!(!result.timed_out && result.default_endpoint.is_none());
-    }
+    assert_eq!(copied.data, optimized.data);
+    assert_eq!(copied.consumed, optimized.consumed);
+    assert_eq!(copied.info, optimized.info);
+    assert_eq!(copied.output_max_distance, optimized.output_max_distance);
+    assert!(!copied.timed_out && copied.default_endpoint.is_none());
 
     // A stream that changes does not settle, and Max keys nothing.
     let source = crate::format::test_support::DEFAULT_RERUN_RAW;
     crate::deflate::with_settled_streams(Some(std::sync::Arc::clone(&settled)), || {
-        assert_ne!(optimize(source).data, source);
+        assert_ne!(optimize(source, &options).data, source);
     });
     let changed = SettledKey::for_stream(source, &options, limit, DefaultFloor::Complete).unwrap();
     assert!(!settled.contains(changed));

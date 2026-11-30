@@ -283,3 +283,45 @@ containers, for 37% fewer instructions on the APNGs (1,087 to 684 CPU seconds)
 and 16% fewer on the containers (428 to 355); a single run was byte-identical
 on 485 inputs for 0.01% more instructions. Max's own passes do not copy, since
 their results depend on the time they get.
+
+A review of the four mechanisms (M15, M16, `--repeat`, settled streams) then
+found three savings, each byte-identical where measured:
+
+- A Max run whose M15 passes settled is the last `--repeat` run: a further run
+  changed none of 186 small streams and cost half the first. On 254 small raw
+  streams whose Max runs finish at 10 seconds, Max `--repeat` took 22% fewer
+  instructions.
+- The settled check moved into the stream optimizer, after its parse and keyed
+  on the stream's own bytes, so M16's file pass copies the stream that M16's
+  stream-level runs just settled: on 7 single-image PNGs cut by the deadline,
+  the pass went from 960 to 10 milliseconds in all. A copied stream is also no
+  longer parsed twice.
+- A single Default run without `--repeat` keeps no record, which it could only
+  use for a stream that occurs twice: 0.01–0.03% fewer instructions on 485
+  inputs.
+
+Running M16's two stream-level chains side by side would save the shorter
+one's time past the deadline, but doubles peak memory while they overlap, and
+was left out. M15's confirming pass, which adds about 29% to the wall time of
+Max rows that finish (23 November audit), has no safe shortcut: Max's results depend on
+its time windows even when no deadline is flagged.
+
+A second review found nothing more worth building:
+
+- M16's stream-level runs add about 0.5 seconds past a 10-second deadline per
+  single-image PNG (20 cut benchmark rows, 10.5 seconds in all). The re-plan's
+  result was selected on 8 rows; the fixed point beat Default's own result on 15
+  but was selected on 1, and took 6.4 of the 10.5 seconds. That is the price of
+  never ending above `Default --repeat`, and no gate from the mechanism tells
+  in advance when it cannot win.
+- Max's terminal header searches (R6–R9, R21, then R20) on an M16 winner, which
+  has had none of them: on 29 cut or sampled PNGs they ran on the 18 where M16
+  won within their size class and saved 29 bytes on 6, for 7.7 seconds past the
+  deadline. Rejected.
+- In a later Max `--repeat` run, Max's complete Default floor rebuilds Default's
+  result of a stream that the run before showed Default leaves unchanged. The
+  floor also seeds Max's routes and the complete lineage that R6–R9 strengthen,
+  so skipping it would change Max's search; left alone.
+- A first run that changes bytes but saves none, such as a header
+  normalization, is followed by a confirming run: 33 inputs, 0.05% of all first
+  runs' work. Left alone.

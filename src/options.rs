@@ -56,7 +56,9 @@ pub struct Options {
     ///
     /// Each run gets the full `timeout` and the mode's whole pipeline, so a
     /// file whose runs keep saving takes several timeouts. Later runs mostly
-    /// re-plan the streams that the run before them finished.
+    /// re-plan the streams that the run before them finished. A Max run that
+    /// ends at Max's fixed point, its repeated passes settled before the
+    /// deadline, is the last.
     /// [`crate::optimize_with_runs`] hands each kept run's result to the
     /// caller before the next run starts.
     pub repeat: bool,
