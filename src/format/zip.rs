@@ -1124,6 +1124,8 @@ fn build_entries_parallel(
         .verbose
         .then(crate::progress::current_route_lineage)
         .flatten();
+    // A Default pass's settled streams follow its members to their workers.
+    let settled = crate::deflate::current_settled_streams();
 
     let completed = thread::scope(|scope| -> Result<_> {
         let mut workers = Vec::new();
@@ -1143,19 +1145,21 @@ fn build_entries_parallel(
             let worker = thread::Builder::new()
                 .name(format!("columbo-zip-members-{worker_index}"))
                 .spawn_scoped(scope, || {
-                    crate::progress::with_optional_route_lineage(route_lineage, || {
-                        build_entry_batch(
-                            input,
-                            central_offset,
-                            entries,
-                            stream_ids,
-                            jobs,
-                            options,
-                            raw_default_floor,
-                            deadline,
-                            schedule,
-                            stream_producer,
-                        )
+                    crate::deflate::with_settled_streams(settled.clone(), || {
+                        crate::progress::with_optional_route_lineage(route_lineage, || {
+                            build_entry_batch(
+                                input,
+                                central_offset,
+                                entries,
+                                stream_ids,
+                                jobs,
+                                options,
+                                raw_default_floor,
+                                deadline,
+                                schedule,
+                                stream_producer,
+                            )
+                        })
                     })
                 });
             match worker {

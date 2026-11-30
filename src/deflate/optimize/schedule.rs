@@ -40,9 +40,9 @@ use super::{
     improve_default_floor_with_feedback, improve_with_closing_header_fit,
     improve_with_final_header_fit, improve_with_terminal_searches_noting_fit,
     improve_with_terminal_tree_floors, independent_deft4j_refinement_can_overlap,
-    is_strictly_better, join_route, narrow_source_route_eligible, normalize_258_aliases,
-    parallel_route_is_bounded, parse_validated_rewrite, prebuild_bounded_floor,
-    prepare_compact_source_split_seed, refine_bounded_deft4j_lineage,
+    inspect_raw_prefix, is_strictly_better, join_route, narrow_source_route_eligible,
+    normalize_258_aliases, parallel_route_is_bounded, parse_validated_rewrite,
+    prebuild_bounded_floor, prepare_compact_source_split_seed, refine_bounded_deft4j_lineage,
     refine_with_compact_balanced_tree_floor, refine_with_compact_proven_feedback,
     refine_with_compact_source_split_floor, refine_with_compact_source_split_floor_until,
     refine_with_max_planner, refine_with_no_split_route, refine_with_payload_header_chain,
@@ -63,6 +63,7 @@ use crate::deflate::search::{
     compact_proven_submatch_route_eligible, same_distance_opportunities,
     PROVEN_SUBMATCH_FULL_MATCH_LIMIT,
 };
+use crate::deflate::settled::SettledKey;
 use crate::deflate::stop::{initial_bounded_phase_share, Deadline, SearchStop};
 use crate::deflate::stream::fragmented_collect_seed;
 
@@ -73,7 +74,25 @@ pub(crate) fn optimize_raw_prefix_with_floor_and_grace(
     default_floor: DefaultFloor,
     grace: Duration,
 ) -> Result<RawOptimization> {
+    // A stream that an earlier Default pass over this file returned unchanged,
+    // before its deadline, would be returned unchanged again.
+    let settled = crate::deflate::current_settled_streams().and_then(|streams| {
+        SettledKey::for_stream(input, options, decoded_limit, default_floor)
+            .map(|key| (streams, key))
+    });
+    if let Some((streams, key)) = settled.as_ref() {
+        if streams.contains(*key) {
+            return copy_settled_stream(input, options, decoded_limit);
+        }
+    }
     let result = optimize_stream(input, options, decoded_limit, default_floor, grace);
+    if let (Some((streams, key)), Ok(optimized)) = (settled.as_ref(), result.as_ref()) {
+        if !optimized.timed_out
+            && input.get(..optimized.consumed) == Some(optimized.data.as_slice())
+        {
+            streams.insert(*key);
+        }
+    }
     // Block plans, parses and settled slide boundaries repeat within a
     // stream, rarely across streams, and APNG frames and ZIP members reuse
     // worker threads: release this thread's.
@@ -81,6 +100,50 @@ pub(crate) fn optimize_raw_prefix_with_floor_and_grace(
     release_kept_validated_parse();
     crate::deflate::slide::release_thread_slide_memo();
     result
+}
+
+/// A settled stream's result: its source, as the Default pass that settled it
+/// returned it, reported in one line.
+// Out of line: one cold call per settled stream.
+#[inline(never)]
+fn copy_settled_stream(
+    input: &[u8],
+    options: &Options,
+    decoded_limit: u64,
+) -> Result<RawOptimization> {
+    let started = Instant::now();
+    let (consumed, info) = inspect_raw_prefix(input, decoded_limit.min(options.max_decoded_bytes))?;
+    let progress = Progress::begin(
+        options,
+        started,
+        StreamProgress {
+            blocks: info.source_block_count,
+            compressed_bytes: consumed,
+            decoded_bytes: info.size,
+            empty_blocks: info.source_empty_block_count,
+            meaningful_bits: info.source_deflate_bits,
+            parse_elapsed: started.elapsed(),
+        },
+    );
+    progress.finish(
+        "Settled stream",
+        consumed,
+        info.deflate_bits,
+        info.source_deflate_bits,
+        false,
+    );
+    let mut data = Vec::new();
+    data.try_reserve_exact(consumed)
+        .map_err(|_| Error::allocation("settled Deflate stream"))?;
+    data.extend_from_slice(&input[..consumed]);
+    Ok(RawOptimization {
+        data,
+        consumed,
+        output_max_distance: info.max_distance,
+        info,
+        timed_out: false,
+        default_endpoint: None,
+    })
 }
 
 fn optimize_stream(

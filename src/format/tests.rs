@@ -236,7 +236,15 @@ fn unsettled_max_passes_continue_with_default_passes() {
     };
     let mut optimized =
         optimize_pass(DEFAULT_RERUN_RAW, Format::Raw, Format::Raw, &default, 1).unwrap();
-    replan_with_default_passes(DEFAULT_RERUN_RAW, Format::Raw, &max, 1, &mut optimized);
+    let settled = Arc::new(SettledStreams::default());
+    replan_with_default_passes(
+        DEFAULT_RERUN_RAW,
+        Format::Raw,
+        &max,
+        &settled,
+        1,
+        &mut optimized,
+    );
     assert_eq!(
         optimized.data,
         default_rerun_fixed_point(DEFAULT_RERUN_RAW, default.timeout)

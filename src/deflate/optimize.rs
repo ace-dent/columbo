@@ -172,7 +172,7 @@ pub(crate) enum HeaderFit {
 }
 
 /// How a caller establishes the Default comparison floor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum DefaultFloor {
     /// A standalone stream runs the Default route before Max-only work. The
     /// floor finishes even after Max's optional-search deadline, so a timeout

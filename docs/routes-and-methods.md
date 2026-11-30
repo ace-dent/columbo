@@ -1666,8 +1666,18 @@ either mode, as rerunning Columbo by hand would
   Stopping Columbo then keeps the savings so far, as stopping a rerun by hand
   would. Standard output and `--dry-run` get one result at the end. Library
   callers get each kept run's result from `optimize_with_runs`.
+- **Settled streams:** a Default pass copies a stream that an earlier Default
+  pass over the same file returned unchanged before its soft deadline, since
+  Default would return it unchanged again: the same bytes, floor policy,
+  decoded limit, strictness and stripping give the same result
+  ([`src/deflate/settled.rs`](../src/deflate/settled.rs)). This covers Default's
+  runs and M16's file passes, not Max's own passes, whose results depend on the
+  time they get. A stream that saved even one bit has changed and is optimized
+  again. With `--repeat`, Default's output stayed byte-identical on 120 APNGs
+  and 200 containers, for 37% and 16% fewer instructions; a single Default run
+  costs 0.01% more for the checksums.
 - **Reports:** each later run prints `Run      N · bytes`, then reports like a
-  first run.
+  first run; a copied stream reports `Selected Settled stream`.
 - **Measured** on 30 November 2026, Default on 2,118 inputs of the standard sets
   (raw, PNG, APNG, containers, relaxed): later runs saved 26,212 bytes, 0.75%
   beyond the first run's 3,516,336, on 713 inputs; run 2 saved 23,669 bytes for
@@ -10776,7 +10786,9 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
 - **Effect on the file:** while each makes the file strictly smaller, Default
   passes run over Max's output, each with the full allowance as a Default run
   would have. They reach APNG frames and archive members, which have no stream
-  part, and both lineages of a single PNG image.
+  part, and both lineages of a single PNG image. Each pass copies the streams
+  that an earlier Default pass left unchanged
+  ([Repeated runs](#repeated-runs)).
 - **What it guarantees:** at the same allowance, a standalone stream or a
   single PNG image never ends above Default run again on its own output until a
   run saves nothing, as `--repeat` runs it ([Repeated runs](#repeated-runs)).

@@ -274,5 +274,12 @@ does.
 On 40 inputs drawn from the five sets, Default with `--repeat` gave the same
 bytes as rerunning by hand. The command line writes each run that saves before
 the next starts: terminating Columbo during the second run on a 3.2 MB PNG left
-the first run's complete 2,711,729-byte output in place. Skipping streams that
-the previous run left unchanged is not built yet.
+the first run's complete 2,711,729-byte output in place.
+
+Settled streams came next: a Default pass copies a stream that an earlier
+Default pass over the file returned unchanged before its soft deadline. With
+`--repeat`, Default's output stayed byte-identical on the 120 APNGs and 200
+containers, for 37% fewer instructions on the APNGs (1,087 to 684 CPU seconds)
+and 16% fewer on the containers (428 to 355); a single run was byte-identical
+on 485 inputs for 0.01% more instructions. Max's own passes do not copy, since
+their results depend on the time they get.

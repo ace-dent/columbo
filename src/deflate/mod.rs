@@ -25,6 +25,7 @@ mod parse;
 mod plan_store;
 mod restore;
 mod search;
+mod settled;
 mod slide;
 pub(crate) mod source_recode;
 mod stop;
@@ -43,6 +44,7 @@ pub(crate) use optimize::{
 pub(crate) use parse::{
     decoded_bytes_for_comparison, decoded_bytes_for_storage, raw_stream_decodes_to,
 };
+pub(crate) use settled::{current_settled_streams, with_settled_streams, SettledStreams};
 pub(crate) use stop::timeout_grace;
 
 #[cfg(test)]

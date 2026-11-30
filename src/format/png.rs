@@ -1366,6 +1366,8 @@ fn optimize_image_jobs_parallel(
     let worker_count = jobs.len().min(worker_limit);
     let jobs_per_worker = jobs.len() / worker_count;
     let workers_with_extra_job = jobs.len() % worker_count;
+    // A Default pass's settled streams follow its frames to their workers.
+    let settled = crate::deflate::current_settled_streams();
 
     thread::scope(|scope| {
         let mut workers = Vec::new();
@@ -1379,23 +1381,26 @@ fn optimize_image_jobs_parallel(
             let worker_jobs = &jobs[start..start + count];
             let worker_timeouts = default_timeouts.map(|times| &times[start..start + count]);
             start += count;
+            let worker_settled = settled.clone();
             let worker = thread::Builder::new()
                 .name(format!("columbo-png-images-{worker_index}"))
                 .spawn_scoped(scope, move || {
-                    optimize_image_job_slice(
-                        worker_jobs,
-                        idat,
-                        idat_decoded_size,
-                        frames,
-                        frame_decoded_sizes,
-                        representative_weights,
-                        representatives,
-                        options,
-                        image_floor,
-                        worker_timeouts,
-                        phase_timeout,
-                        deadline,
-                    )
+                    crate::deflate::with_settled_streams(worker_settled, || {
+                        optimize_image_job_slice(
+                            worker_jobs,
+                            idat,
+                            idat_decoded_size,
+                            frames,
+                            frame_decoded_sizes,
+                            representative_weights,
+                            representatives,
+                            options,
+                            image_floor,
+                            worker_timeouts,
+                            phase_timeout,
+                            deadline,
+                        )
+                    })
                 });
             match worker {
                 Ok(worker) => workers.push(worker),

@@ -10,10 +10,12 @@ mod zip;
 mod zlib;
 
 use std::ops::ControlFlow;
+use std::sync::Arc;
 use std::time::Instant;
 
 use deadline::{scale_duration, SearchDeadline};
 
+use crate::deflate::{with_settled_streams, SettledStreams};
 use crate::{Error, ErrorKind, Format, Optimization, Options, Result};
 
 /// Allocate a vector fallibly, so a capacity taken from untrusted input yields
@@ -80,28 +82,35 @@ pub(crate) fn optimize_with_runs(
         Format::Auto => detect(input).format(),
         explicit => explicit,
     };
-    let mut optimized = optimize_run(input, requested, detected, options)?;
+    // The file's Default passes share the streams they leave unchanged.
+    let settled = Arc::new(SettledStreams::default());
+    let mut optimized = optimize_run(input, requested, detected, options, &settled)?;
     if options.repeat {
-        repeat_runs(input, detected, options, &mut optimized, on_run);
+        repeat_runs(input, detected, options, &settled, &mut optimized, on_run);
     }
     Ok(optimized)
 }
 
 /// One run over a file: its first pass and, in Max, M15's repeated passes and
-/// M16's Default passes, all within one allowance.
+/// M16's Default passes, all within one allowance. Default passes copy the
+/// streams that an earlier Default pass over the file settled.
 fn optimize_run(
     input: &[u8],
     requested: Format,
     detected: Format,
     options: &Options,
+    settled: &Arc<SettledStreams>,
 ) -> Result<Optimization> {
     let started = Instant::now();
+    if !options.exhaustive {
+        return with_settled_streams(Some(Arc::clone(settled)), || {
+            optimize_pass(input, requested, detected, options, 1)
+        });
+    }
     let mut optimized = optimize_pass(input, requested, detected, options, 1)?;
-    if options.exhaustive {
-        let (settled, pass) = repeat_max_passes(input, detected, options, started, &mut optimized);
-        if !settled {
-            replan_with_default_passes(input, detected, options, pass, &mut optimized);
-        }
+    let (finished, pass) = repeat_max_passes(input, detected, options, started, &mut optimized);
+    if !finished {
+        replan_with_default_passes(input, detected, options, settled, pass, &mut optimized);
     }
     Ok(optimized)
 }
@@ -123,6 +132,7 @@ fn repeat_runs(
     input: &[u8],
     format: Format,
     options: &Options,
+    settled: &Arc<SettledStreams>,
     optimized: &mut Optimization,
     on_run: &mut dyn FnMut(&Optimization) -> ControlFlow<()>,
 ) {
@@ -133,7 +143,7 @@ fn repeat_runs(
     loop {
         run += 1;
         crate::progress::run_started(options, run, optimized.data.len());
-        let Ok(next) = optimize_run(&optimized.data, format, format, options) else {
+        let Ok(next) = optimize_run(&optimized.data, format, format, options, settled) else {
             return;
         };
         if !optimized.replace_with_later_pass(input.len(), next) || on_run(optimized).is_break() {
@@ -150,21 +160,24 @@ fn repeat_runs(
 /// stream of every container, APNG frames and archive members included. Like
 /// R19 and R20 it runs whatever the deadline, and each pass has the full
 /// allowance, as a Default run would. One that fails leaves the result of the
-/// pass before it.
+/// pass before it. Each pass copies the streams that an earlier one settled.
 // Out of line: one cold call per Max file.
 #[inline(never)]
 fn replan_with_default_passes(
     input: &[u8],
     format: Format,
     options: &Options,
+    settled: &Arc<SettledStreams>,
     mut pass: usize,
     optimized: &mut Optimization,
 ) {
     let default_options = options.without_exhaustive();
     loop {
         pass += 1;
-        let Ok(next) = optimize_pass(&optimized.data, format, format, &default_options, pass)
-        else {
+        let next = with_settled_streams(Some(Arc::clone(settled)), || {
+            optimize_pass(&optimized.data, format, format, &default_options, pass)
+        });
+        let Ok(next) = next else {
             return;
         };
         if !optimized.replace_with_later_pass(input.len(), next) {

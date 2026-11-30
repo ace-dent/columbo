@@ -679,6 +679,8 @@ fn optimize_member_lanes(
 ) -> Result<Vec<(usize, RawOptimization)>> {
     let calls_per_lane = calls.len() / lanes;
     let lanes_with_extra_call = calls.len() % lanes;
+    // A Default pass's settled streams follow its members to their lanes.
+    let settled = crate::deflate::current_settled_streams();
     thread::scope(|scope| {
         let mut workers = Vec::new();
         workers
@@ -706,8 +708,10 @@ fn optimize_member_lanes(
             };
             match thread::Builder::new()
                 .name(format!("columbo-gzip-members-{lane}"))
-                .spawn_scoped(scope, run_lane)
-            {
+                .spawn_scoped(scope, {
+                    let settled = settled.clone();
+                    move || crate::deflate::with_settled_streams(settled, run_lane)
+                }) {
                 Ok(worker) => workers.push(worker),
                 Err(_) => completed.extend(run_lane()?),
             }
