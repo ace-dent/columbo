@@ -105,7 +105,8 @@ Code comments and the route documentation rely on these project terms.
   once on the selected candidate, and in both modes the payload/header chain (R20) after it
   ([terminal sweep order](routes-and-methods.md#terminal-sweep-order)).
 - **Default / Max**: the two search modes. Max (`--max`, `Options::exhaustive`)
-  adds slower routes.
+  adds slower routes. Either mode can run the whole file again on its own
+  output until a run saves nothing (`--repeat`, `Options::repeat`).
 - **Strict mode**: `--strict 1`, the default (`Options::strict`). Output uses
   complete Huffman alphabets and the standard length-258 code, symbol 285.
 - **Deadline and grace**: the soft deadline stops new routes from starting;

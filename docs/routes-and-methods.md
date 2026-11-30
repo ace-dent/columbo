@@ -1450,6 +1450,7 @@ Default therefore:
   after a win and no sweep repetition (R12)
   ([Terminal sweep order](#terminal-sweep-order));
 - runs none of the Max routes M0–M16, so it makes one pass over a file
+  unless `--repeat` asks for more runs ([Repeated runs](#repeated-runs))
   ([Route-gate reference](#route-gate-reference));
 - under `ApngDefault`, runs each frame's initial planner once without replay and
   skips D1–D3 and the first tree floors, so APNG cost does not grow with every
@@ -1628,6 +1629,50 @@ up plus 5 seconds, no Max row is worse than Default across 957 pairs
 ([DeflOpt benchmark](deflopt-benchmark.md)). On 2,431 APNG stickers, no Max row
 is larger than Default in file bytes or meaningful bits
 ([APNG Default benchmark](deft4j-apng-default-benchmark.md)).
+
+### Repeated runs
+
+`--repeat` (`Options::repeat`) runs the whole file again on each result, in
+either mode, as rerunning Columbo by hand would
+([`src/format/mod.rs`](../src/format/mod.rs)):
+
+- **Effect:** each later run starts from the previous run's output, in the
+  format the first run detected, with the full allowance and the mode's whole
+  pipeline, Max's M15 and M16 included. It keeps a run's result when it is
+  strictly smaller in bytes, then in meaningful bits, and stops at the first
+  run that is not, as M15 does. A first run that changed nothing is not
+  repeated, and a run that fails leaves the result of the run before it.
+  Savings are reported against the original input.
+- **Why it saves:** no route re-plans the streams its own run finished. A later
+  run does: the planner, the source-layout search (D4) and the finish see the
+  finished tokens and blocks as their source and settle in another basin
+  ([evaluation](research/repeated-runs-evaluation.md#default)).
+- **Stop rule:** stopping at the first run that saves no bytes would save 9% of
+  the later runs' work and lose 47 of 26,212 bytes on the test sets, but it
+  stops short where a run that saves only bits leads to a later byte: a
+  generated 129-byte stream goes to 125 bytes, then 125 with fewer bits, 124,
+  124 and 123.
+- **Cost:** in Default the later runs took 1.86 times the first run's
+  instructions on 2,118 inputs, the last of them only confirming that nothing
+  is left. A few files keep saving a few bits per run for many runs. In Max each
+  run takes up to the full allowance, so a file whose runs keep saving takes
+  several allowances.
+- **Max and Default:** a standalone stream or single PNG image never ends above
+  `Default --repeat` under Max at the same allowance ([M16](#m16-default-re-plans)).
+  APNG frames and archive members rely on Max's own margin.
+- **Writes:** the command line writes each run that saves before the next run
+  starts, in place or to `--out`, checking that the file still holds what it
+  read or last wrote ([file safety](file-safety.md#interruption-and-errors)).
+  Stopping Columbo then keeps the savings so far, as stopping a rerun by hand
+  would. Standard output and `--dry-run` get one result at the end. Library
+  callers get each kept run's result from `optimize_with_runs`.
+- **Reports:** each later run prints `Run      N · bytes`, then reports like a
+  first run.
+- **Measured** on 30 November 2026, Default on 2,118 inputs of the standard sets
+  (raw, PNG, APNG, containers, relaxed): later runs saved 26,212 bytes, 0.75%
+  beyond the first run's 3,516,336, on 713 inputs; run 2 saved 23,669 bytes for
+  0.59 times run 1's instructions. On 40 of those inputs, `--repeat` gave the
+  same bytes as rerunning by hand.
 
 ## Suggested implementation order
 
@@ -10734,10 +10779,10 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
   part, and both lineages of a single PNG image.
 - **What it guarantees:** at the same allowance, a standalone stream or a
   single PNG image never ends above Default run again on its own output until a
-  run saves nothing. Frames and members get only the file passes, so for them
-  that holds only where Max's own margin covers it: on 6 APNGs and 5
-  containers, Max at 20 seconds ended 1–185 bytes below Default's fixed point
-  on all 11 before M16.
+  run saves nothing, as `--repeat` runs it ([Repeated runs](#repeated-runs)).
+  Frames and members get only the file passes, so for them that holds only
+  where Max's own margin covers it: on 6 APNGs and 5 containers, Max at 20
+  seconds ended 1–185 bytes below Default's fixed point on all 11 before M16.
 - **Bounds:** each run has Default's own bounds, and the runs stop at the first
   that is not strictly smaller. A run that fails leaves the result before it.
 - **Cost:** wall time past the deadline, about one to three Default runs of the
@@ -10760,6 +10805,28 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
   The last two rows are from the first version, which also re-planned a
   candidate no smaller than Default's result; the APNGs and containers run
   only the file passes, which did not change.
+
+  At the benchmarks' own timeouts, serially, on 573 rows of the DeflOpt, timed
+  deft4j and APNG deft4j benchmarks
+  (`work/benchmark-m16-20261130`):
+
+  | Rows | Smaller / larger | Bytes | Wall | CPU |
+  | --- | ---: | ---: | ---: | ---: |
+  | 120 cut by the deadline, 60 per benchmark | 69 / 0 | −1,958 | +4.6% | +2.9% |
+  | The M15 sample: 353 that finish, 70 that M15 takes to the deadline | 24 / 1 | −11 | +0.6% | +0.4% |
+  | 30 APNGs | 24 / 1 | −463 | +5.4% | +5.7% |
+
+  `windy.png` is 1 byte larger at 10, 15 and 20 seconds and equal at 40: its
+  first pass's Default fixed point is a byte below Max's own result, and M15's
+  deadline-cut second pass from it ends a byte higher than from Max's. That
+  loss was accepted, like the deadline-bound PNGs that settle in other basins
+  ([23 November](benchmark-miss-regression-audit.md#benchmark-regressions-23-november)):
+  moving the fixed point after M15 would cost every Max file that finishes a
+  second Default run. The APNG
+  row 2 bits larger was noise: run alone three times, M16 gave the same bytes
+  each time, inside the baseline's own spread. On the cut rows, the 90th
+  percentile of time past the timeout went from +1.9 to +3.3 seconds and the
+  largest from +3.6 to +12.1, on a 2.3 MB tar.gz that ended 461 bytes smaller.
 
 #### S0: source-max state order
 

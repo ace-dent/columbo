@@ -325,6 +325,7 @@ fn batch_inputs_accept_all_per_file_processing_options() {
         "--raw",
         "--strip",
         "--max",
+        "--repeat",
         "--strict",
         "0",
         "--verbose",
@@ -337,6 +338,7 @@ fn batch_inputs_accept_all_per_file_processing_options() {
     assert_eq!(command.format, Format::Raw);
     assert!(command.options.strip_metadata);
     assert!(command.options.exhaustive);
+    assert!(command.options.repeat);
     assert!(!command.options.strict);
     assert!(command.options.verbose);
     assert_eq!(command.options.timeout, Duration::from_secs(10));
@@ -381,6 +383,8 @@ fn help_describes_only_the_merged_strict_policy() {
     assert!(help.contains("usage: columbo [options] input [input ...]"));
     assert!(help.contains("columbo [options] --out file input"));
     assert!(help.contains("-d, --dry-run"));
+    assert!(help.contains("--repeat           run again on each result"));
+    assert!(help.contains("each run gets the full timeout"));
     assert!(help.contains("--out <file>"));
     assert!(help.contains("instead of optimizing it in place"));
     assert!(help.contains("without writing output"));

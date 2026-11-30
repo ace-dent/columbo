@@ -118,6 +118,7 @@ pub(super) fn parse_args(
             "--raw" => format = Format::Raw,
             "-v" | "--verbose" => options.verbose = true,
             "-m" | "--max" => options.exhaustive = true,
+            "--repeat" => options.repeat = true,
             "-d" | "--dry-run" => dry_run = true,
             "--out" => {
                 index += 1;
@@ -373,6 +374,13 @@ pub(super) fn print_usage(output: &mut dyn Write, color: bool) -> io::Result<()>
     writeln!(
         output,
         "  -m, --max              enable slower byte-seeking searches"
+    )?;
+    writeln!(
+        output,
+        concat!(
+            "      --repeat           run again on each result until a run saves nothing;",
+            "\n                         each run gets the full timeout and is written as it saves"
+        )
     )?;
     writeln!(
         output,

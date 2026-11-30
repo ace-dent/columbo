@@ -9,6 +9,7 @@ mod png;
 mod zip;
 mod zlib;
 
+use std::ops::ControlFlow;
 use std::time::Instant;
 
 use deadline::{scale_duration, SearchDeadline};
@@ -49,20 +50,51 @@ pub(super) fn try_append_bytes(
 }
 
 pub(crate) fn optimize(input: &[u8], requested: Format, options: &Options) -> Result<Optimization> {
+    optimize_with_runs(
+        input,
+        requested,
+        options,
+        &mut |_| ControlFlow::Continue(()),
+    )
+}
+
+/// [`optimize`], handing each kept `--repeat` run's result to `on_run`; see
+/// [`crate::optimize_with_runs`].
+pub(crate) fn optimize_with_runs(
+    input: &[u8],
+    requested: Format,
+    options: &Options,
+    on_run: &mut dyn FnMut(&Optimization) -> ControlFlow<()>,
+) -> Result<Optimization> {
     if input.len() as u64 > options.max_input_bytes {
         return Err(Error::resource_limit(
             "input exceeds configured safety limit",
         ));
     }
 
-    // The expansion limit follows the caller's input, so a later pass over
-    // the smaller output keeps the first pass's limit.
+    // The expansion limit follows the caller's input, so a later pass or run
+    // over the smaller output keeps the first pass's limit.
     let effective_options = options_with_input_expansion_limit(input.len(), options);
     let options = &effective_options;
     let detected = match requested {
         Format::Auto => detect(input).format(),
         explicit => explicit,
     };
+    let mut optimized = optimize_run(input, requested, detected, options)?;
+    if options.repeat {
+        repeat_runs(input, detected, options, &mut optimized, on_run);
+    }
+    Ok(optimized)
+}
+
+/// One run over a file: its first pass and, in Max, M15's repeated passes and
+/// M16's Default passes, all within one allowance.
+fn optimize_run(
+    input: &[u8],
+    requested: Format,
+    detected: Format,
+    options: &Options,
+) -> Result<Optimization> {
     let started = Instant::now();
     let mut optimized = optimize_pass(input, requested, detected, options, 1)?;
     if options.exhaustive {
@@ -72,6 +104,42 @@ pub(crate) fn optimize(input: &[u8], requested: Format, options: &Options) -> Re
         }
     }
     Ok(optimized)
+}
+
+/// Repeated runs (`--repeat`): run the whole file again from its own output,
+/// each run with the full allowance, while a run makes it strictly smaller in
+/// bytes, then in meaningful bits. This is what rerunning by hand does, and
+/// the stop is M15's. Later runs mostly re-plan the streams that the run
+/// before them finished, which no route of a run does. A run that changed
+/// nothing would only be repeated, and one that fails leaves the result of
+/// the run before it.
+///
+/// `on_run` receives the result after the first run and after each later run
+/// that is kept, before the next run starts, so a caller can keep it; a
+/// [`ControlFlow::Break`] stops the runs there.
+// Out of line: one cold call per file.
+#[inline(never)]
+fn repeat_runs(
+    input: &[u8],
+    format: Format,
+    options: &Options,
+    optimized: &mut Optimization,
+    on_run: &mut dyn FnMut(&Optimization) -> ControlFlow<()>,
+) {
+    if optimized.data == input || on_run(optimized).is_break() {
+        return;
+    }
+    let mut run = 1_usize;
+    loop {
+        run += 1;
+        crate::progress::run_started(options, run, optimized.data.len());
+        let Ok(next) = optimize_run(&optimized.data, format, format, options) else {
+            return;
+        };
+        if !optimized.replace_with_later_pass(input.len(), next) || on_run(optimized).is_break() {
+            return;
+        }
+    }
 }
 
 /// Default re-plans (M16) on the whole file: when M15 stops after a pass that
@@ -319,6 +387,6 @@ fn looks_like_zlib(input: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;

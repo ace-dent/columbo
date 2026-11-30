@@ -323,6 +323,52 @@ fn strip_only_size_savings_write_in_place_and_explicit_outputs() {
     }
 }
 
+#[test]
+fn repeat_writes_the_repeated_result_in_place_and_to_an_explicit_output() {
+    let input_bytes = crate::format::test_support::DEFAULT_RERUN_RAW;
+    let options = Options {
+        repeat: true,
+        ..Options::default()
+    };
+    let expected = crate::optimize(input_bytes, Format::Raw, &options)
+        .unwrap()
+        .data;
+    let once = crate::optimize(input_bytes, Format::Raw, &Options::default())
+        .unwrap()
+        .data;
+    assert!(
+        expected.len() < once.len(),
+        "a second run must save on this input"
+    );
+
+    let directory = unique_test_directory();
+    let in_place = directory.join("in-place.deflate");
+    let source = directory.join("source.deflate");
+    let explicit = directory.join("explicit.deflate");
+    fs::write(&in_place, input_bytes).unwrap();
+    fs::write(&source, input_bytes).unwrap();
+    // An existing explicit output is replaced, run by run.
+    fs::write(&explicit, b"old").unwrap();
+    for (input, destination) in [
+        (&in_place, Destination::InPlace),
+        (&source, Destination::Explicit(explicit.clone())),
+    ] {
+        execute(Command {
+            format: Format::Raw,
+            options: options.clone(),
+            inputs: vec![input.clone()],
+            stdin: false,
+            destination,
+        })
+        .unwrap();
+    }
+    assert_eq!(fs::read(&in_place).unwrap(), expected);
+    assert_eq!(fs::read(&explicit).unwrap(), expected);
+    assert_eq!(fs::read(&source).unwrap(), input_bytes);
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 3);
+    fs::remove_dir_all(directory).unwrap();
+}
+
 fn four_byte_deflate_zip() -> Vec<u8> {
     let name = b"a";
     let payload = [0x73, 0x04, 0x02, 0x00]; // "AAAA" in 30 meaningful bits.

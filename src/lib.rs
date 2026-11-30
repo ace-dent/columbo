@@ -26,6 +26,8 @@ mod progress;
 mod sort;
 mod terminal;
 
+use std::ops::ControlFlow;
+
 pub use error::{Error, ErrorKind, Result};
 pub use options::{
     Format, Options, DEFAULT_TIMEOUT, MAX_DECODED_BYTES, MAX_EXPANSION_RATIO, MAX_INPUT_BYTES,
@@ -155,6 +157,26 @@ impl Optimization {
 /// budget for the parsed model before reaching the configurable byte limits.
 pub fn optimize(input: &[u8], format: Format, options: &Options) -> Result<Optimization> {
     let result = format::optimize(input, format, options);
+    deflate::release_thread_header_plans();
+    deflate::release_thread_block_plans();
+    result
+}
+
+/// [`optimize`], handing the result so far to `on_run` as `--repeat` runs, so
+/// a caller can keep it before the next run starts.
+///
+/// With [`Options::repeat`], `on_run` receives the result after the first run
+/// when that run changed the input, then after each later run that made it
+/// strictly smaller; [`ControlFlow::Break`] stops the runs and returns the
+/// result so far. The final result is the last one `on_run` received, unless
+/// it received none. Without `repeat`, `on_run` is never called.
+pub fn optimize_with_runs(
+    input: &[u8],
+    format: Format,
+    options: &Options,
+    on_run: &mut dyn FnMut(&Optimization) -> ControlFlow<()>,
+) -> Result<Optimization> {
+    let result = format::optimize_with_runs(input, format, options, on_run);
     deflate::release_thread_header_plans();
     deflate::release_thread_block_plans();
     result

@@ -167,14 +167,15 @@ cut by the deadline, a second run changed 6, by 24 bytes in all.
    - One loop for both: implement `--repeat` as M15 with a full allowance per
      pass, enabled in Default too, not as a separate CLI loop. M15 already
      reruns the whole file with every container rule. Its guarantee then
-     covers `--repeat`.
+     covers `--repeat`. Built as a loop of whole runs, below.
    - Skip settled streams in later passes, in M15 and `--repeat` alike: a
      stream that the previous pass returned unchanged, with no deadline cut,
      is copied. That is 61–81% of later-pass APNG frame bytes.
    - Not worth a method: an R4/R20 closing fixed point would remove frequent
      but tiny reruns, 527 bytes in all.
    - Stop rule: stop after a run that saves no bytes. It costs 47 bytes,
-     saves 9% of later-run work, and bounds the slow bit-ratchets.
+     saves 9% of later-run work, and bounds the slow bit-ratchets. `--repeat`
+     kept M15's rule instead, below.
 
 ## Default re-plans in Max (M16)
 
@@ -229,6 +230,16 @@ the stream: 9.1 s on `floor pattern.png` (a 9-byte gain), 8.2 s on
 on most others. It does not grow with `-t`, so at the default 180 seconds it is
 a few percent.
 
+**At benchmark timeouts.** On 573 rows of the DeflOpt, timed deft4j and APNG
+deft4j benchmarks, run serially at their own timeouts: 120 rows cut by the
+deadline 69 smaller, none larger, −1,958 bytes, +2.9% CPU; the 423-row M15
+sample 24 smaller, 1 larger, −11 bytes, +0.4% CPU (its 353 rows that finish
+changed by 4 bits); 30 APNGs 24 smaller, −463 bytes, +5.7% CPU. The larger row,
+`windy.png`, is a byte larger up to 20 seconds and equal at 40: the first
+pass's Default fixed point is a byte smaller than Max's own result, and M15's
+deadline-cut second pass from it ends a byte higher. Details are in the
+[M16 entry](../routes-and-methods.md#m16-default-re-plans).
+
 **Timing.** Two alternatives were weighed. Running the fixed point's Default
 runs on a worker beside Max's search would cost a single PNG little wall time,
 since Max keeps about 2.5 of 8 cores busy there. But APNG Max already keeps
@@ -244,3 +255,24 @@ by Default again. On the 11 multi-stream files above, Max at 20 seconds already
 ended 1–185 bytes below that fixed point, so it would have changed nothing; it
 becomes necessary only if `--repeat` makes Default's fixed point a bound Max
 must meet.
+
+## `--repeat`
+
+Built after M16, in [`src/format/mod.rs`](../../src/format/mod.rs), and
+described in [Repeated runs](../routes-and-methods.md#repeated-runs). It is a
+loop of whole runs: each later run starts from the previous output with the
+full allowance and the mode's whole pipeline, M15 and M16 included in Max, and
+the loop stops at the first run that is not strictly smaller in bytes, then in
+meaningful bits.
+
+The bytes-only stop recommended above was not used. On the generated 129-byte
+stream of M16's test, Default goes 129 → 125 → 125 with fewer bits → 124 → 124
+→ 123 bytes, so stopping at the first run that saves no bytes would end at 125.
+M15's rule reaches 123, as rerunning by hand until the file stops changing
+does.
+
+On 40 inputs drawn from the five sets, Default with `--repeat` gave the same
+bytes as rerunning by hand. The command line writes each run that saves before
+the next starts: terminating Columbo during the second run on a 3.2 MB PNG left
+the first run's complete 2,711,729-byte output in place. Skipping streams that
+the previous run left unchanged is not built yet.

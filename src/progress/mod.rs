@@ -91,6 +91,15 @@ pub(crate) fn format_detected(options: &Options, format: Format, deflate_streams
     coordinator::begin_file(deflate_streams.unwrap_or(0), options.timeout);
 }
 
+/// Announce a later `--repeat` run over the previous run's output of `bytes`
+/// bytes. Its passes then report as a first run's do.
+pub(crate) fn run_started(options: &Options, run: usize, bytes: usize) {
+    if !reports_enabled(options) {
+        return;
+    }
+    terminal::write_report(&mut |output| writeln!(output, "\nRun      {run} · {bytes} bytes"));
+}
+
 /// Announce a later Max pass over the previous pass's output of `bytes`
 /// bytes. The pass then reports its format and streams like the first. A
 /// pass without `exhaustive` is one of Max's Default re-plans (M16).

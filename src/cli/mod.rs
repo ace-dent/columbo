@@ -9,10 +9,11 @@ mod report;
 
 use std::env;
 use std::io::{self, IsTerminal};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::optimize;
+use crate::{optimize, optimize_with_runs, Optimization};
 
 use crate::terminal;
 use crate::terminal::spinner::Spinner;
@@ -196,7 +197,39 @@ fn execute_file(
         .checked_add(command.options.timeout)
         .unwrap_or_else(Instant::now);
     let mut spinner = Spinner::start(!detailed, spinner_deadline);
-    let result = optimize(&input, command.format, &command.options);
+    // With --repeat, each run that saves is written as soon as it is kept, as
+    // rerunning by hand would leave it, so stopping Columbo keeps the savings
+    // so far. Stdout and a dry run still get one output at the end.
+    let run_output = if command.options.repeat {
+        command.destination.output_path(input_path)
+    } else {
+        None
+    };
+    // The bytes the last run published, which the output now holds.
+    let mut published: Option<Vec<u8>> = None;
+    let mut run_failure = None;
+    let result = match run_output {
+        Some(output) => {
+            let mut publish_run = |run: &Optimization| {
+                if !run.should_replace() {
+                    return ControlFlow::Continue(());
+                }
+                let expected = published.as_deref().unwrap_or(&input);
+                match publish(output, overwrites_input, expected, &run.data) {
+                    Ok(()) => {
+                        published = Some(run.data.clone());
+                        ControlFlow::Continue(())
+                    }
+                    Err(failure) => {
+                        run_failure = Some(failure);
+                        ControlFlow::Break(())
+                    }
+                }
+            };
+            optimize_with_runs(&input, command.format, &command.options, &mut publish_run)
+        }
+        None => optimize(&input, command.format, &command.options),
+    };
     spinner.stop();
     let optimize_elapsed = optimize_started.map_or(Duration::ZERO, |started| started.elapsed());
     let optimized = match result {
@@ -206,6 +239,10 @@ fn execute_file(
             return Err(1);
         }
     };
+    if let (Some(output), Some(failure)) = (run_output, run_failure) {
+        report_write_failure(output, failure);
+        return Err(1);
+    }
 
     let write_started = detailed.then(Instant::now);
     let output_action = match command.destination.output_path(input_path) {
@@ -230,26 +267,11 @@ fn execute_file(
         }
         None => OutputAction::DryRun,
         Some(output) if optimized.should_replace() => {
-            let written = if overwrites_input {
-                write_file_if_unchanged(output, &input, &optimized.data)
-            } else {
-                write_file(output, &optimized.data).map(|()| true)
-            };
-            match written {
-                Ok(true) => {}
-                Ok(false) => {
-                    eprintln!(
-                        "input changed while it was being optimized; left {:?} unchanged",
-                        output
-                    );
-                    return Err(1);
-                }
-                Err(error) => {
-                    eprintln!(
-                        "could not complete write to {:?}: {}",
-                        output,
-                        error.to_string().escape_debug()
-                    );
+            // A --repeat run may already have published this result.
+            if published.as_deref() != Some(optimized.data.as_slice()) {
+                let expected = published.as_deref().unwrap_or(&input);
+                if let Err(failure) = publish(output, overwrites_input, expected, &optimized.data) {
+                    report_write_failure(output, failure);
                     return Err(1);
                 }
             }
@@ -323,6 +345,47 @@ fn execute_file(
         )
     });
     Ok(())
+}
+
+/// Why an optimized output was not written.
+enum WriteFailure {
+    /// The input no longer held what Columbo last read or wrote.
+    Changed,
+    Io(io::Error),
+}
+
+/// Write `bytes` to `output`. When it replaces the input, write only while
+/// the file still holds `expected`: the input, or the last output written.
+fn publish(
+    output: &Path,
+    overwrites_input: bool,
+    expected: &[u8],
+    bytes: &[u8],
+) -> std::result::Result<(), WriteFailure> {
+    let written = if overwrites_input {
+        write_file_if_unchanged(output, expected, bytes)
+    } else {
+        write_file(output, bytes).map(|()| true)
+    };
+    match written {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(WriteFailure::Changed),
+        Err(error) => Err(WriteFailure::Io(error)),
+    }
+}
+
+fn report_write_failure(output: &Path, failure: WriteFailure) {
+    match failure {
+        WriteFailure::Changed => eprintln!(
+            "input changed while it was being optimized; left {:?} unchanged",
+            output
+        ),
+        WriteFailure::Io(error) => eprintln!(
+            "could not complete write to {:?}: {}",
+            output,
+            error.to_string().escape_debug()
+        ),
+    }
 }
 
 #[cfg(test)]

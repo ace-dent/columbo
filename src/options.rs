@@ -47,8 +47,19 @@ pub struct Options {
     ///
     /// Max also runs the whole file again from its own output while a pass
     /// makes it smaller and time remains, so a run that ends before its
-    /// timeout returns a file that another Max run leaves unchanged.
+    /// timeout returns a file that another Max run leaves unchanged. After a
+    /// pass that the deadline cuts, Default passes re-plan its output instead.
     pub exhaustive: bool,
+    /// Run the whole file again on each result, as rerunning by hand would,
+    /// until a run is not strictly smaller in bytes, then in meaningful bits
+    /// (`--repeat`).
+    ///
+    /// Each run gets the full `timeout` and the mode's whole pipeline, so a
+    /// file whose runs keep saving takes several timeouts. Later runs mostly
+    /// re-plan the streams that the run before them finished.
+    /// [`crate::optimize_with_runs`] hands each kept run's result to the
+    /// caller before the next run starts.
+    pub repeat: bool,
     /// Report route timings, bit gains, and final block choices to standard
     /// output.
     pub verbose: bool,
@@ -107,6 +118,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             exhaustive: false,
+            repeat: false,
             verbose: false,
             strip_metadata: false,
             strict: true,

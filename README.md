@@ -32,6 +32,7 @@ The format of each input is detected automatically, and several inputs are proce
 | Option | Description |
 | --- | --- |
 | `-m`, `--max` | Enable slower block-boundary and token-spelling searches for potentially smaller output. It repeats processing while a pass still saves bytes and time remains. |
+| `--repeat` | Run again on each result, as you would by hand, until a run saves nothing. Each run gets the full `--timeout`, so a file can take several times as long; each run that saves is written before the next starts, so stopping Columbo keeps the savings so far. In Default, later runs saved 0.75% more than the first on the [test sets](docs/research/repeated-runs-evaluation.md#default), for about three times the work in all. |
 | `-d`, `--dry-run` | Run the complete optimization and report savings without writing anything. `--out` and `--stdout` are ignored. |
 | `--out <file>` | Write a single input to `file` instead of replacing it. |
 | `--stdout` | Write a single input's output to standard output. Reports then go to standard error. |

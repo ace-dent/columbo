@@ -3,9 +3,10 @@
 
 //! End-to-end checks through the public, reusable Rust API.
 
+use std::ops::ControlFlow;
 use std::thread;
 
-use columbo::{optimize, ErrorKind, Format, Options, MAX_EXPANSION_RATIO};
+use columbo::{optimize, optimize_with_runs, ErrorKind, Format, Options, MAX_EXPANSION_RATIO};
 
 const EMPTY_RAW: &[u8] = &[0x03, 0x00];
 const EMPTY_ZLIB: &[u8] = &[0x78, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01];
@@ -32,6 +33,30 @@ fn explicit_raw_mode_resolves_an_ambiguous_header() {
     assert!(optimize(ZLIB_LIKE_RAW, Format::Auto, &options).is_err());
     let explicit = optimize(ZLIB_LIKE_RAW, Format::Raw, &options).unwrap();
     assert!(!explicit.data.is_empty());
+}
+
+#[test]
+fn run_results_reach_the_caller_only_with_repeat() {
+    for repeat in [false, true] {
+        let options = Options {
+            repeat,
+            ..Options::default()
+        };
+        let mut calls = 0;
+        let result = optimize_with_runs(EMPTY_ZLIB, Format::Zlib, &options, &mut |_| {
+            calls += 1;
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        // Normalizing the header changes the bytes, so with repeat the first
+        // run is handed over, though it saves nothing worth writing; a second
+        // run changes nothing more.
+        assert_eq!(calls, usize::from(repeat));
+        assert_eq!(
+            result,
+            optimize(EMPTY_ZLIB, Format::Zlib, &options).unwrap()
+        );
+    }
 }
 
 #[test]
