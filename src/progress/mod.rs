@@ -92,12 +92,20 @@ pub(crate) fn format_detected(options: &Options, format: Format, deflate_streams
 }
 
 /// Announce a later Max pass over the previous pass's output of `bytes`
-/// bytes. The pass then reports its format and streams like the first.
+/// bytes. The pass then reports its format and streams like the first. A
+/// pass without `exhaustive` is one of Max's Default re-plans (M16).
 pub(crate) fn pass_started(options: &Options, pass: usize, bytes: usize) {
     if !reports_enabled(options) {
         return;
     }
-    terminal::write_report(&mut |output| writeln!(output, "\nPass     {pass} · {bytes} bytes"));
+    let mode = if options.exhaustive {
+        ""
+    } else {
+        "Default · "
+    };
+    terminal::write_report(&mut |output| {
+        writeln!(output, "\nPass     {pass} · {mode}{bytes} bytes")
+    });
 }
 
 /// Print any remaining stream reports once container work has finished.

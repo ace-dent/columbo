@@ -147,7 +147,17 @@ fn optimize_stream(
         deadline: &deadlines.primary,
         progress,
     };
-    let (mut candidate, exact_default) = select_candidate(&context, &deadlines)?;
+    let (mut candidate, exact_default, default_result) = select_candidate(&context, &deadlines)?;
+    if let Some(default_result) = default_result {
+        let allowance_spent = started.elapsed() >= options.timeout;
+        improve_with_default_replans(
+            &context,
+            &mut candidate,
+            &default_result,
+            allowance_spent,
+            grace,
+        )?;
+    }
 
     let keep_original = !options.strict && !candidate.is_strictly_smaller_than_source(source);
     let deflate_bits = if keep_original {
@@ -692,16 +702,109 @@ fn prepare_source_blocks(
     Ok(())
 }
 
+/// Default re-plans (M16) on one stream. Neither Max's routes nor its Default
+/// floor re-plan the stream they finished; Default run again on its own
+/// output does, and M15 does it for Max only while time remains.
+///
+/// - The Default fixed point: Default's own result is run by Default again
+///   while each run makes it strictly smaller, as Default rerun by hand ends,
+///   so Max never ends above it.
+/// - The re-plan: once the stream's allowance is spent, M15 cannot follow,
+///   so Max's candidate is run by Default in the same way, unless it is no
+///   smaller than Default's result, which the fixed point already reruns.
+///
+/// The smallest of the three is kept. Like R19 and R20, both run whatever the
+/// deadline; each costs a few Default runs of the stream, not a share of the
+/// allowance.
+fn improve_with_default_replans(
+    context: &RouteContext<'_>,
+    candidate: &mut Candidate,
+    default_result: &Candidate,
+    allowance_spent: bool,
+    grace: Duration,
+) -> Result<()> {
+    let replanned = if allowance_spent && candidate.is_strictly_smaller_than(default_result) {
+        let step = context.progress.start("Default re-plan");
+        let replanned = repeat_default_runs(context, candidate, grace, "Default re-plan")?;
+        step.finish(context.report_optional(replanned.as_ref()));
+        replanned
+    } else {
+        None
+    };
+    let step = context.progress.start("Default fixed point");
+    let fixed = repeat_default_runs(context, default_result, grace, "Default fixed point")?;
+    step.finish(context.report_optional(fixed.as_ref()));
+    for contender in [replanned, fixed].into_iter().flatten() {
+        candidate.replace_if_smaller(contender);
+    }
+    Ok(())
+}
+
+/// Run Default on `start` again, under the stream's floor policy and
+/// allowance, while each run makes it strictly smaller. `None` when the first
+/// run does not.
+fn repeat_default_runs(
+    context: &RouteContext<'_>,
+    start: &Candidate,
+    grace: Duration,
+    route: &'static str,
+) -> Result<Option<Candidate>> {
+    let mut options = context.options.without_exhaustive();
+    // The caller's step reports the result; the runs themselves stay quiet.
+    options.verbose = false;
+    let mut best: Option<Candidate> = None;
+    loop {
+        let current = best.as_ref().unwrap_or(start);
+        let next = optimize_stream(
+            &current.data,
+            &options,
+            context.source.decoded_limit,
+            context.default_floor,
+            grace,
+        )?;
+        if !is_strictly_better(
+            next.data.len(),
+            next.info.deflate_bits,
+            current.data.len(),
+            current.bits,
+        ) {
+            return Ok(best);
+        }
+        best = Some(Candidate::from_bytes(
+            next.data,
+            next.info.deflate_bits,
+            route,
+        ));
+    }
+}
+
+/// Keep the bytes of `contender`, one form of Default's own result, in `best`
+/// when it is strictly smaller than the forms seen so far.
+fn note_default_form(best: &mut Option<Candidate>, contender: &Candidate) {
+    if best
+        .as_ref()
+        .map_or(true, |best| contender.is_strictly_smaller_than(best))
+    {
+        *best = Some(Candidate::from_bytes(
+            contender.data.clone(),
+            contender.bits,
+            "Default fixed point",
+        ));
+    }
+}
+
 /// Run every eligible route family and return the selected complete candidate.
 ///
 /// The bounded phases (through [`close_no_split_lineage`]) build independent
 /// Max lineages beside the ordinary floor. [`establish_comparison_floor`] then
 /// fixes the incumbent, which each later phase may only replace with a
-/// strictly smaller complete candidate.
+/// strictly smaller complete candidate. Beside it come Default's exact
+/// endpoint under `SharedExact`, and Default's own result for the Default
+/// fixed point (M16).
 fn select_candidate(
     context: &RouteContext<'_>,
     deadlines: &StreamDeadlines,
-) -> Result<(Candidate, Option<DefaultEndpoint>)> {
+) -> Result<(Candidate, Option<DefaultEndpoint>, Option<Candidate>)> {
     let mut state = RouteState::default();
     let guaranteed_floor = build_guaranteed_floor(context, &mut state)?;
     let eligibility = RouteEligibility::new(context, deadlines.share);
@@ -731,8 +834,24 @@ fn select_candidate(
     // Default's own result has R19 and R20 applied to it, so Max keeps that
     // form of each endpoint as a competitor too.
     let mut closed_default = None;
+    // The smallest form of Default's own result, bytes only, for the Default
+    // fixed point (M16). Only a standalone stream or a single PNG image has a
+    // Default run of its own; frames and members share their file's time, and
+    // their files get M16's file part instead.
+    let note_default = context.options.exhaustive
+        && matches!(
+            context.default_floor,
+            DefaultFloor::Complete | DefaultFloor::CompleteThenBounded
+        );
+    let mut default_result = None;
     if let Some(complete_default) = state.default.complete.take() {
         closed_default = close_candidate(context, &complete_default, false)?;
+        if note_default {
+            note_default_form(&mut default_result, &complete_default);
+            if let Some(closed) = closed_default.as_ref() {
+                note_default_form(&mut default_result, closed);
+            }
+        }
         candidate.replace_if_smaller(complete_default);
     }
     if let Some(parent) = deferred_split_parent {
@@ -744,11 +863,26 @@ fn select_candidate(
         let finished = finish_terminal_searches(context, deadlines, source_topology)?;
         candidate.replace_if_smaller(finished);
     }
+    let slid_default = state.default.slid.take();
+    if note_default {
+        if let Some(slid) = slid_default.as_ref() {
+            note_default_form(&mut default_result, slid);
+        }
+    }
     let candidate = close_final_competitors(
         candidate,
-        state.default.slid.take(),
+        slid_default,
         closed_default,
-        |competitor, report| close_candidate(context, competitor, report),
+        |competitor, report| {
+            let closed = close_candidate(context, competitor, report)?;
+            // Only the slid endpoint is closed without a report.
+            if note_default && !report {
+                if let Some(closed) = closed.as_ref() {
+                    note_default_form(&mut default_result, closed);
+                }
+            }
+            Ok(closed)
+        },
     )?;
     let mut exact = state.default.exact;
     if let Some(endpoint) = exact.as_mut() {
@@ -760,7 +894,7 @@ fn select_candidate(
             context.source.identity,
         )?;
     }
-    Ok((candidate, exact))
+    Ok((candidate, exact, default_result))
 }
 
 /// Close Max's candidate and Default's slid endpoint each on its own, then keep

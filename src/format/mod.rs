@@ -66,9 +66,43 @@ pub(crate) fn optimize(input: &[u8], requested: Format, options: &Options) -> Re
     let started = Instant::now();
     let mut optimized = optimize_pass(input, requested, detected, options, 1)?;
     if options.exhaustive {
-        repeat_max_passes(input, detected, options, started, &mut optimized);
+        let (settled, pass) = repeat_max_passes(input, detected, options, started, &mut optimized);
+        if !settled {
+            replan_with_default_passes(input, detected, options, pass, &mut optimized);
+        }
     }
     Ok(optimized)
+}
+
+/// Default re-plans (M16) on the whole file: when M15 stops after a pass that
+/// still changed the file, because the deadline cut that pass or no time
+/// remained, run Default passes over Max's output while each makes it
+/// smaller. M15's next pass would have re-planned the finished streams; a
+/// Default pass is the cheapest form of that re-plan, and it reaches every
+/// stream of every container, APNG frames and archive members included. Like
+/// R19 and R20 it runs whatever the deadline, and each pass has the full
+/// allowance, as a Default run would. One that fails leaves the result of the
+/// pass before it.
+// Out of line: one cold call per Max file.
+#[inline(never)]
+fn replan_with_default_passes(
+    input: &[u8],
+    format: Format,
+    options: &Options,
+    mut pass: usize,
+    optimized: &mut Optimization,
+) {
+    let default_options = options.without_exhaustive();
+    loop {
+        pass += 1;
+        let Ok(next) = optimize_pass(&optimized.data, format, format, &default_options, pass)
+        else {
+            return;
+        };
+        if !optimized.replace_with_later_pass(input.len(), next) {
+            return;
+        }
+    }
 }
 
 /// Repeated passes (M15): run the whole file again on Max's own output, while
@@ -82,6 +116,10 @@ pub(crate) fn optimize(input: &[u8], requested: Format, options: &Options) -> Re
 ///
 /// A later pass has the time the earlier ones left, so the file's allowance
 /// and hard stop hold. One that fails leaves the result of the pass before it.
+///
+/// Returns whether the passes settled, with a last pass that changed nothing
+/// or failed, and the number of that last pass. A run that stops while its
+/// last pass still changed the file gets M16's Default passes instead.
 // Out of line: one cold call per Max file.
 #[inline(never)]
 fn repeat_max_passes(
@@ -90,7 +128,7 @@ fn repeat_max_passes(
     options: &Options,
     started: Instant,
     optimized: &mut Optimization,
-) {
+) -> (bool, usize) {
     // A pass that changed nothing would only be repeated.
     let mut changed = optimized.data != input;
     let mut pass = 1_usize;
@@ -105,10 +143,11 @@ fn repeat_max_passes(
             ..options.clone()
         };
         let Ok(next) = optimize_pass(&optimized.data, format, format, &pass_options, pass) else {
-            break;
+            return (true, pass);
         };
         changed = optimized.replace_with_later_pass(input.len(), next);
     }
+    (!changed, pass)
 }
 
 /// One pass over a file in the `detected` format. A pass after the first,

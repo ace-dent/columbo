@@ -17,7 +17,7 @@ changes, why that saves bits, and how to price, verify and schedule the result.
 For Columbo itself, it is the authority on production routing: the format,
 topology, work, memory, mode and deadline gates that decide which optional
 routes build complete candidates. Code comments and other documents cite its
-labels (R1–R21, D1–D4, M0–M15, G0, G0t, S0) and its anchors.
+labels (R1–R21, D1–D4, M0–M16, G0, G0t, S0) and its anchors.
 
 The code under [`src/`](../src/) is the ground truth. Where this document and
 the code disagree, the code is right and the document needs fixing.
@@ -43,7 +43,7 @@ explains each method. Part 3, from
 | Support PNG, ZIP, GZIP or zlib | [Container methods](#container-methods) |
 | Make the search fast | [Candidate reuse and duplicate-work control](#candidate-reuse-and-duplicate-work-control), [Multithreading](#multithreading) |
 | Add time limits and a slower mode | [Default and Max](#default-and-max), [Time limits](#time-limits), [Floors and the Max guarantee](#floors-and-the-max-guarantee) |
-| Find when Columbo runs a route, and its limits | [Routing decision tree](#routing-decision-tree); [Route-gate reference](#route-gate-reference) for G0, G0t, M0–M15 and S0; each R or D method entry's gates list; [Inner stream-planner gates](#inner-stream-planner-gates) |
+| Find when Columbo runs a route, and its limits | [Routing decision tree](#routing-decision-tree); [Route-gate reference](#route-gate-reference) for G0, G0t, M0–M16 and S0; each R or D method entry's gates list; [Inner stream-planner gates](#inner-stream-planner-gates) |
 | Look up a label such as R13 or M7a | [Label index](#label-index) |
 | Read verbose reports | [Scheduling and observability](#scheduling-and-observability) |
 | Find a method's code or its credits | [Source map](#source-map), [Attribution](#attribution) |
@@ -58,7 +58,7 @@ Reading notes:
 - Each exact gate or bound is written in one place, and other sections link to
   it. R1–R21 and D1–D4 keep theirs in their Part 2 entry, under "Columbo's gates
   and bounds", except R12, whose rule is in
-  [Sweep repetition (R12)](#sweep-repetition-r12). G0, G0t, M0–M15, S0 and the
+  [Sweep repetition (R12)](#sweep-repetition-r12). G0, G0t, M0–M16, S0 and the
   replay limits are in the [route-gate reference](#route-gate-reference), and
   the planner's inner gates are in
   [Inner stream-planner gates](#inner-stream-planner-gates).
@@ -409,7 +409,7 @@ integrated
 and, in strict mode only, the
 [balanced-tree cleanup (D3)](#tree-lengthening-and-balanced-tree-cleanup-d3).
 The [source topology (D4)](#source-topology-d4) is a separate lineage. M labels
-name Max routes and the rules that schedule them (M0–M15), G0 and G0t the timing
+name Max routes and the rules that schedule them (M0–M16), G0 and G0t the timing
 gates, and S0 the source-max state order. Suffixed labels such as R1b, M2c and
 M10a–M10d are variants. The [label index](#label-index) lists them all.
 
@@ -1371,7 +1371,10 @@ Four rules turn the timeout into stopping points
     clock;
   - two steps limited to small streams: tree lengthening and balanced-tree
     cleanup (D3), and the compact payload-tree floor, which still needs a
-    nonzero timeout unless it is mandatory.
+    nonzero timeout unless it is mandatory;
+  - Max's Default re-plans, which run after the deadline like R19 and R20 and
+    cost a few Default runs of the stream or file
+    ([M16](#m16-default-re-plans)).
 
   A Max stream can therefore run past its timeout plus grace when its Default
   route alone takes longer. Under a rejected schedule, a reclaim pass's
@@ -1446,7 +1449,7 @@ Default therefore:
 - runs one terminal sweep without R6–R11 and R21, with one extra R13–R15 pass
   after a win and no sweep repetition (R12)
   ([Terminal sweep order](#terminal-sweep-order));
-- runs none of the Max routes M0–M15, so it makes one pass over a file
+- runs none of the Max routes M0–M16, so it makes one pass over a file
   ([Route-gate reference](#route-gate-reference));
 - under `ApngDefault`, runs each frame's initial planner once without replay and
   skips D1–D3 and the first tree floors, so APNG cost does not grow with every
@@ -1509,6 +1512,9 @@ Repetition paid only once terminal time was reserved
 start until the hard stop, with a finalization share outside the 1 MiB class,
 made 242 DeflOpt Max rows smaller, 701 identical and 14 larger, 11,602 bytes net
 ([linear finalization share](benchmark-miss-regression-audit.md#linear-finalization-share-on-8-october-2026)).
+A pass that the deadline cuts gets no M15 pass, so Default re-plans its
+result, for a few Default runs: on the 27-PNG Max sample at 20 seconds that
+saved more than doubling the allowance did ([M16](#m16-default-re-plans)).
 
 **How Columbo meets rule 3.** Max keeps Default's complete result wherever it
 can, and it may replace that result only by winning against it:
@@ -1520,6 +1526,11 @@ can, and it may replace that result only by winning against it:
   ([Floor policies](#floor-policies)). D4 must be part of it: without D4, Max
   once ended a PNG above Default at the same allowance
   ([Source topology (D4)](#source-topology-d4)).
+- **Default's fixed point.** Under `Complete` and `CompleteThenBounded`, Max
+  also runs Default's own result through Default again until a run saves
+  nothing, so it never ends above Default rerun by hand at the same allowance
+  ([M16](#m16-default-re-plans)). Frames and archive members get only M16's
+  file passes.
 - **Default options in the mandatory floors.** The mandatory floors run with
   Default options and Default's work bounds, so they repeat Default's own steps
   exactly, even when Max's optional budget has expired. That rules out Max-only
@@ -8519,7 +8530,9 @@ allowance, or a shorter part of it when the stream reserves a G0t terminal share
 and decoded and at most 128 source wire blocks. The single-image PNG route
 families are M2, M2c, M3, M4, M6, M8, M9, M10a, M10c and the late M2 route. M1
 and M11–M14 run under every Max policy. M15 is not a stream policy: it repeats
-the whole file ([M15](#m15-repeated-passes)).
+the whole file ([M15](#m15-repeated-passes)). M16 re-plans each `Complete` and
+`CompleteThenBounded` stream, and the whole file after a pass M15 could not
+follow ([M16](#m16-default-re-plans)).
 
 | Policy | M0 prebuild | Bounded phase (M5, M7, M7a, M10b) | Single-image PNG families | Source-max worker beside M10b | M10d | G0t share |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -8959,12 +8972,16 @@ the relaxed-mode check in step 15 do work; every other step runs only in Max.
 15. Max's exact policies compare Default's slid final competitor, or its
     first-route cut when smaller. Relaxed mode then runs R19 on the result, and
     both modes the payload/header chain (R20), in Max on Default's endpoints
-    too; the source is kept unless the result is strictly smaller; and the
-    strict floor competes last
+    too; under `Complete` and `CompleteThenBounded`, Max then reruns Default's
+    result through Default to its fixed point, and its own result too once the
+    allowance is spent ([M16](#m16-default-re-plans)); the source is kept
+    unless the result is strictly smaller; and the strict floor competes last
     ([Strict and relaxed output](#strict-and-relaxed-output)).
 16. Max only, above every container: while the pass changed the file and time
     remains, the whole file runs again from its own output
-    ([M15](#m15-repeated-passes)).
+    ([M15](#m15-repeated-passes)). If the last pass still changed the file,
+    Default passes follow while they make it smaller
+    ([M16](#m16-default-re-plans)).
 
 The diagrams below show these phases as decisions.
 [Default and standalone max](#default-and-standalone-max) draws Default's steps
@@ -9588,7 +9605,7 @@ Provenance: Columbo.
 
 This section holds the exact gates that the other sections link to: the two
 timing gates (G0, G0t), the rules every terminal method shares, the Max routes
-(M0–M15) with the source-max state order (S0), and the replay limits. Each R and
+(M0–M16) with the source-max state order (S0), and the replay limits. Each R and
 D label keeps its own gates in its Part 2 entry, under "Columbo's gates and
 bounds", and R12's are under [Sweep repetition (R12)](#sweep-repetition-r12).
 The planner's inner gates are in
@@ -9668,6 +9685,7 @@ terminal methods and S for the source-max state order
 | M13 | Rewritten-seed refinement | Max, every policy | After M12, before M2 late | [M13](#m13-rewritten-seed-refinement); [method](#floor-seeded-and-rewritten-seed-refinement-m7-m7a-m13) |
 | M14 | Replaced-candidate close | Max, every policy | Terminal stage, after the incumbent's R1–R18 finish | [M14](#m14-replaced-candidate-close) |
 | M15 | Repeated passes | Max, the whole file | After a pass that changed the file, while time remains | [M15](#m15-repeated-passes) |
+| M16 | Default re-plans | Max, `Complete` and `CompleteThenBounded` streams; the whole file | After Max's selection; after a pass M15 could not follow | [M16](#m16-default-re-plans) |
 | R1 | Original-match restoration | Both modes | First in every sweep | [Original-match restoration (R1)](#original-match-restoration-r1) |
 | R1b | Strict distance completion | Both modes; strict only | After R1 | [Strict distance completion (R1b)](#strict-distance-completion-r1b) |
 | R1c | Fixed-tree boundary slide | Both modes | After R5 (Default; R1b under `ApngDefault`) or R21 (Max); again after each R13–R17 win | [Fixed-tree boundary slide (R1c)](#fixed-tree-boundary-slide-r1c) |
@@ -10652,8 +10670,9 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
   a complete run, so the result is never above the first pass's: Max still
   never ends above Default, nor relaxed mode above strict mode.
 - **What it does not:** a deadline can cut any pass, and then a later run can
-  still save. Max is also not compared with repeated Default runs: on one
-  synthetic stream two Default passes end 1 bit below Max's fixed point.
+  still save; M16's Default passes follow such a pass. Nor does Max's own
+  fixed point reach repeated Default runs: on one synthetic stream two Default
+  passes ended 1 bit below it, which M16's Default fixed point now covers.
 - **Bounds:** the file's allowance and hard stop. A later pass's mandatory
   work can run past them as the first pass's can
   ([Floors and the Max guarantee](#floors-and-the-max-guarantee)). A pass that
@@ -10678,6 +10697,69 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
   them M15 saved 6 bytes for 1.29 times the wall time, mostly the confirming
   last pass. M15 was kept: given time, Max is meant to reach the full savings
   ([audit](benchmark-miss-regression-audit.md#benchmark-regressions-23-november)).
+
+#### M16: Default re-plans
+
+- **Runs:** Max only, in two places, both whatever the deadline, like R19 and
+  R20:
+  - on each stream under `Complete` and `CompleteThenBounded`, a standalone
+    stream or a single PNG image, after Max selects its candidate and before
+    the source and the strict floor compete
+    ([`src/deflate/optimize/schedule.rs`](../src/deflate/optimize/schedule.rs));
+  - on the whole file, above every container, when M15 stops after a pass that
+    still changed the file ([`src/format/mod.rs`](../src/format/mod.rs)).
+- **Why:** M15 re-plans Max's finished output only while time remains, and Max
+  runs its Default floor once. A pass cut by the deadline got neither re-plan,
+  so Default run again by hand on its own output could end below Max even at
+  twice the allowance. `file05-deft4j-t34s.png` ended at 247,161 bytes under
+  Max at both 20 and 40 seconds, and at 246,164 after four Default runs in 2.3
+  CPU seconds; a 3.2 MB PNG ended 63 bytes above Default's fixed point under
+  Max at 40 seconds
+  ([evaluation](research/repeated-runs-evaluation.md#max)).
+- **Effect on a stream:**
+  - *Default fixed point.* The smallest form of Default's own result that Max
+    keeps, from the complete and slid endpoints with and without R19 and R20,
+    is run by Default again, under the stream's policy and allowance, while
+    each run is strictly smaller in bytes, then in meaningful bits.
+  - *Default re-plan.* Once the stream's allowance is spent, Max's candidate is
+    run by Default the same way, unless it is no smaller than Default's result,
+    which the fixed point already reruns. On single-image PNGs the winner
+    usually comes from the early lineage, so the main lineage's candidate is
+    often Default's result: re-planning it as well repeated the fixed point's
+    work for 5–6 seconds.
+  - The smallest of Max's candidate and the two is kept.
+- **Effect on the file:** while each makes the file strictly smaller, Default
+  passes run over Max's output, each with the full allowance as a Default run
+  would have. They reach APNG frames and archive members, which have no stream
+  part, and both lineages of a single PNG image.
+- **What it guarantees:** at the same allowance, a standalone stream or a
+  single PNG image never ends above Default run again on its own output until a
+  run saves nothing. Frames and members get only the file passes, so for them
+  that holds only where Max's own margin covers it: on 6 APNGs and 5
+  containers, Max at 20 seconds ended 1–185 bytes below Default's fixed point
+  on all 11 before M16.
+- **Bounds:** each run has Default's own bounds, and the runs stop at the first
+  that is not strictly smaller. A run that fails leaves the result before it.
+- **Cost:** wall time past the deadline, about one to three Default runs of the
+  stream or file: about 9 seconds on 650 KB PNGs, 5–8 seconds on 0.4–3 MB PNGs,
+  under 2 seconds on most smaller files. It does not grow with the allowance.
+- **Reports:** the stream steps `Default re-plan` and `Default fixed point`;
+  each file pass prints `Pass     N · Default · bytes` and then reports like a
+  Default run.
+- **Measured** on 30 November 2026 against `d014b72`, distribution builds,
+  each file run by both builds in turn:
+
+  | Sample | Allowance, lanes | Bytes | Smaller / larger | CPU | Wall |
+  | --- | --- | ---: | ---: | ---: | ---: |
+  | 27 PNGs: the 25-PNG Max sample and two `file05` files | 20 s, 1 | −7,758 | 14 / 0 | +6.0% | +11.2% |
+  | 6 APNGs, 5 containers | 20 s, 1 | −129 | 9 / 0 | +2.9% | +4.2% |
+  | 309 raw streams ≤ 2 KB | 10 s, 4 | −26 | 5 / 0 | +0.5% | +0.5% |
+
+  On the 27 PNGs the total is 555 bytes below Max at 40 seconds. Default
+  output is byte-identical on 365 raw streams, 300 PNGs and 200 containers.
+  The last two rows are from the first version, which also re-planned a
+  candidate no smaller than Default's result; the APNGs and containers run
+  only the file passes, which did not change.
 
 #### S0: source-max state order
 

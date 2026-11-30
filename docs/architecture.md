@@ -111,7 +111,7 @@ Code comments and the route documentation rely on these project terms.
 - **Deadline and grace**: the soft deadline stops new routes from starting;
   active work may continue for a grace of 10% of the timeout plus one second,
   until the hard stop.
-- **Route labels**: D1–D4, G0, G0t, M0–M15, R1–R20, S0, and their suffixed
+- **Route labels**: D1–D4, G0, G0t, M0–M16, R1–R21, S0, and their suffixed
   variants such as R1b, M2c and M10a name gates and routes; the
   [label index](routes-and-methods.md#label-index) lists every label, and the
   [route-gate reference](routes-and-methods.md#route-gate-reference) gives
