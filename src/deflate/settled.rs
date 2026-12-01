@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Andrew C.E. Dent <https://github.com/ace-dent>
 
-//! Streams that a Default optimization of the current file returned unchanged.
+//! Streams that an optimization of the current file returned unchanged.
 //!
 //! Default is deterministic for a stream whose search ended before its soft
 //! deadline: the same bytes, floor policy and options give the same result. A
@@ -10,36 +10,52 @@
 //! instead of optimizing it again. APNG frames and archive members settle at
 //! different times, so in a later pass many of them already have.
 //!
+//! Max's results depend on the time they get, so Max keeps a record only under
+//! `--repeat`, whose runs each give every stream the same share of the same
+//! allowance. A Max call that returns a stream unchanged records the hard stop
+//! it had, and a later run copies the stream for a call with no more time than
+//! that: the search it would repeat. The first run copies nothing, so it is
+//! one Max run.
+//!
 //! A call that can run Default on a file more than once (`--repeat`, or Max
 //! with M16) installs one [`SettledStreams`] for the calling thread with
 //! [`with_settled_streams`], and the containers hand it to their member and
-//! frame workers. Only Default runs under Default's own floor policies use it,
-//! M16's stream-level runs included: Max's results depend on the time they
-//! get. The stream optimizer checks it after parsing, keyed on the stream's
-//! own bytes, so a stream matches however it is reached.
+//! frame workers. Default runs use it under Default's own floor policies,
+//! M16's stream-level runs included. The stream optimizer checks it after
+//! parsing, keyed on the stream's own bytes, so a stream matches however it is
+//! reached.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use crate::checksum::{adler32_update, crc32_update};
 use crate::Options;
 
 use super::DefaultFloor;
 
-/// The settled streams of one file, shared by its Default passes and their
-/// workers.
+/// The settled streams of one file, shared by its passes and their workers.
 #[derive(Default)]
 pub(crate) struct SettledStreams {
-    keys: Mutex<HashSet<SettledKey>>,
+    /// Each settled stream, with the latest hard stop of a Max call that
+    /// returned it unchanged; a Default stream's is unused.
+    streams: Mutex<HashMap<SettledKey, Duration>>,
+    /// Whether Max calls record the streams they return unchanged
+    /// (`--repeat`).
+    records_max: bool,
+    /// Whether Max calls copy them: from the second `--repeat` run on.
+    copies_max: AtomicBool,
 }
 
-/// What decides a stream's Default result: its bytes, by length and two
-/// checksums, its floor policy, its decoded limit and the options that shape
+/// What decides a stream's result: its bytes, by length and two checksums,
+/// the mode, its floor policy, its decoded limit and the options that shape
 /// the output. A checksum collision could only copy a stream that would have
 /// improved; the copy is still the valid source.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct SettledKey {
+    exhaustive: bool,
     policy: DefaultFloor,
     decoded_limit: u64,
     strict: bool,
@@ -65,7 +81,23 @@ impl SettledKey {
                 | DefaultFloor::Shared
                 | DefaultFloor::ApngDefault
         );
-        (!options.exhaustive && default_policy).then(|| Self {
+        (!options.exhaustive && default_policy)
+            .then(|| Self::new(input, options, decoded_limit, policy))
+    }
+
+    /// The key of `input` for a Max call under any policy.
+    pub(crate) fn for_max_stream(
+        input: &[u8],
+        options: &Options,
+        decoded_limit: u64,
+        policy: DefaultFloor,
+    ) -> Self {
+        Self::new(input, options, decoded_limit, policy)
+    }
+
+    fn new(input: &[u8], options: &Options, decoded_limit: u64, policy: DefaultFloor) -> Self {
+        Self {
+            exhaustive: options.exhaustive,
             policy,
             decoded_limit,
             strict: options.strict,
@@ -73,18 +105,51 @@ impl SettledKey {
             length: input.len(),
             crc32: crc32_update(0, input),
             adler32: adler32_update(1, input),
-        })
+        }
     }
 }
 
 impl SettledStreams {
-    pub(crate) fn contains(&self, key: SettledKey) -> bool {
-        self.keys.lock().is_ok_and(|keys| keys.contains(&key))
+    /// A record whose Max calls also record what they return unchanged
+    /// (`--repeat`), when `records_max`.
+    pub(crate) fn new(records_max: bool) -> Self {
+        Self {
+            records_max,
+            ..Self::default()
+        }
     }
 
-    pub(crate) fn insert(&self, key: SettledKey) {
-        if let Ok(mut keys) = self.keys.lock() {
-            keys.insert(key);
+    /// Whether Max calls keep a record.
+    pub(crate) fn keeps_max_streams(&self) -> bool {
+        self.records_max
+    }
+
+    /// From now on, Max calls copy what earlier runs recorded.
+    pub(crate) fn copy_max_streams(&self) {
+        self.copies_max.store(self.records_max, Ordering::Relaxed);
+    }
+
+    /// Whether to copy the stream of `key` for a call with `timeout`: a Default
+    /// stream whatever its time, a Max stream in a later run whose call has no
+    /// more time than the latest that returned it unchanged had to its hard
+    /// stop.
+    pub(crate) fn contains(&self, key: SettledKey, timeout: Duration) -> bool {
+        if key.exhaustive && !self.copies_max.load(Ordering::Relaxed) {
+            return false;
+        }
+        self.streams.lock().is_ok_and(|streams| {
+            streams
+                .get(&key)
+                .is_some_and(|&hard_stop| !key.exhaustive || timeout <= hard_stop)
+        })
+    }
+
+    /// Record the stream of `key` as returned unchanged by a call that had
+    /// until `hard_stop`.
+    pub(crate) fn insert(&self, key: SettledKey, hard_stop: Duration) {
+        if let Ok(mut streams) = self.streams.lock() {
+            let recorded = streams.entry(key).or_insert(hard_stop);
+            *recorded = (*recorded).max(hard_stop);
         }
     }
 }

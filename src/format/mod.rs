@@ -85,9 +85,10 @@ pub(crate) fn optimize_with_runs(
     };
     // The file's Default runs share the streams they leave unchanged: later
     // runs, and in Max M16's Default runs, copy them. A single Default run
-    // could only reuse a stream it meets twice, so it keeps no record.
-    let settled =
-        (options.repeat || options.exhaustive).then(|| Arc::new(SettledStreams::default()));
+    // could only reuse a stream it meets twice, so it keeps no record. Max
+    // `--repeat` runs keep one of their own, which later runs copy.
+    let settled = (options.repeat || options.exhaustive)
+        .then(|| Arc::new(SettledStreams::new(options.repeat && options.exhaustive)));
     with_settled_streams(settled, || {
         let (mut optimized, fixed_point) = optimize_run(input, requested, detected, options)?;
         if options.repeat {
@@ -324,7 +325,8 @@ fn rerun_default(
 /// nothing would only be repeated, and one that fails leaves the result of
 /// the run before it. A Max run that ends at its fixed point is the last: on
 /// 186 small streams whose Max run did, another changed none, for half the
-/// first run's work.
+/// first run's work. A later Max run copies each stream that an earlier one
+/// returned unchanged with no less time, the search it would repeat.
 ///
 /// `on_run` receives the result after the first run and after each later run
 /// that is kept, before the next run starts, so a caller can keep it; a
@@ -341,6 +343,9 @@ fn repeat_runs(
 ) {
     if optimized.data == input || on_run(optimized).is_break() || first_run_fixed_point {
         return;
+    }
+    if let Some(settled) = crate::deflate::current_settled_streams() {
+        settled.copy_max_streams();
     }
     let mut run = 1_usize;
     loop {

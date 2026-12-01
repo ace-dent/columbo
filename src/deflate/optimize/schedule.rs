@@ -84,9 +84,9 @@ pub(crate) fn optimize_raw_prefix_with_floor_and_grace(
     result
 }
 
-/// This thread's settled streams and `stream`'s key in them, when a Default
-/// run over this file keeps a record and `stream` is under one of Default's
-/// own policies.
+/// This thread's settled streams and `stream`'s key in them, when a run over
+/// this file keeps a record: a Default run under one of Default's own
+/// policies, or a `--repeat` Max run.
 fn settled_stream_key(
     stream: &[u8],
     options: &Options,
@@ -94,7 +94,13 @@ fn settled_stream_key(
     default_floor: DefaultFloor,
 ) -> Option<(std::sync::Arc<crate::deflate::SettledStreams>, SettledKey)> {
     let streams = crate::deflate::current_settled_streams()?;
-    let key = SettledKey::for_stream(stream, options, decoded_limit, default_floor)?;
+    let key = if options.exhaustive {
+        streams
+            .keeps_max_streams()
+            .then(|| SettledKey::for_max_stream(stream, options, decoded_limit, default_floor))?
+    } else {
+        SettledKey::for_stream(stream, options, decoded_limit, default_floor)?
+    };
     Some((streams, key))
 }
 
@@ -175,7 +181,8 @@ fn optimize_stream(
     // retained when the source wins.
     let original = &input[..parsed.consumed];
     // A stream that an earlier Default run over this file returned unchanged,
-    // before its deadline, would be returned unchanged again.
+    // before its deadline, would be returned unchanged again, as would one
+    // that an earlier `--repeat` Max run returned unchanged with no less time.
     let settled = settled_stream_key(
         original,
         options,
@@ -183,7 +190,7 @@ fn optimize_stream(
         default_floor,
     );
     if let Some((streams, key)) = settled.as_ref() {
-        if streams.contains(*key) {
+        if streams.contains(*key, options.timeout) {
             return copy_settled_stream(original, &parsed, progress);
         }
     }
@@ -335,10 +342,21 @@ fn optimize_stream(
             final_report = None;
         }
     }
-    // Settled: unchanged, with every route that would have started started.
+    // Settled: unchanged, in Default with every route that would have started
+    // started. A Max call records the time it had instead, and a kept Default
+    // endpoint must be the stream too, as a copy keeps none.
     if let Some((streams, key)) = settled {
-        if !optimized.timed_out && optimized.data == original {
-            streams.insert(key);
+        let unchanged = optimized.data == original;
+        if options.exhaustive {
+            let endpoint_unchanged = optimized
+                .default_endpoint
+                .as_ref()
+                .map_or(true, |endpoint| endpoint.data == original);
+            if unchanged && endpoint_unchanged {
+                streams.insert(key, options.timeout.saturating_add(grace));
+            }
+        } else if unchanged && !optimized.timed_out {
+            streams.insert(key, Duration::ZERO);
         }
     }
     progress.blocks(final_report);

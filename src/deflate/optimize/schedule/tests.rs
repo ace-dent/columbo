@@ -196,7 +196,10 @@ fn a_settled_stream_is_copied_as_default_returned_it() {
     let (optimized, copied) =
         crate::deflate::with_settled_streams(Some(std::sync::Arc::clone(&settled)), || {
             let optimized = optimize(&input, &options);
-            assert!(settled.contains(key), "an unchanged stream settles");
+            assert!(
+                settled.contains(key, Duration::ZERO),
+                "an unchanged stream settles"
+            );
             // Under the record, the settled stream is copied, so even a run
             // with no time returns it uncut, as the full run did.
             (optimized, optimize(&input, &no_time))
@@ -213,10 +216,63 @@ fn a_settled_stream_is_copied_as_default_returned_it() {
         assert_ne!(optimize(source, &options).data, source);
     });
     let changed = SettledKey::for_stream(source, &options, limit, DefaultFloor::Complete).unwrap();
-    assert!(!settled.contains(changed));
+    assert!(!settled.contains(changed, options.timeout));
     let max = max_options(options.timeout);
     assert!(SettledKey::for_stream(&input, &max, limit, DefaultFloor::Complete).is_none());
     assert!(
         SettledKey::for_stream(&input, &options, limit, DefaultFloor::MandatoryComplete).is_none()
     );
+}
+
+#[test]
+fn a_repeat_max_stream_is_copied_by_later_runs_with_no_more_time() {
+    let max = max_options(Duration::from_millis(200));
+    let no_time = max_options(Duration::ZERO);
+    let limit = 1 << 20;
+    let grace = timeout_grace(max.timeout);
+    let optimize = |input: &[u8], options: &Options| {
+        optimize_stream(input, options, limit, DefaultFloor::Shared, grace).unwrap()
+    };
+    // "a" in one fixed block, which Max returns unchanged; with no time, a
+    // real Max call is cut.
+    let input = [0x4b, 0x04, 0x00];
+    assert_eq!(optimize(&input, &max).data, input);
+    assert!(optimize(&input, &no_time).timed_out);
+    let key = SettledKey::for_max_stream(&input, &max, limit, DefaultFloor::Shared);
+    let hard_stop = max.timeout + grace;
+
+    // Without --repeat, Max keeps no record.
+    let settled = std::sync::Arc::new(crate::deflate::SettledStreams::default());
+    crate::deflate::with_settled_streams(Some(std::sync::Arc::clone(&settled)), || {
+        optimize(&input, &max);
+    });
+    settled.copy_max_streams();
+    assert!(!settled.contains(key, Duration::ZERO));
+
+    // A --repeat run records the stream but copies nothing; later runs copy
+    // it for a call with no more time than the recorded one had.
+    let settled = std::sync::Arc::new(crate::deflate::SettledStreams::new(true));
+    let first = crate::deflate::with_settled_streams(Some(std::sync::Arc::clone(&settled)), || {
+        optimize(&input, &max);
+        optimize(&input, &no_time)
+    });
+    assert!(first.timed_out, "the first run copies nothing");
+    assert!(!settled.contains(key, Duration::ZERO));
+    settled.copy_max_streams();
+    assert!(settled.contains(key, hard_stop));
+    assert!(!settled.contains(key, hard_stop + Duration::from_millis(1)));
+    let copied =
+        crate::deflate::with_settled_streams(Some(std::sync::Arc::clone(&settled)), || {
+            optimize(&input, &no_time)
+        });
+    assert_eq!(copied.data, input);
+    assert!(!copied.timed_out && copied.default_endpoint.is_none());
+
+    // A stream that Max changes is not recorded.
+    let source = crate::format::test_support::DEFAULT_RERUN_RAW;
+    crate::deflate::with_settled_streams(Some(std::sync::Arc::clone(&settled)), || {
+        assert_ne!(optimize(source, &max).data, source);
+    });
+    let changed = SettledKey::for_max_stream(source, &max, limit, DefaultFloor::Shared);
+    assert!(!settled.contains(changed, Duration::ZERO));
 }

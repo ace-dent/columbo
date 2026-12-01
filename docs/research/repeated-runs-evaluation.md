@@ -328,6 +328,43 @@ A second review found nothing more worth building:
   normalization, is followed by a confirming run: 33 inputs, 0.05% of all first
   runs' work. Left alone.
 
+**Sampled effectiveness (1 December).** On a stratified sample of the
+benchmark corpora (`c1427b3`, no `--strip`, `work/repeat-sample-20261201`):
+
+| Mode | Files | Saved by one run | `--repeat` adds | Files smaller / larger | Wall | CPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Default | 202 | 284,936 B | 2,672 B (0.94%) | 120 / 0 | 2.28× | 2.17× |
+| Max at 10 s | 40 | 137,809 B | 554 B (0.40%) | 17 / 0 | 2.86× | 3.21× |
+
+In Default, ZIP gained most (2.66% beyond one run), then GZIP and PNG (1.1%),
+APNG least (0.43%), with a median of 3 runs. In Max, APNGs gained 4.75% and
+PNGs 0.19%: most single-image PNG Max runs end at their fixed point, so
+`--repeat` stops after the first. Default `--repeat` still ended 1,434 bytes
+above one Max run on the Max sample, smaller on none, for 6% of Max's CPU.
+
+Against more time for one Max run: on the 17 files where Max `--repeat` won,
+one run at 20 seconds saved 147 bytes to `--repeat`'s 554, with `--repeat`
+smaller on 14 and the 20-second run on 2, but `--repeat` took twice the time.
+At the same wall time, on all 26 files where `--repeat` ran more than once, one
+run at the matching allowance saved 283 bytes to its 554, in 868 seconds to
+945, smaller on 7 files to `--repeat`'s 11. A longer run wins on small
+archives and some short APNGs; `--repeat` on larger PNGs, other APNGs and the
+single-member GZIPs, where one long Max run saved nothing beyond 10 seconds.
+
+**Repeated Max searches (1 December).** A review of where `--repeat` spends its
+time (`work/repeat-efficiency-20261201`) found no repeated work in Default:
+later runs already copy every stream a run left unchanged. Nor in Max on one
+stream: each later run is one Max pass to its deadline plus 1.4 to 3.3 seconds
+of M16, whose file pass copies what the stream-level re-plan settled. About 268
+of the 643 seconds that Max `--repeat` added on the sample was the last run,
+which only confirms the stop. On the sample's 12 APNGs and ZIPs, though, later
+runs spent 707 of 1,642 Max stream-seconds (43%) on frames and members the run
+before had left unchanged, searched again on the same bytes with the same share
+of the allowance; none of those 290 searches saved a bit. Max now records such
+streams under `--repeat`
+([Repeated runs](../routes-and-methods.md#repeated-runs)): on those files, 25%
+less CPU in the same wall time and 15 bytes smaller, with Default unchanged.
+
 ## Overruns past the hard stop
 
 The benchmarks of 1 December (Columbo 978f67d0, with M16, `--repeat` and

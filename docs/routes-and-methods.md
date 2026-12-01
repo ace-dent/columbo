@@ -1681,14 +1681,32 @@ either mode, as rerunning Columbo by hand would
   the same result ([`src/deflate/settled.rs`](../src/deflate/settled.rs)). The
   check follows the stream's parse and keys the stream's own bytes, so it
   covers Default's runs, M16's stream-level runs, its file passes and its
-  rerun beside Max alike,
-  but not Max's own passes, whose results depend on the time they get. A
+  rerun beside Max alike. Max's own passes depend on the time they get, and
+  keep a record only under `--repeat` (below). A
   stream that saved even one bit has changed and is optimized again. Only a
   call that can run Default on the file twice, `--repeat` or Max, keeps the
   record. With `--repeat`, Default's output stayed byte-identical on 120 APNGs
   and 200 containers, for 37% and 16% fewer instructions. In Max, M16's file
   pass copies the stream its stream-level runs settled: on 7 single-image PNGs
   cut by the deadline, that pass went from 960 to 10 milliseconds in all.
+- **Max's settled streams:** under `--repeat`, a Max call that returns a
+  stream byte-identical records the hard stop it had, and from the second run
+  on Max copies that stream for a call whose allowance ends no later. Each run
+  gives every stream the same share of the same allowance, so the copy is the
+  search that run would repeat, while a stream that had no time in one run is
+  searched once a later run gives it some. A kept Default endpoint (merged GZIP
+  members) must be unchanged too, as a copy keeps none. The first run copies
+  nothing, so it is one Max run, and Max without `--repeat` keeps no record.
+  On 1 December 2026, on the 12 APNGs and ZIPs of a 40-file Max sample at
+  `-t 10`, later runs had spent 43% of their Max stream time on streams the run
+  before left unchanged, and none of those 290 repeated searches saved a bit.
+  With the record, the 12 files took 25% less CPU (2,386 to 1,782 seconds) in
+  the same wall time (423 to 422 seconds) and ended 15 bytes smaller. Wall time
+  holds because a stream left to search keeps its share, and a cut one is
+  retried with the time that remains. No file was larger in bytes; two were
+  larger by 19 and 1 bits in one run, within the spread that three more runs
+  each showed in both builds. On 3d2.png, over four runs each, CPU fell 46%.
+  Default `--repeat` stayed byte-identical on 55 APNGs, ZIPs and GZIPs.
 - **Reports:** each later run prints `Run      N · bytes`, then reports like a
   first run; a copied stream reports `Selected Settled stream`.
 - **Measured** on 30 November 2026, Default on 2,118 inputs of the standard sets
