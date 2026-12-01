@@ -2,7 +2,7 @@
 
 “Just One More Thing” – optimize the last few bytes in a Deflate stream. 🕵🏻‍♂️
 
-Columbo is a lossless post-optimizer for files that are already Deflate-compressed: PNG/APNG, GZIP, ZIP, zlib, and raw Deflate streams. It does not recompress. It keeps the matches the original compressor found and re-encodes them with better block boundaries and Huffman codes, so run it last, after tools such as Zopfli or oxipng. The decoded data never changes, and metadata is kept unless you use `--strip`.
+Columbo is a lossless post-optimizer for files that are already Deflate-compressed: PNG/APNG, GZIP, ZIP, zlib, and raw Deflate streams. It does not recompress. It keeps the matches the original compressor found and re-encodes them with better block boundaries and Huffman codes, so run it last, after tools such as Zopfli or oxipng.
 
 ## Install
 
@@ -25,19 +25,19 @@ columbo - < image.png > smaller.png     # read stdin, write stdout
 The format of each input is detected automatically, and several inputs are processed one after another.
 
 > [!IMPORTANT]
-> Inputs are optimized **in place** unless you pass `--out`, `--stdout`, or `--dry-run`. A file is replaced only when Columbo saves at least one bit or `--strip` removes something; the complete output is written to a temporary file and then renamed over the original. See [file safety](docs/file-safety.md) for details.
+> Inputs are optimized **in place** unless you pass `--out`, `--stdout`, or `--dry-run`. A file is replaced only when Columbo saves at least one bit or `--strip` removes something.
 
 ### Options
 
 | Option | Description |
 | --- | --- |
 | `-m`, `--max` | Enable slower block-boundary and token-spelling searches for potentially smaller output. It repeats processing while a pass still saves bytes and time remains. |
-| `--repeat` | Run again on each result, as you would by hand, until a run saves nothing. Each run gets the full `--timeout`, so a file can take several times as long; each run that saves is written before the next starts, so stopping Columbo keeps the savings so far. In Default, later runs saved 0.75% more than the first on the [test sets](docs/research/repeated-runs-evaluation.md#default), for about three times the work in all. |
+| `--repeat` | Run each result repeatedly, until no further savings are possible. Each run gets the full `--timeout`, so a file can take several times as long. |
 | `-d`, `--dry-run` | Run the complete optimization and report savings without writing anything. `--out` and `--stdout` are ignored. |
 | `--out <file>` | Write a single input to `file` instead of replacing it. |
 | `--stdout` | Write a single input's output to standard output. Reports then go to standard error. |
-| `-t`, `--timeout <seconds>` | Stop starting new searches after this long on each input. Default 180; range 10–4000. Searches already running get a grace period of 10% plus one second. |
-| `--strict <n>` | `1` (default) emits conservative Deflate that strict and older decoders accept. `0` permits a few more compact encodings that [some decoders reject](docs/routes-and-methods.md#strict-and-relaxed-output); it also builds the strict result and keeps the smaller, so it takes up to twice as long. |
+| `-t`, `--timeout <seconds>` | Stop starting new searches after this long on each input. Default 180; range 10–4000. Searches already running get a grace period to finish. |
+| `--strict <n>` | `1` (default) emits conservative Deflate streams that older decoders accept. `0` permits a few more compact encodings that [some decoders reject](docs/routes-and-methods.md#strict-and-relaxed-output); it also builds the strict result and keeps the smaller, so it takes up to twice as long. |
 | `--strip` | Remove metadata, credentials, signatures, and extraneous data such as trailing bytes, and merge concatenated GZIP members. |
 | `--raw` | Treat the input as a headerless RFC 1951 Deflate stream instead of detecting its format. |
 | `-v`, `--verbose` | Show a report for each stream: search timings, bit gains, and final block choices. |
