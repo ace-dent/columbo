@@ -55,6 +55,9 @@ pub struct Optimization {
     /// (`--strip`), excluding metadata and compression savings. Zeroed Deflate
     /// padding bits are not counted.
     pub removed_data_bytes: u64,
+    /// Meaningful Deflate bits of the selected output, which orders two
+    /// results of the same input that have the same length.
+    output_deflate_bits: u64,
     rewrite_required: bool,
     blocking_chunk: Option<[u8; 4]>,
 }
@@ -78,6 +81,7 @@ impl Optimization {
             bits_saved,
             timed_out,
             removed_data_bytes: 0,
+            output_deflate_bits,
             rewrite_required: false,
             blocking_chunk: None,
         }
@@ -137,9 +141,16 @@ impl Optimization {
         self.removed_data_bytes = self
             .removed_data_bytes
             .saturating_add(later.removed_data_bytes);
+        self.output_deflate_bits = later.output_deflate_bits;
         self.rewrite_required |= later.rewrite_required;
         self.data = later.data;
         true
+    }
+
+    /// This result's size, in bytes and then meaningful bits, which orders the
+    /// results of one input.
+    pub(crate) fn size(&self) -> (usize, u64) {
+        (self.data.len(), self.output_deflate_bits)
     }
 
     pub(crate) fn with_removed_data(mut self, bytes: usize) -> Self {

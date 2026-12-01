@@ -749,3 +749,13 @@ fn member_lanes_give_the_serial_schedules_results() {
         assert_eq!(raw.info.deflate_bits, serial.info.deflate_bits);
     }
 }
+
+#[test]
+fn default_reruns_beside_max_only_for_one_member() {
+    let member = same_byte_bit_win_member();
+    assert!(default_rerun_may_run_beside_max(&member, u64::MAX));
+    let mut two = member.clone();
+    two.extend(member);
+    assert!(!default_rerun_may_run_beside_max(&two, u64::MAX));
+    assert!(!default_rerun_may_run_beside_max(b"not GZIP", u64::MAX));
+}

@@ -18,7 +18,7 @@
 //! get. The stream optimizer checks it after parsing, keyed on the stream's
 //! own bytes, so a stream matches however it is reached.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
@@ -116,4 +116,31 @@ pub(crate) fn with_settled_streams<T>(
 /// This thread's settled streams, for handing to worker threads.
 pub(crate) fn current_settled_streams() -> Option<Arc<SettledStreams>> {
     SETTLED_STREAMS.with(|settled| settled.borrow().clone())
+}
+
+thread_local! {
+    static FIXED_POINT_BESIDE: Cell<bool> = const { Cell::new(false) };
+}
+
+struct FixedPointBesideGuard(bool);
+
+impl Drop for FixedPointBesideGuard {
+    fn drop(&mut self) {
+        FIXED_POINT_BESIDE.with(|beside| beside.set(self.0));
+    }
+}
+
+/// Run `operation`, a Max pass from the file's source, while Default reruns
+/// the whole file on another thread (M16): the streams this thread optimizes
+/// then leave their Default fixed point to that rerun. Only streams with a
+/// Default run of their own compute one, and they run on the calling thread.
+pub(crate) fn with_default_fixed_point_beside<T>(operation: impl FnOnce() -> T) -> T {
+    let previous = FIXED_POINT_BESIDE.with(|beside| beside.replace(true));
+    let _guard = FixedPointBesideGuard(previous);
+    operation()
+}
+
+/// Whether Default's fixed point of this thread's file runs beside Max.
+pub(crate) fn default_fixed_point_runs_beside() -> bool {
+    FIXED_POINT_BESIDE.with(Cell::get)
 }

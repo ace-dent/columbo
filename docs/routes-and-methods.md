@@ -1530,8 +1530,9 @@ can, and it may replace that result only by winning against it:
 - **Default's fixed point.** Under `Complete` and `CompleteThenBounded`, Max
   also runs Default's own result through Default again until a run saves
   nothing, so it never ends above Default rerun by hand at the same allowance
-  ([M16](#m16-default-re-plans)). Frames and archive members get only M16's
-  file passes.
+  ([M16](#m16-default-re-plans)). For a file of one stream or image, Default
+  reruns the file itself beside Max instead. Frames and archive members get
+  only M16's file passes.
 - **Default options in the mandatory floors.** The mandatory floors run with
   Default options and Default's work bounds, so they repeat Default's own steps
   exactly, even when Max's optional budget has expired. That rules out Max-only
@@ -1679,7 +1680,8 @@ either mode, as rerunning Columbo by hand would
   the same bytes, floor policy, decoded limit, strictness and stripping give
   the same result ([`src/deflate/settled.rs`](../src/deflate/settled.rs)). The
   check follows the stream's parse and keys the stream's own bytes, so it
-  covers Default's runs, M16's stream-level runs and M16's file passes alike,
+  covers Default's runs, M16's stream-level runs, its file passes and its
+  rerun beside Max alike,
   but not Max's own passes, whose results depend on the time they get. A
   stream that saved even one bit has changed and is optimized again. Only a
   call that can run Default on the file twice, `--repeat` or Max, keeps the
@@ -8598,7 +8600,8 @@ families are M2, M2c, M3, M4, M6, M8, M9, M10a, M10c and the late M2 route. M1
 and M11–M14 run under every Max policy. M15 is not a stream policy: it repeats
 the whole file ([M15](#m15-repeated-passes)). M16 re-plans each `Complete` and
 `CompleteThenBounded` stream, and the whole file after a pass M15 could not
-follow ([M16](#m16-default-re-plans)).
+follow; for a file of one stream or image, Default reruns the file beside Max
+instead of each stream's fixed point ([M16](#m16-default-re-plans)).
 
 | Policy | M0 prebuild | Bounded phase (M5, M7, M7a, M10b) | Single-image PNG families | Source-max worker beside M10b | M10d | G0t share |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -9039,15 +9042,18 @@ the relaxed-mode check in step 15 do work; every other step runs only in Max.
     first-route cut when smaller. Relaxed mode then runs R19 on the result, and
     both modes the payload/header chain (R20), in Max on Default's endpoints
     too; under `Complete` and `CompleteThenBounded`, Max then reruns Default's
-    result through Default to its fixed point, and its own result too once the
-    allowance is spent ([M16](#m16-default-re-plans)); the source is kept
+    result through Default to its fixed point, unless Default reruns the whole
+    file beside it, and its own result too once the allowance is spent
+    ([M16](#m16-default-re-plans)); the source is kept
     unless the result is strictly smaller; and the strict floor competes last
     ([Strict and relaxed output](#strict-and-relaxed-output)).
 16. Max only, above every container: while the pass changed the file and time
     remains, the whole file runs again from its own output
     ([M15](#m15-repeated-passes)). If the last pass still changed the file,
-    Default passes follow while they make it smaller
-    ([M16](#m16-default-re-plans)).
+    Default passes follow while they make it smaller. For a file of one stream
+    or image, Default has rerun the file beside Max meanwhile; the passes then
+    follow only an output smaller than Default's own result, and the smaller of
+    Max's result and the rerun's is kept ([M16](#m16-default-re-plans)).
 
 The diagrams below show these phases as decisions.
 [Default and standalone max](#default-and-standalone-max) draws Default's steps
@@ -9751,7 +9757,7 @@ terminal methods and S for the source-max state order
 | M13 | Rewritten-seed refinement | Max, every policy | After M12, before M2 late | [M13](#m13-rewritten-seed-refinement); [method](#floor-seeded-and-rewritten-seed-refinement-m7-m7a-m13) |
 | M14 | Replaced-candidate close | Max, every policy | Terminal stage, after the incumbent's R1–R18 finish | [M14](#m14-replaced-candidate-close) |
 | M15 | Repeated passes | Max, the whole file | After a pass that changed the file, while time remains | [M15](#m15-repeated-passes) |
-| M16 | Default re-plans | Max, `Complete` and `CompleteThenBounded` streams; the whole file | After Max's selection; after a pass M15 could not follow | [M16](#m16-default-re-plans) |
+| M16 | Default re-plans | Max, `Complete` and `CompleteThenBounded` streams; the whole file | After Max's selection; after a pass M15 could not follow; beside the run for a file of one stream or image | [M16](#m16-default-re-plans) |
 | R1 | Original-match restoration | Both modes | First in every sweep | [Original-match restoration (R1)](#original-match-restoration-r1) |
 | R1b | Strict distance completion | Both modes; strict only | After R1 | [Strict distance completion (R1b)](#strict-distance-completion-r1b) |
 | R1c | Fixed-tree boundary slide | Both modes | After R5 (Default; R1b under `ApngDefault`) or R21 (Max); again after each R13–R17 win | [Fixed-tree boundary slide (R1c)](#fixed-tree-boundary-slide-r1c) |
@@ -10766,14 +10772,19 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
 
 #### M16: Default re-plans
 
-- **Runs:** Max only, in two places, both whatever the deadline, like R19 and
+- **Runs:** Max only, in three places, all whatever the deadline, like R19 and
   R20:
   - on each stream under `Complete` and `CompleteThenBounded`, a standalone
     stream or a single PNG image, after Max selects its candidate and before
     the source and the strict floor compete
     ([`src/deflate/optimize/schedule.rs`](../src/deflate/optimize/schedule.rs));
   - on the whole file, above every container, when M15 stops after a pass that
-    still changed the file ([`src/format/mod.rs`](../src/format/mod.rs)).
+    still changed the file ([`src/format/mod.rs`](../src/format/mod.rs));
+  - beside the whole run, on another thread, for a file of one Deflate stream
+    or one PNG image: raw Deflate, zlib, a single-member GZIP or a single-image
+    PNG, within the limits that let PNG images and GZIP members run in
+    parallel, on a host with at least 2 CPUs
+    ([`src/format/mod.rs`](../src/format/mod.rs)).
 - **Why:** M15 re-plans Max's finished output only while time remains, and Max
   runs its Default floor once. A pass cut by the deadline got neither re-plan,
   so Default run again by hand on its own output could end below Max even at
@@ -10786,7 +10797,9 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
   - *Default fixed point.* The smallest form of Default's own result that Max
     keeps, from the complete and slid endpoints with and without R19 and R20,
     is run by Default again, under the stream's policy and allowance, while
-    each run is strictly smaller in bytes, then in meaningful bits.
+    each run is strictly smaller in bytes, then in meaningful bits. When
+    Default reruns the file beside Max, Max's first pass leaves this to that
+    rerun, and reports `Default fixed point skipped`.
   - *Default re-plan.* Once the stream's allowance is spent, Max's candidate is
     run by Default the same way, unless it is no smaller than Default's result,
     which the fixed point already reruns. On single-image PNGs the winner
@@ -10800,6 +10813,19 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
   part, and both lineages of a single PNG image. Each pass copies the streams
   that an earlier Default run left unchanged, the stream-level runs' included
   ([Repeated runs](#repeated-runs)).
+- **Beside the run:** for a file of one stream or image, Default reruns the
+  file by hand on another thread from the start of the Max run: Default passes
+  from the source, each with the full allowance, while each is strictly
+  smaller. The rerun shares the file's settled streams, and Max's first pass
+  computes no stream fixed point of its own. After M15, the smaller of Max's
+  result and the rerun's is kept. The file passes over Max's output then run
+  only when it is strictly smaller than Default's own result, the rerun's first
+  pass, as the stream re-plan skips an equal candidate: from Default's own
+  result they would repeat the rerun. Max works on such a file one stream at a
+  time on 1–3 of 8 cores, so the rerun does not take cores from it, and the
+  fixed point, which needs nothing from Max, no longer waits for the deadline.
+  A file of many APNG frames or archive members keeps every core busy during
+  Max, so it keeps its Default passes after Max.
 - **What it guarantees:** at the same allowance, a standalone stream or a
   single PNG image never ends above Default run again on its own output until a
   run saves nothing, as `--repeat` runs it ([Repeated runs](#repeated-runs)).
@@ -10811,9 +10837,14 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
 - **Cost:** wall time past the deadline, about one to three Default runs of the
   stream or file: about 9 seconds on 650 KB PNGs, 5–8 seconds on 0.4–3 MB PNGs,
   under 2 seconds on most smaller files. It does not grow with the allowance.
-- **Reports:** the stream steps `Default re-plan` and `Default fixed point`;
-  each file pass prints `Pass     N · Default · bytes` and then reports like a
-  Default run.
+  For a file of one stream or image, the fixed point runs during Max instead,
+  on a core Max leaves idle, for about one Default run more CPU, since its
+  first pass repeats the Default run Max makes inside; past the deadline remain
+  only the re-plan and the rerun's own remainder when it outlasts Max.
+- **Reports:** the stream steps `Default re-plan` and `Default fixed point`,
+  or `Default fixed point skipped · Default reruns the file beside Max`; each
+  file pass prints `Pass     N · Default · bytes` and then reports like a
+  Default run. The rerun beside Max reports nothing.
 - **Measured** on 30 November 2026 against `d014b72`, distribution builds,
   each file run by both builds in turn:
 
@@ -10850,6 +10881,35 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
   each time, inside the baseline's own spread. On the cut rows, the 90th
   percentile of time past the timeout went from +1.9 to +3.3 seconds and the
   largest from +3.6 to +12.1, on a 2.3 MB tar.gz that ended 461 bytes smaller.
+
+  **Beside the run,** measured on 1 December 2026 against `535a321`,
+  distribution builds alternating per file
+  ([overruns](research/repeated-runs-evaluation.md#overruns-past-the-hard-stop)):
+
+  | Rows | Bytes | Smaller / larger | Wall | Past the hard stop |
+  | --- | ---: | ---: | ---: | ---: |
+  | 15 of the worst overruns of the 1 December benchmarks, 12 on the new path | −299 | 2 / 0 | −8.7% | 54.2 → 31.1 s |
+  | 40 timed deft4j rows that finish | 0 | 0 / 0 | +0.2% | — |
+  | 60 of the 120 cut rows above | +4 | 2 / 2 | −1.1% | 90th +3.2 → +3.1 s |
+
+  The overruns fell most on one-stream files: `floor pattern.png` at 10
+  seconds from 17.1 to 12.8 seconds, the 2.3 MB tar.gz at 11 seconds from 23.7
+  to 18.9, `IMG_8555.png` from 24.6 to 22.2 and 259 bytes smaller, because Max's
+  output there is now smaller than Default's own result and is re-planned too.
+  APNGs and ZIP archives take the old path and did not change, beyond 2 and 8
+  bytes of timing on two APNGs. On the cut rows, the byte
+  `grayscale_8_should_be_grayscale_4.png` lost was timing, equal in three runs
+  alone, and `micropython const.png`'s 10 bytes repeated. `windy.png` is
+  a byte smaller again and `f01n2c08.png` 3 bits smaller: both had lost them to
+  the first pass's stream fixed point. One cut row is larger in all three runs
+  alone, `interlaced_rgba_8_should_be_rgb_8.png` at 30 seconds by 13 bytes: the
+  stream fixed point started from Max's form of Default's result, already
+  smaller than Default's own, and reached 162,280 bytes of stream; Default
+  rerun by hand from the source ends at 162,293. The loss remains at 60
+  seconds; at 120 both builds end at 162,179 bytes, where Max's re-planned
+  candidate is below both fixed points. That loss was accepted, as a basin
+  effect of short allowances. CPU rose 2.1% on the cut rows and 0.4% on the
+  finishing rows.
 
 #### S0: source-max state order
 

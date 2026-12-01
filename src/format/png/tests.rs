@@ -1985,3 +1985,33 @@ fn preserved_png_is_returned_without_decoding_its_streams() {
         }
     }
 }
+
+#[test]
+fn default_reruns_beside_max_only_for_one_rewritable_image() {
+    let zlib = black_scanline_zlib();
+    assert!(default_rerun_may_run_beside_max(
+        &image_png(&zlib, &[]),
+        false
+    ));
+    // A signature chunk keeps the source unless it is stripped.
+    let signed = image_png(&zlib, &[chunk(*b"dSIG", b"signature")]);
+    assert!(!default_rerun_may_run_beside_max(&signed, false));
+    assert!(default_rerun_may_run_beside_max(&signed, true));
+
+    // An APNG's frames keep every core busy, so its Default passes follow Max.
+    let mut apng = SIGNATURE.to_vec();
+    apng.extend(chunk(*b"IHDR", &ihdr()));
+    let mut actl = Vec::new();
+    actl.extend_from_slice(&2_u32.to_be_bytes());
+    actl.extend_from_slice(&0_u32.to_be_bytes());
+    apng.extend(chunk(*b"acTL", &actl));
+    apng.extend(chunk(*b"fcTL", &frame_control(0)));
+    apng.extend(chunk(*b"IDAT", &zlib));
+    apng.extend(chunk(*b"fcTL", &frame_control(1)));
+    let mut frame_data = 2_u32.to_be_bytes().to_vec();
+    frame_data.extend_from_slice(&zlib);
+    apng.extend(chunk(*b"fdAT", &frame_data));
+    apng.extend(chunk(*b"IEND", &[]));
+    assert_eq!(preflight(&apng, false).unwrap().fdat_frames.len(), 1);
+    assert!(!default_rerun_may_run_beside_max(&apng, false));
+}

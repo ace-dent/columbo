@@ -51,6 +51,15 @@ pub(super) fn preflight(input: &[u8], max_decoded_bytes: u64) -> Result<Vec<Memb
     parse_members(input, max_decoded_bytes)
 }
 
+/// Whether Default may rerun this file beside Max (M16): one member, within
+/// the limits of Default's parallel member lanes.
+pub(super) fn default_rerun_may_run_beside_max(input: &[u8], max_decoded_bytes: u64) -> bool {
+    input.len() <= PARALLEL_MEMBERS_INPUT
+        && preflight(input, max_decoded_bytes).is_ok_and(|members| {
+            matches!(members.as_slice(), [member] if member.decoded_size <= PARALLEL_MEMBERS_DECODED)
+        })
+}
+
 /// One member's stream as it is written: Max's or Default's result.
 #[derive(Clone, Copy)]
 struct MemberStream<'a> {

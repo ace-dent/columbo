@@ -247,7 +247,9 @@ since Max keeps about 2.5 of 8 cores busy there. But APNG Max already keeps
 searches, and GZIP's serial members would each have to wait for theirs.
 Reserving part of the allowance would shrink Max's own search on exactly the
 files where it saves most. Running after the deadline keeps every stream's
-slice as it was.
+slice as it was. The benchmarks of 1 December then showed what that costs on
+files of one stream or image, and the fixed point moved beside Max for those
+files only ([Overruns past the hard stop](#overruns-past-the-hard-stop)).
 
 **Not built.** A Default fixed point for APNG frames and archive members would
 need each stream's Default result put back together into a whole file and run
@@ -325,3 +327,89 @@ A second review found nothing more worth building:
 - A first run that changes bytes but saves none, such as a header
   normalization, is followed by a confirming run: 33 inputs, 0.05% of all first
   runs' work. Left alone.
+
+## Overruns past the hard stop
+
+The benchmarks of 1 December (Columbo 978f67d0, with M16, `--repeat` and
+settled streams) had 281 of 2,577 Max rows end past the hard stop, the timeout
+plus 10% and 1 second, against 11 for the builds before. 205 of them were past
+it by under a second and 28 by 2 seconds or more. By file: single-image PNGs
+255 rows and 246 seconds past it in all, GZIP 14 rows and 34 seconds, ZIP 9 and
+3 seconds, APNG 3 and 1 second. The worst was `IMG_8555.PNG` at 68 seconds,
+which ended at 91.5 seconds, 23.5 past its timeout.
+
+Fifteen of the worst were profiled with the builds before and after M16
+(`08515bc`, `d014b72`, `978f67d0`), sampling the process's CPU time every
+quarter second:
+
+- **Single-image PNGs**, at 10 seconds: Max keeps 2.5–3.0 of 8 cores busy
+  before the deadline, and 1.1–1.4 after it, while M16 runs on one core. The
+  fixed point took most of that time on every file: 12.4 seconds on
+  `IMG_8555.png`, 5.5 on `FsqwhPuaIAIlojU.png`, 5.1 on `floor pattern.png`,
+  1.5–3.2 on the others. The re-plan ran on four of the seven, took 0.4–1.7
+  seconds, and was the one kept on all four.
+- **A single-member GZIP**: Max keeps one core busy throughout, and M16 is its
+  file passes. On `kzipmix-20200115-linux-static.tar.gz` at 11 seconds, Max's
+  first pass ends at exactly Default's first result, 2,340,620 bytes, and five
+  Default passes then took 10.4 seconds to reach 2,340,159; Default rerun by
+  hand from the source gives the same five results, byte for byte.
+- **APNGs** keep 7.4 cores busy before the deadline. M16's file passes took
+  0.2–0.6 seconds after it, mostly copying settled frames on the parallel
+  frame workers. Their time past the timeout is Max's first pass running to its
+  hard stop, which began with R21 (`d014b72`): `Ikosaeder-Animation.png` ended
+  at 10.2 seconds with `08515bc` and 12.2 with `d014b72`.
+- **ZIP** archives spent 0.3–2.4 seconds in file passes.
+
+The fixed point needs nothing from Max, so on files where Max leaves cores
+idle it can run during Max's search. A stand-in measured the risk to Max:
+`d014b72`'s Max run alone, or beside a separate process rerunning Default by
+hand, twice each, on the six PNGs and three GZIPs. Max's own results beside the
+rerun stayed inside their spread when run alone (`IMG_8555.png` varies by 70
+bytes and the `BNDT` PNG by 190 alone), its wall time did not change, and the
+rerun alone reached the M16 build's final bytes on five of the nine.
+
+**Built.** For a file of one Deflate stream or one PNG image (raw, zlib, a
+single-member GZIP, a single-image PNG), within the limits that let PNG images
+and GZIP members run in parallel and on a host with at least 2 CPUs, Default
+now reruns the file by hand on another thread from the start of the Max run,
+sharing the file's settled streams. Max's first pass leaves its streams' fixed
+points to that rerun. After M15, the file passes over Max's output run only
+when it is strictly smaller than Default's own result, the rerun's first pass,
+and the smaller of Max's result and the rerun's is kept. APNGs and archives,
+which keep every core busy, are unchanged. A first version passed Default's
+first result over a channel, and the channel's generic code alone added about
+10 KB; a mutex slot with thread parking, which `thread::scope` already links,
+left the executable 32 bytes larger on the same pages.
+
+Against `535a321`, distribution builds alternating per file:
+
+| Rows | Bytes | Smaller / larger | Wall | Past the hard stop |
+| --- | ---: | ---: | ---: | ---: |
+| The 15 profiled overruns, 12 on the new path | −299 | 2 / 0 | −8.7% | 54.2 → 31.1 s |
+| 40 timed deft4j rows that finish | 0 | 0 / 0 | +0.2% | — |
+| 60 of M16's 120 cut rows | +4 | 2 / 2 | −1.1% | 90th +3.2 → +3.1 s |
+
+`floor pattern.png` went from 17.1 to 12.8 seconds, the 2.3 MB tar.gz from
+23.7 to 18.9, the `BNDT` PNG from 16.6 to 13.0, and `IMG_8555.png` from 24.6 to
+22.2 seconds and 259 bytes smaller: Max's output there is smaller than Default's
+own result, so the file passes now re-plan it as well, which ends below the
+fixed point. `IMG_8555.png` is still 10 seconds past its hard stop at 10
+seconds, since Default rerun by hand takes about 20 seconds there even on a
+core of its own. User CPU rose where the rerun repeats the Default run inside
+Max (`IMG_8555.png` 46 to 60 seconds); on the cut rows CPU rose 2.1%.
+
+Moving the fixed point out of the first pass also undid two basin losses that
+M16 had brought: `windy.png` is a byte smaller again and `f01n2c08.png` 3 bits
+smaller, as before M16. It brought one: `interlaced_rgba_8_should_be_rgb_8.png`
+at 30 seconds is 13 bytes larger in all three runs alone. The stream fixed point
+started from Max's own form of Default's result, which Max's searches had
+already made smaller than Default's, and reached a 162,280-byte stream; Default
+rerun by hand from the source goes 162,510 → 162,356 bytes of file, a
+162,293-byte stream, which is where the new build ends. The 13 bytes remain at
+60 seconds, where Max's own candidate is still the 162,329-byte stream it had at
+30. At 120 seconds both builds end at 162,179 bytes: Max's search finds a
+candidate whose re-plan reaches a 162,116-byte stream, below both fixed points.
+The loss was accepted, as a basin effect that more time removes. The byte that
+`grayscale_8_should_be_grayscale_4.png` lost in the sample was timing, equal in
+three runs alone, and `micropython const.png`'s 10-byte gain repeated in all
+three.

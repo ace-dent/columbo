@@ -789,6 +789,9 @@ fn prepare_source_blocks(
 /// The smallest of the three is kept. Like R19 and R20, both run whatever the
 /// deadline; each costs a few Default runs of the stream, not a share of the
 /// allowance.
+///
+/// When Default reruns the whole file beside Max's first pass, from the
+/// source, that rerun is the fixed point, so the stream leaves it out.
 fn improve_with_default_replans(
     context: &RouteContext<'_>,
     candidate: &mut Candidate,
@@ -804,9 +807,17 @@ fn improve_with_default_replans(
     } else {
         None
     };
-    let step = context.progress.start("Default fixed point");
-    let fixed = repeat_default_runs(context, default_result, grace, "Default fixed point")?;
-    step.finish(context.report_optional(fixed.as_ref()));
+    let fixed = if crate::deflate::default_fixed_point_runs_beside() {
+        context
+            .progress
+            .skipped("Default fixed point", "Default reruns the file beside Max");
+        None
+    } else {
+        let step = context.progress.start("Default fixed point");
+        let fixed = repeat_default_runs(context, default_result, grace, "Default fixed point")?;
+        step.finish(context.report_optional(fixed.as_ref()));
+        fixed
+    };
     for contender in [replanned, fixed].into_iter().flatten() {
         candidate.replace_if_smaller(contender);
     }

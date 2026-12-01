@@ -10,7 +10,8 @@ mod zip;
 mod zlib;
 
 use std::ops::ControlFlow;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Instant;
 
 use deadline::{scale_duration, SearchDeadline};
@@ -104,10 +105,11 @@ pub(crate) fn optimize_with_runs(
 }
 
 /// One run over a file: its first pass and, in Max, M15's repeated passes and
-/// M16's Default passes, all within one allowance. Also returns whether the
-/// run ended at Max's fixed point for its allowance: M15's last pass changed
-/// nothing and ran to its end before the deadline, so another Max run would
-/// change nothing either.
+/// M16's Default passes, all within one allowance. A Max run over a file of
+/// one stream or image reruns Default beside it, on another thread (M16's
+/// fixed point). Also returns whether the run ended at Max's fixed point for
+/// its allowance: M15's last pass changed nothing and ran to its end before
+/// the deadline, so another Max run would change nothing either.
 fn optimize_run(
     input: &[u8],
     requested: Format,
@@ -115,16 +117,203 @@ fn optimize_run(
     options: &Options,
 ) -> Result<(Optimization, bool)> {
     let started = Instant::now();
-    let mut optimized = optimize_pass(input, requested, detected, options, 1)?;
     if !options.exhaustive {
-        return Ok((optimized, false));
+        return Ok((
+            optimize_pass(input, requested, detected, options, 1)?,
+            false,
+        ));
     }
+    if default_rerun_may_run_beside_max(input, detected, options) {
+        optimize_max_run_beside_default_rerun(input, requested, detected, options, started)
+    } else {
+        optimize_max_run(input, requested, detected, options, started, None)
+    }
+}
+
+/// [`optimize_max_run`] with Default rerun by hand on another thread, which
+/// shares the file's settled streams. Without that thread, the run goes on
+/// alone.
+fn optimize_max_run_beside_default_rerun(
+    input: &[u8],
+    requested: Format,
+    detected: Format,
+    options: &Options,
+    started: Instant,
+) -> Result<(Optimization, bool)> {
+    let settled = crate::deflate::current_settled_streams();
+    let first = FirstDefaultSize {
+        size: Mutex::new(None),
+        waiter: thread::current(),
+    };
+    thread::scope(|scope| {
+        let first = &first;
+        let rerun = thread::Builder::new()
+            .name("columbo-default-rerun".into())
+            .spawn_scoped(scope, move || {
+                // A rerun that ends without a first result still wakes Max.
+                let _report = ReportFirstOnExit(first);
+                with_settled_streams(settled, || {
+                    rerun_default(input, requested, detected, options, first)
+                })
+            });
+        let beside = rerun.ok().map(|rerun| DefaultRerun { first, rerun });
+        optimize_max_run(input, requested, detected, options, started, beside)
+    })
+}
+
+/// Default rerun by hand beside a Max run (M16): the size of its first result,
+/// reported as soon as it is known, and the thread that reruns Default to its
+/// fixed point.
+struct DefaultRerun<'scope> {
+    first: &'scope FirstDefaultSize,
+    rerun: thread::ScopedJoinHandle<'scope, Result<Optimization>>,
+}
+
+/// The size of Default's own result, in bytes and meaningful bits, which the
+/// rerun reports to the Max run waiting for it; `None` inside when its first
+/// pass failed.
+struct FirstDefaultSize {
+    size: Mutex<Option<Option<(usize, u64)>>>,
+    waiter: thread::Thread,
+}
+
+impl FirstDefaultSize {
+    /// Report `size` unless a size was already reported, and wake the waiter.
+    fn report(&self, size: Option<(usize, u64)>) {
+        if let Ok(mut reported) = self.size.lock() {
+            reported.get_or_insert(size);
+        }
+        self.waiter.unpark();
+    }
+
+    /// Wait for the reported size, on the thread that started the rerun.
+    fn wait(&self) -> Option<(usize, u64)> {
+        loop {
+            // Copied out, so the lock is released before parking.
+            let reported = match self.size.lock() {
+                Ok(reported) => *reported,
+                Err(_) => return None,
+            };
+            if let Some(size) = reported {
+                return size;
+            }
+            thread::park();
+        }
+    }
+}
+
+/// Reports no first result when the rerun ends without one.
+struct ReportFirstOnExit<'a>(&'a FirstDefaultSize);
+
+impl Drop for ReportFirstOnExit<'_> {
+    fn drop(&mut self) {
+        self.0.report(None);
+    }
+}
+
+/// Max's run over a file: its first pass, M15's repeated passes and M16's
+/// Default passes, all within one allowance. With `beside`, Default reruns the
+/// file on another thread meanwhile, and the first pass leaves the streams'
+/// Default fixed points to it.
+// Out of line: one cold call per Max file.
+#[inline(never)]
+fn optimize_max_run(
+    input: &[u8],
+    requested: Format,
+    detected: Format,
+    options: &Options,
+    started: Instant,
+    beside: Option<DefaultRerun<'_>>,
+) -> Result<(Optimization, bool)> {
+    let first_pass = || optimize_pass(input, requested, detected, options, 1);
+    let mut optimized = if beside.is_some() {
+        crate::deflate::with_default_fixed_point_beside(first_pass)?
+    } else {
+        first_pass()?
+    };
     let (finished, pass) = repeat_max_passes(input, detected, options, started, &mut optimized);
-    if !finished {
+    let mut fixed_point = finished && pass > 1 && !optimized.timed_out;
+    let Some(beside) = beside else {
+        if !finished {
+            replan_with_default_passes(input, detected, options, pass, &mut optimized);
+        }
+        return Ok((optimized, fixed_point));
+    };
+    // Default passes over an output no smaller than Default's own result
+    // would repeat the rerun, as M16's stream re-plan skips an equal candidate.
+    if !finished
+        && beside
+            .first
+            .wait()
+            .map_or(true, |first| optimized.size() < first)
+    {
         replan_with_default_passes(input, detected, options, pass, &mut optimized);
     }
-    let fixed_point = finished && pass > 1 && !optimized.timed_out;
+    let rerun = match beside.rerun.join() {
+        Ok(rerun) => rerun.ok(),
+        Err(payload) => std::panic::resume_unwind(payload),
+    };
+    if let Some(mut rerun) = rerun.filter(|rerun| rerun.size() < optimized.size()) {
+        rerun.timed_out |= optimized.timed_out;
+        optimized = rerun;
+        // Another Max run may still improve Default's fixed point.
+        fixed_point = false;
+    }
     Ok((optimized, fixed_point))
+}
+
+/// Whether Default may rerun the file beside its Max run (M16): a file of one
+/// Deflate stream, or one PNG image, within the limits that let PNG images and
+/// GZIP members run in parallel. Max works on such a file one stream at a
+/// time, on a few cores; a file of many frames or members keeps every core
+/// busy, and runs its Default passes after Max instead.
+fn default_rerun_may_run_beside_max(input: &[u8], detected: Format, options: &Options) -> bool {
+    if thread::available_parallelism().map_or(true, |cpus| cpus.get() < 2) {
+        return false;
+    }
+    match detected {
+        Format::Auto | Format::Raw | Format::Zlib => {
+            input.len() <= DEFAULT_RERUN_BESIDE_INPUT
+                && options.max_decoded_bytes <= DEFAULT_RERUN_BESIDE_DECODED
+        }
+        Format::Png => png::default_rerun_may_run_beside_max(input, options.strip_metadata),
+        Format::Gzip => gzip::default_rerun_may_run_beside_max(input, options.max_decoded_bytes),
+        Format::Zip => false,
+    }
+}
+
+/// A raw or zlib stream's limits for a Default rerun beside Max: those of a
+/// PNG image or GZIP member run in parallel, with the decoded limit, which a
+/// stream cannot exceed, standing in for its unknown decoded size.
+const DEFAULT_RERUN_BESIDE_INPUT: usize = 8 * 1_024 * 1_024;
+const DEFAULT_RERUN_BESIDE_DECODED: u64 = 64 * 1_024 * 1_024;
+
+/// Default rerun by hand (M16's fixed point beside Max): Default passes over
+/// the file from its source, each with the full allowance, while each is
+/// strictly smaller. `first` receives the first pass's size, Default's own.
+fn rerun_default(
+    input: &[u8],
+    requested: Format,
+    detected: Format,
+    options: &Options,
+    first: &FirstDefaultSize,
+) -> Result<Optimization> {
+    let mut default_options = options.without_exhaustive();
+    // Max's run reports; the rerun beside it stays quiet.
+    default_options.verbose = false;
+    let mut rerun = optimize_pass(input, requested, detected, &default_options, 1)?;
+    first.report(Some(rerun.size()));
+    let mut pass = 1_usize;
+    loop {
+        pass += 1;
+        let Ok(next) = optimize_pass(&rerun.data, detected, detected, &default_options, pass)
+        else {
+            return Ok(rerun);
+        };
+        if !rerun.replace_with_later_pass(input.len(), next) {
+            return Ok(rerun);
+        }
+    }
 }
 
 /// Repeated runs (`--repeat`): run the whole file again from its own output,
@@ -178,7 +367,8 @@ fn repeat_runs(
 /// R19 and R20 it runs whatever the deadline, and each pass has the full
 /// allowance, as a Default run would. One that fails leaves the result of the
 /// pass before it. Each pass copies the streams that an earlier Default run
-/// over the file settled, M16's stream-level runs included.
+/// over the file settled, M16's stream-level runs and the rerun beside Max
+/// included.
 // Out of line: one cold call per Max file.
 #[inline(never)]
 fn replan_with_default_passes(
@@ -248,6 +438,8 @@ fn repeat_max_passes(
 
 /// One pass over a file in the `detected` format. A pass after the first,
 /// over an earlier pass's output, announces itself in the report.
+// Out of line: its several callers would each copy the format dispatch.
+#[inline(never)]
 fn optimize_pass(
     input: &[u8],
     requested: Format,

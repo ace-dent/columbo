@@ -44,7 +44,10 @@ pub(crate) use optimize::{
 pub(crate) use parse::{
     decoded_bytes_for_comparison, decoded_bytes_for_storage, raw_stream_decodes_to,
 };
-pub(crate) use settled::{current_settled_streams, with_settled_streams, SettledStreams};
+pub(crate) use settled::{
+    current_settled_streams, default_fixed_point_runs_beside, with_default_fixed_point_beside,
+    with_settled_streams, SettledStreams,
+};
 pub(crate) use stop::timeout_grace;
 
 #[cfg(test)]

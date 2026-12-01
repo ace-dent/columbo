@@ -260,6 +260,86 @@ fn unsettled_max_passes_continue_with_default_passes() {
     assert!(repeat_max_passes(DEFAULT_RERUN_RAW, Format::Raw, &max, started, &mut finished).0);
 }
 
+#[test]
+fn max_ends_at_or_below_default_rerun_whether_it_runs_beside_or_after() {
+    // Default reruns the file beside Max on a host with two or more CPUs, and
+    // the streams' own runs replace it on one; both hold Max at or below
+    // Default rerun by hand, with the savings counted against the input.
+    for timeout in [std::time::Duration::ZERO, Options::default().timeout] {
+        let fixed = default_rerun_fixed_point(DEFAULT_RERUN_RAW, timeout);
+        let max = Options {
+            exhaustive: true,
+            timeout,
+            ..Options::default()
+        };
+        let (beside, _) = optimize_max_run_beside_default_rerun(
+            DEFAULT_RERUN_RAW,
+            Format::Raw,
+            Format::Raw,
+            &max,
+            std::time::Instant::now(),
+        )
+        .unwrap();
+        let (alone, _) = optimize_max_run(
+            DEFAULT_RERUN_RAW,
+            Format::Raw,
+            Format::Raw,
+            &max,
+            std::time::Instant::now(),
+            None,
+        )
+        .unwrap();
+        for (path, optimized) in [("beside", &beside), ("alone", &alone)] {
+            assert!(
+                optimized.data.len() <= fixed.len(),
+                "{path}, timeout {timeout:?}"
+            );
+            assert_eq!(
+                optimized.bits_saved,
+                8 * (DEFAULT_RERUN_RAW.len() - optimized.data.len()) as u64,
+                "{path}, timeout {timeout:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_first_pass_beside_the_rerun_leaves_the_fixed_point_to_it() {
+    let max = Options {
+        exhaustive: true,
+        ..Options::default()
+    };
+    let fixed = default_rerun_fixed_point(DEFAULT_RERUN_RAW, max.timeout);
+    let alone = optimize_pass(DEFAULT_RERUN_RAW, Format::Raw, Format::Raw, &max, 1).unwrap();
+    assert!(alone.data.len() <= fixed.len());
+    let beside = crate::deflate::with_default_fixed_point_beside(|| {
+        optimize_pass(DEFAULT_RERUN_RAW, Format::Raw, Format::Raw, &max, 1)
+    })
+    .unwrap();
+    assert!(
+        beside.data.len() > fixed.len(),
+        "Max's own first pass reaches the fixed point; the test needs another stream"
+    );
+    // Only the pass inside the scope leaves it out.
+    let after = optimize_pass(DEFAULT_RERUN_RAW, Format::Raw, Format::Raw, &max, 1).unwrap();
+    assert_eq!(after.data, alone.data);
+}
+
+#[test]
+fn results_of_one_input_order_by_bytes_then_bits() {
+    let source = 10;
+    let larger = Optimization::from_metrics(source, vec![0; 9], 80, 70, false);
+    let fewer_bits = Optimization::from_metrics(source, vec![0; 9], 80, 66, false);
+    let shorter = Optimization::from_metrics(source, vec![0; 8], 80, 64, false);
+    assert!(fewer_bits.size() < larger.size());
+    assert!(shorter.size() < fewer_bits.size());
+
+    // A later pass's result carries its own bits.
+    let mut kept = Optimization::from_metrics(source, vec![0; 9], 80, 70, false);
+    assert!(kept.replace_with_later_pass(source, shorter.clone()));
+    assert_eq!(kept.size(), shorter.size());
+}
+
 /// A 62-byte stream whose Default finish changes the block after the sweep's
 /// header fit: the distance ladder and the smoothed trees end at 475 bits,
 /// and symbol set removal (R5) then saves 4 more.
@@ -545,4 +625,35 @@ fn a_structural_zip_outweighs_a_zlib_like_prefix() {
     assert_eq!(detect(&input), Detection::Confirmed(Format::Zip));
     let optimized = optimize(&input, Format::Auto, &Options::default()).unwrap();
     assert_eq!(optimized.data, input);
+}
+
+#[test]
+fn a_waiting_max_run_wakes_when_the_rerun_reports_its_first_size() {
+    let first = FirstDefaultSize {
+        size: Mutex::new(None),
+        waiter: thread::current(),
+    };
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            // Report only after Max has started waiting.
+            thread::sleep(std::time::Duration::from_millis(50));
+            first.report(Some((5, 40)));
+            // The first report stands.
+            first.report(Some((4, 32)));
+        });
+        assert_eq!(first.wait(), Some((5, 40)));
+    });
+
+    // A rerun that ends without a first result still wakes Max.
+    let none = FirstDefaultSize {
+        size: Mutex::new(None),
+        waiter: thread::current(),
+    };
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let _report = ReportFirstOnExit(&none);
+            thread::sleep(std::time::Duration::from_millis(50));
+        });
+        assert_eq!(none.wait(), None);
+    });
 }

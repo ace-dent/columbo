@@ -140,6 +140,17 @@ pub(super) fn preflight(input: &[u8], strip_metadata: bool) -> Result<ParsedPng<
     parse(input, strip_metadata)
 }
 
+/// Whether Default may rerun this PNG beside Max (M16): one image that Max
+/// would rewrite, within the bound that lets Max run its two image lineages in
+/// parallel.
+pub(super) fn default_rerun_may_run_beside_max(input: &[u8], strip_metadata: bool) -> bool {
+    preflight(input, strip_metadata).is_ok_and(|parsed| {
+        parsed.fdat_frames.is_empty()
+            && (strip_metadata || parsed.rewrite_sensitive_chunk.is_none())
+            && parallel_max_image_is_bounded(parsed.idat.len(), parsed.idat_decoded_size)
+    })
+}
+
 pub(super) fn stream_count(parsed: &ParsedPng<'_>) -> Result<usize> {
     let compressed_metadata = parsed
         .chunks

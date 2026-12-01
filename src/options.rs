@@ -49,6 +49,9 @@ pub struct Options {
     /// makes it smaller and time remains, so a run that ends before its
     /// timeout returns a file that another Max run leaves unchanged. After a
     /// pass that the deadline cuts, Default passes re-plan its output instead.
+    /// For a file of one Deflate stream or one PNG image, Default also reruns
+    /// the file from its source on another thread while Max runs, and the
+    /// smaller result is kept.
     pub exhaustive: bool,
     /// Run the whole file again on each result, as rerunning by hand would,
     /// until a run is not strictly smaller in bytes, then in meaningful bits
