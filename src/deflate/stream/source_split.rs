@@ -22,6 +22,7 @@ use crate::deflate::search::{
     plan_block_with_search, try_clone_planned_block,
 };
 use crate::deflate::stop::SearchStop;
+use crate::deflate::{SettledStreams, SplitRefinementKeys};
 use crate::sort::SortShared;
 use crate::Options;
 
@@ -170,6 +171,7 @@ pub(super) fn plan_source_with_splits(
             end,
             alignment,
             options,
+            RefinementRecord::new(block, alignment, options).as_ref(),
             &recorded.unrefined,
             &mut best,
             stop,
@@ -281,6 +283,10 @@ pub(super) fn plan_source_with_splits(
     }
 
     ranked_splits.sort_shared_by_key(|&(bits, split)| (bits, split.plain, split.token));
+    let record = options
+        .exhaustive
+        .then(|| RefinementRecord::new(block, alignment, options))
+        .flatten();
 
     // The adaptive probe is cheap (at most 128 histogram samples, one priced
     // cut), so it runs before the costlier searches.
@@ -304,9 +310,16 @@ pub(super) fn plan_source_with_splits(
     ) && !stop.reached()
     {
         if let Some(&(_, split)) = ranked_splits.first() {
-            if let Some(candidate) =
-                plan_searched_split(&composite, start, split, end, alignment, options, stop)
-            {
+            if let Some(candidate) = refine_split(
+                record.as_ref(),
+                &composite,
+                split,
+                end,
+                alignment,
+                options,
+                best_bits,
+                stop,
+            ) {
                 let candidate_bits = total_bits(&candidate);
                 if candidate_bits < best_bits {
                     best_bits = candidate_bits;
@@ -414,7 +427,14 @@ pub(super) fn plan_source_with_splits(
     let unrefined = ranked_splits.get(refined_splits..).unwrap_or_default();
     let Some(deferred) = deferred.filter(|deferred| !deferred.resume) else {
         refine_ranked_splits(
-            &composite, end, alignment, options, unrefined, &mut best, stop,
+            &composite,
+            end,
+            alignment,
+            options,
+            record.as_ref(),
+            unrefined,
+            &mut best,
+            stop,
         );
         return best;
     };
@@ -423,7 +443,16 @@ pub(super) fn plan_source_with_splits(
             .saturating_sub(refined_splits)
             .min(unrefined.len()),
     );
-    refine_ranked_splits(&composite, end, alignment, options, head, &mut best, stop);
+    refine_ranked_splits(
+        &composite,
+        end,
+        alignment,
+        options,
+        record.as_ref(),
+        head,
+        &mut best,
+        stop,
+    );
     if !stop.reached() {
         let mut unrefined = Vec::new();
         if unrefined.try_reserve_exact(rest.len()).is_ok() {
@@ -434,27 +463,86 @@ pub(super) fn plan_source_with_splits(
     best
 }
 
+/// The file's record of split refinements, with the keys of one block's at
+/// one alignment.
+struct RefinementRecord {
+    settled: Arc<SettledStreams>,
+    keys: SplitRefinementKeys,
+}
+
+impl RefinementRecord {
+    /// The record for refining `block`'s splits at `alignment`, when the file
+    /// keeps one.
+    fn new(block: &ParsedBlock, alignment: u8, options: &Options) -> Option<Self> {
+        let settled = crate::deflate::current_settled_streams()?;
+        Some(Self {
+            settled,
+            keys: SplitRefinementKeys::new(block, alignment, options.strict),
+        })
+    }
+}
+
+/// Token-search the children of the block's split at `split`
+/// ([`plan_searched_split`]), unless the file's record shows that refinement
+/// ran to its end at no fewer bits than `best_bits`: it would find the same
+/// bits again and lose. A refinement that runs to its end is recorded.
+#[allow(clippy::too_many_arguments)]
+fn refine_split(
+    record: Option<&RefinementRecord>,
+    composite: &Composite<'_>,
+    split: Cut,
+    end: Cut,
+    alignment: u8,
+    options: &Options,
+    best_bits: u64,
+    stop: &mut SearchStop<'_>,
+) -> Option<Vec<PlannedBlock>> {
+    let key = record.map(|record| record.keys.key(split.token, split.plain));
+    if let (Some(record), Some(key)) = (record, key.as_ref()) {
+        if record
+            .settled
+            .split_refinements()
+            .refinement_cannot_beat(key, best_bits)
+        {
+            return None;
+        }
+    }
+    let start = Cut { token: 0, plain: 0 };
+    let candidate = plan_searched_split(composite, start, split, end, alignment, options, stop)?;
+    // A stop reached during either child's search stays reached.
+    if let (Some(record), Some(key)) = (record, key) {
+        if !stop.reached() {
+            record
+                .settled
+                .split_refinements()
+                .record_refinement(key, total_bits(&candidate));
+        }
+    }
+    Some(candidate)
+}
+
 /// Token-search the children of each ranked cut in turn, keeping a split that
 /// is strictly smaller than `best`.
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn refine_ranked_splits(
     composite: &Composite<'_>,
     end: Cut,
     alignment: u8,
     options: &Options,
+    record: Option<&RefinementRecord>,
     ranked_splits: &[(u64, Cut)],
     best: &mut Vec<PlannedBlock>,
     stop: &mut SearchStop<'_>,
 ) {
-    let start = Cut { token: 0, plain: 0 };
     let mut best_bits = total_bits(best);
     for &(_, split) in ranked_splits {
         if stop.reached() {
             break;
         }
-        let Some(candidate) =
-            plan_searched_split(composite, start, split, end, alignment, options, stop)
-        else {
+        let Some(candidate) = refine_split(
+            record, composite, split, end, alignment, options, best_bits, stop,
+        ) else {
             continue;
         };
         let candidate_bits = total_bits(&candidate);

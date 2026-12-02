@@ -12,6 +12,11 @@
 //! therefore finds nothing again on the same input. The memo answers it without
 //! searching, and the caller charges the work and prices the search spent, so
 //! the blocks after it see the same allowance and no output changes.
+//!
+//! The file's record of Max's split refinements is another such memo
+//! ([`SplitRefinementKeys`]): a refinement that ran to its end at some bits
+//! cannot replace a best of no more bits. Refinements are bounded by time, not
+//! work, so a skipped one leaves its time to the searches after it.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
@@ -34,7 +39,7 @@ pub(crate) struct TerminalSearchMemo {
 /// whether the parent's bits are reusable there. A collision can only skip a
 /// search, never change a stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct SearchKey {
+pub(crate) struct SearchKey {
     fingerprint: u128,
 }
 
@@ -90,6 +95,7 @@ pub(super) enum SearchReads {
 /// A 128-bit fingerprint fed one word at a time: two multiply-rotate lanes
 /// with different constants, mixed once more at the end. It is not built to
 /// resist crafted collisions, which can only make the memo skip a search.
+#[derive(Clone)]
 struct Fingerprint([u64; 2]);
 
 impl Fingerprint {
@@ -118,6 +124,32 @@ impl Fingerprint {
         word = [0; 8];
         word[..tail.len()].copy_from_slice(tail);
         self.word(u64::from_le_bytes(word));
+    }
+
+    /// The block's tokens, decoded bytes and source boundaries.
+    fn contents(&mut self, block: &ParsedBlock) {
+        for &token in block.tokens.iter() {
+            self.word(match token {
+                Token::Literal(byte) => u64::from(byte),
+                Token::Match {
+                    length,
+                    distance,
+                    length_symbol,
+                    distance_symbol,
+                } => {
+                    1 << 63
+                        | u64::from(length) << 32
+                        | u64::from(distance) << 16
+                        | u64::from(length_symbol) << 5
+                        | u64::from(distance_symbol)
+                }
+            });
+        }
+        self.bytes(&block.plain);
+        self.word(block.source_splits.len() as u64);
+        for &split in &block.source_splits {
+            self.word(split as u64);
+        }
     }
 
     fn counts(&mut self, counts: &[u32]) {
@@ -177,28 +209,7 @@ impl SearchKey {
             fingerprint.counts(&block.literal_frequencies);
             fingerprint.counts(&block.distance_frequencies);
         } else {
-            for &token in block.tokens.iter() {
-                fingerprint.word(match token {
-                    Token::Literal(byte) => u64::from(byte),
-                    Token::Match {
-                        length,
-                        distance,
-                        length_symbol,
-                        distance_symbol,
-                    } => {
-                        1 << 63
-                            | u64::from(length) << 32
-                            | u64::from(distance) << 16
-                            | u64::from(length_symbol) << 5
-                            | u64::from(distance_symbol)
-                    }
-                });
-            }
-            fingerprint.bytes(&block.plain);
-            fingerprint.word(block.source_splits.len() as u64);
-            for &split in &block.source_splits {
-                fingerprint.word(split as u64);
-            }
+            fingerprint.contents(block);
         }
         if reads != SearchReads::Block {
             match &block.original_dynamic {
@@ -222,7 +233,59 @@ impl SearchKey {
     }
 }
 
+/// The method number of a split refinement, apart from R6–R11's and R21's.
+const SPLIT_REFINEMENT: u8 = 64;
+
+/// The keys of refining a source block's splits at one alignment: the block's
+/// fingerprint once, extended by each cut. A refinement token-searches the
+/// cut's two children, which are made from the block's tokens, decoded bytes,
+/// source boundaries and type alone, so these, the cut, the alignment and the
+/// strictness decide its result.
+pub(crate) struct SplitRefinementKeys(Fingerprint);
+
+impl SplitRefinementKeys {
+    pub(crate) fn new(block: &ParsedBlock, alignment: u8, strict: bool) -> Self {
+        let mut fingerprint = Fingerprint::new();
+        fingerprint.word(u64::from(SPLIT_REFINEMENT) << 1);
+        fingerprint.word(block.tokens.len() as u64);
+        fingerprint.word(block.plain.len() as u64);
+        fingerprint.word(block_type_word(block.source_type));
+        fingerprint.word(u64::from(alignment) << 1 | u64::from(strict));
+        fingerprint.contents(block);
+        Self(fingerprint)
+    }
+
+    /// The key of the refinement at the cut before `token`, at decoded
+    /// offset `plain`.
+    pub(crate) fn key(&self, token: usize, plain: usize) -> SearchKey {
+        let mut fingerprint = self.0.clone();
+        fingerprint.word(token as u64);
+        fingerprint.word(plain as u64);
+        SearchKey {
+            fingerprint: fingerprint.finish(),
+        }
+    }
+}
+
 impl TerminalSearchMemo {
+    /// Whether the refinement of `key` ran to its end at no fewer bits than
+    /// `best_bits`, so it cannot replace that best.
+    pub(crate) fn refinement_cannot_beat(&self, key: &SearchKey, best_bits: u64) -> bool {
+        self.empty_search(key, best_bits).is_some()
+    }
+
+    /// Record the refinement of `key`, which ran to its end at `bits`.
+    pub(crate) fn record_refinement(&self, key: SearchKey, bits: u64) {
+        self.record_empty_search(
+            key,
+            EmptySearch {
+                work: 0,
+                prices: 0,
+                parent_bits: bits,
+            },
+        );
+    }
+
     /// The recorded search of `key`, if it found nothing against a parent of
     /// at least `parent_bits`: below a cheaper parent it finds nothing too.
     pub(super) fn empty_search(&self, key: &SearchKey, parent_bits: u64) -> Option<EmptySearch> {

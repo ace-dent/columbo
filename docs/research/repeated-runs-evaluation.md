@@ -365,6 +365,14 @@ streams under `--repeat`
 ([Repeated runs](../routes-and-methods.md#repeated-runs)): on those files, 25%
 less CPU in the same wall time and 15 bytes smaller, with Default unchanged.
 
+The review also found why a small file's Max run fills any allowance: on blocks
+of at most 512 tokens Max refines up to 28 cuts, 2 to 3 seconds each, and walks
+the same blocks again in other routes, in M15's later passes and in later runs.
+A 402-token frame at the default 180 seconds refined 95 splits, none of which
+won, and ended as it did at 10 seconds. The file now keeps the bits of each
+refinement that ran to its end and skips one that cannot win
+([Refinement record](../routes-and-methods.md#splitting-blocks)).
+
 ## Overruns past the hard stop
 
 The benchmarks of 1 December (Columbo 978f67d0, with M16, `--repeat` and

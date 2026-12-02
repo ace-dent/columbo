@@ -75,3 +75,53 @@ fn search_keys_follow_what_each_method_reads() {
         );
     }
 }
+
+#[test]
+fn split_refinement_keys_follow_the_block_cut_alignment_and_strictness() {
+    let block = header_tree_test_block();
+    let base = SplitRefinementKeys::new(&block, 3, true).key(10, 40);
+    assert_eq!(
+        base,
+        SplitRefinementKeys::new(&block.clone(), 3, true).key(10, 40)
+    );
+    assert_ne!(base, SplitRefinementKeys::new(&block, 3, true).key(11, 40));
+    assert_ne!(base, SplitRefinementKeys::new(&block, 3, true).key(10, 41));
+    assert_ne!(base, SplitRefinementKeys::new(&block, 4, true).key(10, 40));
+    assert_ne!(base, SplitRefinementKeys::new(&block, 3, false).key(10, 40));
+    assert_ne!(
+        base,
+        SplitRefinementKeys::new(&rotation_test_block(&[1, 1]), 3, true).key(10, 40)
+    );
+    // The children are made from the tokens, not from the parent's encoding.
+    let mut retreed = block.clone();
+    retreed.original_dynamic.as_mut().unwrap().bits += 1;
+    retreed.original.as_mut().unwrap().len -= 1;
+    assert_eq!(
+        base,
+        SplitRefinementKeys::new(&retreed, 3, true).key(10, 40)
+    );
+    let mut respelled = block.clone();
+    let mut tokens = (*respelled.tokens).clone();
+    tokens.reverse();
+    respelled.tokens = tokens.into();
+    assert_ne!(
+        base,
+        SplitRefinementKeys::new(&respelled, 3, true).key(10, 40)
+    );
+    // Apart from R6's key of the same block.
+    assert_ne!(
+        base,
+        SearchKey::new(6, SearchReads::Block, &block, 3, true, true)
+    );
+}
+
+#[test]
+fn a_recorded_refinement_cannot_beat_a_best_of_no_more_bits() {
+    let key = SplitRefinementKeys::new(&header_tree_test_block(), 0, true).key(10, 40);
+    let memo = TerminalSearchMemo::default();
+    assert!(!memo.refinement_cannot_beat(&key, 0));
+    memo.record_refinement(key, 1000);
+    assert!(memo.refinement_cannot_beat(&key, 1000));
+    assert!(memo.refinement_cannot_beat(&key, 900));
+    assert!(!memo.refinement_cannot_beat(&key, 1001));
+}

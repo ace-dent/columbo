@@ -24,6 +24,12 @@
 //! M16's stream-level runs included. The stream optimizer checks it after
 //! parsing, keyed on the stream's own bytes, so a stream matches however it is
 //! reached.
+//!
+//! The same record keeps Max's split refinements that ran to their end
+//! ([`SettledStreams::split_refinements`]). Max's walks refine the same source
+//! blocks again, in other routes of a pass and in later passes and runs, and a
+//! completed refinement's result depends only on its block, cut, alignment and
+//! strictness. Max's route threads inherit the record for it.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -34,7 +40,7 @@ use std::time::Duration;
 use crate::checksum::{adler32_update, crc32_update};
 use crate::Options;
 
-use super::DefaultFloor;
+use super::{DefaultFloor, TerminalSearchMemo};
 
 /// The settled streams of one file, shared by its passes and their workers.
 #[derive(Default)]
@@ -47,6 +53,8 @@ pub(crate) struct SettledStreams {
     records_max: bool,
     /// Whether Max calls copy them: from the second `--repeat` run on.
     copies_max: AtomicBool,
+    /// Max's split refinements that ran to their end, with their bits.
+    split_refinements: TerminalSearchMemo,
 }
 
 /// What decides a stream's result: its bytes, by length and two checksums,
@@ -117,6 +125,11 @@ impl SettledStreams {
             records_max,
             ..Self::default()
         }
+    }
+
+    /// Max's split refinements that ran to their end in this file.
+    pub(crate) fn split_refinements(&self) -> &TerminalSearchMemo {
+        &self.split_refinements
     }
 
     /// Whether Max calls keep a record.

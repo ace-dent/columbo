@@ -31,8 +31,8 @@ use crate::deflate::restore::{
 };
 use crate::deflate::search::plan_terminal_token_replay;
 use crate::deflate::stop::SearchStop;
-pub(super) use memo::TerminalSearchMemo;
 use memo::{EmptySearch, SearchKey, SearchReads};
+pub(crate) use memo::{SplitRefinementKeys, TerminalSearchMemo};
 
 mod memo;
 

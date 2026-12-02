@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::deflate::model::{SourceBlockType, Token};
-use crate::deflate::stream::test_support::literal_block;
+use crate::deflate::stream::test_support::{assert_same_plan, literal_block};
 
 #[test]
 fn adaptive_split_requires_a_material_exact_saving() {
@@ -61,4 +61,69 @@ fn midpoint_refinement_keeps_snap_and_adds_exact_inside_match_cut() {
             }),
         ]
     );
+}
+
+#[test]
+fn a_recorded_refinement_that_cannot_beat_the_best_is_skipped() {
+    let bytes = (0..=255).collect::<Vec<u8>>();
+    let blocks = [literal_block(&bytes, SourceBlockType::Dynamic)];
+    let composite = Composite::new(&blocks).unwrap();
+    let end = Cut {
+        token: 256,
+        plain: 256,
+    };
+    let ranked = [64, 128, 192].map(|token| {
+        (
+            0,
+            Cut {
+                token,
+                plain: token,
+            },
+        )
+    });
+    let options = Options {
+        exhaustive: true,
+        ..Options::default()
+    };
+    let whole = plan_block(&blocks[0], 0, &options, &mut SearchStop::never());
+    let settled = Arc::new(SettledStreams::default());
+    let refine = |polls: &mut usize| {
+        let mut best = vec![try_clone_planned_block(&whole).unwrap()];
+        let mut polled = || {
+            *polls += 1;
+            false
+        };
+        let mut stop = SearchStop::callback(&mut polled);
+        let record = RefinementRecord {
+            settled: Arc::clone(&settled),
+            keys: SplitRefinementKeys::new(&blocks[0], 0, options.strict),
+        };
+        refine_ranked_splits(
+            &composite,
+            end,
+            0,
+            &options,
+            Some(&record),
+            &ranked,
+            &mut best,
+            &mut stop,
+        );
+        best
+    };
+    let (mut first_polls, mut second_polls) = (0, 0);
+    let first = refine(&mut first_polls);
+    let second = refine(&mut second_polls);
+    // No split of 256 distinct literals beats the whole block, so every
+    // refinement is recorded and the second walk polls only its loop.
+    assert_eq!(first.len(), 1);
+    assert_eq!(second.len(), 1);
+    assert_same_plan(&first[0], &second[0]);
+    assert!(first_polls > ranked.len());
+    assert_eq!(second_polls, ranked.len());
+    let keys = SplitRefinementKeys::new(&blocks[0], 0, options.strict);
+    for (_, cut) in ranked {
+        assert!(settled
+            .split_refinements()
+            .refinement_cannot_beat(&keys.key(cut.token, cut.plain), total_bits(&first)));
+    }
 }

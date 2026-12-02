@@ -84,8 +84,9 @@ use source_routes::{
 use terminal::{
     improve_with_closing_header_fit, improve_with_final_header_fit,
     improve_with_terminal_searches_noting_fit, refine_with_payload_header_chain,
-    refine_with_relaxed_distance_codes, TerminalParseCache, TerminalSearchMemo,
+    refine_with_relaxed_distance_codes, TerminalParseCache,
 };
+pub(crate) use terminal::{SplitRefinementKeys, TerminalSearchMemo};
 use tree_floor::{improve_with_terminal_tree_floors, refine_with_compact_balanced_tree_floor};
 
 /// One round groups adjacent source blocks; two more settle the new layout's
@@ -669,9 +670,13 @@ fn spawn_boxed_route<'scope, T: Send + 'scope>(
     deadline: &'scope Deadline,
     route: Box<dyn FnOnce() -> Result<T> + Send + 'scope>,
 ) -> Option<thread::ScopedJoinHandle<'scope, Result<T>>> {
+    // The route's walks share the file's record of split refinements.
+    let settled = super::current_settled_streams();
     thread::Builder::new()
         .name(name.into())
-        .spawn_scoped(scope, move || run_route_with_cancellation(deadline, route))
+        .spawn_scoped(scope, move || {
+            super::with_settled_streams(settled, || run_route_with_cancellation(deadline, route))
+        })
         .ok()
 }
 

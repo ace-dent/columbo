@@ -40,6 +40,7 @@ pub(crate) use optimize::DefaultEndpoint;
 pub(crate) use optimize::{
     inspect_early_max_lineage, inspect_raw_prefix, optimize_raw,
     optimize_raw_prefix_with_floor_and_grace, DefaultFloor, RawInfo, RawOptimization,
+    SplitRefinementKeys, TerminalSearchMemo,
 };
 pub(crate) use parse::{
     decoded_bytes_for_comparison, decoded_bytes_for_storage, raw_stream_decodes_to,

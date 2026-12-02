@@ -5577,7 +5577,8 @@ split can add a second cut.
 7. Max: run the whole-block Max token search, then token-search the children of
    the remaining ranked splits, cheapest first, while time remains. A walk over
    two or more source blocks defers all but the first two refinements
-   (**Deferred split refinements** below).
+   (**Deferred split refinements** below), and a refinement that already ran to
+   its end in the file and cannot win is skipped (**Refinement record** below).
 8. Default instead tries the nested split below; its split children never get
    token search.
 
@@ -5600,6 +5601,32 @@ over 3. On 30 files of the deft4j APNG benchmark, each run twice with each
 build, 9 were smaller in both runs, 2 larger by 1–9 bytes, and 19 overlapped,
 for about 930 bytes less in total; the spread between repeat runs stayed about
 the same there (124 against 143 bytes).
+
+**Refinement record.** Max refines the same source blocks again: the
+source-order search, the selected grouped layout and the collected replay of
+one pass often walk the same blocks, and M15's later passes and later
+`--repeat` runs walk blocks whose tokens did not change. A refinement that runs
+to its end, its stop never reached, depends only on the block's tokens, decoded
+bytes, source boundaries and type, the cut, the alignment and the strictness,
+so the file keeps the bits of each such refinement
+([`src/deflate/settled.rs`](../src/deflate/settled.rs)), shared by its frame
+and member workers and Max's route threads. A refinement whose recorded bits
+are no fewer than the block's best so far is skipped: it would find the same
+bits and lose. The record uses the 128-bit fingerprints of R6–R11's memo, so a
+collision can only skip a refinement, never change a stream. Refinements are
+bounded by time, not work, so a skipped one leaves its time to the searches
+after it, and with time for everything the output is unchanged. On one
+402-token APNG frame at the default 180 seconds, Max walked the block five
+times, four of them over the same tokens, and refined 95 splits, none of which
+won: the frame took 173 seconds and ended as it did at 10. With the record it
+settled in 75 seconds with the same bytes. Measured on 1 December 2026 against
+the build before it, plain Max on 21 files was byte-identical on 20 and 13
+bytes smaller on a 579 KB PNG cut by a 10-second deadline. Animated.png at 180
+seconds took 154 seconds instead of 181 and 763 CPU seconds instead of 1,108;
+at 60 seconds, shoeprints.png took 27 seconds instead of 58, toolbox.png 51
+instead of 58 and ODF_empty_48x48.png 47 instead of 51, with the other
+60-second files within 1.3 seconds; small files that finish within 10 seconds
+took up to 40% less.
 
 The best of these replaces the block only with strictly fewer bits, and the walk
 plans the next block at the new running alignment. The eighth and 32-token
