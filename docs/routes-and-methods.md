@@ -1531,8 +1531,9 @@ can, and it may replace that result only by winning against it:
   also runs Default's own result through Default again until a run saves
   nothing, so it never ends above Default rerun by hand at the same allowance
   ([M16](#m16-default-re-plans)). For a file of one stream or image, Default
-  reruns the file itself beside Max instead. Frames and archive members get
-  only M16's file passes.
+  also reruns the file itself beside Max, and the streams' fixed points run
+  beside Max's search and are compared after it. Frames and archive members
+  get only M16's file passes.
 - **Default options in the mandatory floors.** The mandatory floors run with
   Default options and Default's work bounds, so they repeat Default's own steps
   exactly, even when Max's optional budget has expired. That rules out Max-only
@@ -8645,8 +8646,9 @@ families are M2, M2c, M3, M4, M6, M8, M9, M10a, M10c and the late M2 route. M1
 and M11–M14 run under every Max policy. M15 is not a stream policy: it repeats
 the whole file ([M15](#m15-repeated-passes)). M16 re-plans each `Complete` and
 `CompleteThenBounded` stream, and the whole file after a pass M15 could not
-follow; for a file of one stream or image, Default reruns the file beside Max
-instead of each stream's fixed point ([M16](#m16-default-re-plans)).
+follow; for a file of one stream or image, Default reruns the file beside Max,
+and each stream's fixed point runs beside Max's search and is compared last
+([M16](#m16-default-re-plans)).
 
 | Policy | M0 prebuild | Bounded phase (M5, M7, M7a, M10b) | Single-image PNG families | Source-max worker beside M10b | M10d | G0t share |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -9087,8 +9089,9 @@ the relaxed-mode check in step 15 do work; every other step runs only in Max.
     first-route cut when smaller. Relaxed mode then runs R19 on the result, and
     both modes the payload/header chain (R20), in Max on Default's endpoints
     too; under `Complete` and `CompleteThenBounded`, Max then reruns Default's
-    result through Default to its fixed point, unless Default reruns the whole
-    file beside it, and its own result too once the allowance is spent
+    result through Default to its fixed point, beside its search when Default
+    reruns the whole file beside it, and its own result too once the allowance
+    is spent
     ([M16](#m16-default-re-plans)); the source is kept
     unless the result is strictly smaller; and the strict floor competes last
     ([Strict and relaxed output](#strict-and-relaxed-output)).
@@ -9098,7 +9101,9 @@ the relaxed-mode check in step 15 do work; every other step runs only in Max.
     Default passes follow while they make it smaller. For a file of one stream
     or image, Default has rerun the file beside Max meanwhile; the passes then
     follow only an output smaller than Default's own result, and the smaller of
-    Max's result and the rerun's is kept ([M16](#m16-default-re-plans)).
+    Max's result and the rerun's is kept. Last, the streams' fixed points that
+    ran beside the search replace the streams they beat, in Default passes over
+    the result ([M16](#m16-default-re-plans)).
 
 The diagrams below show these phases as decisions.
 [Default and standalone max](#default-and-standalone-max) draws Default's steps
@@ -10842,9 +10847,11 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
   - *Default fixed point.* The smallest form of Default's own result that Max
     keeps, from the complete and slid endpoints with and without R19 and R20,
     is run by Default again, under the stream's policy and allowance, while
-    each run is strictly smaller in bytes, then in meaningful bits. When
-    Default reruns the file beside Max, Max's first pass leaves this to that
-    rerun, and reports `Default fixed point skipped`.
+    each run is strictly smaller in bytes, then in meaningful bits. Max's
+    forms of Default's result can be smaller than Default's own result, so
+    the fixed point can end below Default rerun by hand. When Default reruns
+    the file beside Max, the fixed point runs beside Max's search instead, and
+    is compared last (**Fixed points beside the search** below).
   - *Default re-plan.* Once the stream's allowance is spent, Max's candidate is
     run by Default the same way, unless it is no smaller than Default's result,
     which the fixed point already reruns. On single-image PNGs the winner
@@ -10861,16 +10868,34 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
 - **Beside the run:** for a file of one stream or image, Default reruns the
   file by hand on another thread from the start of the Max run: Default passes
   from the source, each with the full allowance, while each is strictly
-  smaller. The rerun shares the file's settled streams, and Max's first pass
-  computes no stream fixed point of its own. After M15, the smaller of Max's
-  result and the rerun's is kept. The file passes over Max's output then run
-  only when it is strictly smaller than Default's own result, the rerun's first
-  pass, as the stream re-plan skips an equal candidate: from Default's own
-  result they would repeat the rerun. Max works on such a file one stream at a
-  time on 1–3 of 8 cores, so the rerun does not take cores from it, and the
-  fixed point, which needs nothing from Max, no longer waits for the deadline.
-  A file of many APNG frames or archive members keeps every core busy during
-  Max, so it keeps its Default passes after Max.
+  smaller. The rerun shares the file's settled streams. After M15, the smaller
+  of Max's result and the rerun's is kept. The file passes over Max's output
+  then run only when it is strictly smaller than Default's own result, the
+  rerun's first pass, as the stream re-plan skips an equal candidate: from
+  Default's own result they would repeat the rerun. Max works on such a file
+  one stream at a time on 1–3 of 8 cores, so the rerun does not take cores
+  from it, and the fixed point, which needs nothing from Max, no longer waits
+  for the deadline. A file of many APNG frames or archive members keeps every
+  core busy during Max, so it keeps its Default passes after Max.
+- **Fixed points beside the search:** in that run, each stream of Max's first
+  pass starts its Default fixed point on a thread of its own once its Default
+  endpoints are final: under `CompleteThenBounded` after the prebuilt floor
+  or, without one, after the bounded phase, which builds the slid endpoint;
+  under `Complete` after the comparison floor. The rerun does not replace it,
+  as the two start apart: on `sample_70-fs8.png` Max's closed slid endpoint is
+  a 14,323-byte stream against Default's own 14,340, and its fixed point
+  reaches 14,301 bytes where the rerun stops at 14,332. The run collects the
+  fixed points last, after the file passes and the rerun, and keeps each that
+  ended strictly smaller than the stream Max's search ended with, after its
+  re-plan. Default passes then run over the result while they save, as the
+  file passes do, and in them a kept fixed point takes the place of the stream
+  of its content: the same decoded size, CRC-32, Adler-32 and strictness,
+  checked again after reparsing. A Default fixed point is final, so like
+  Default's slid endpoint it is compared last and never becomes a parent.
+  Joined at the stream instead, it beat the early lineage of `IMG_8555.png`
+  at the PNG level, and the file passes, which leave a Default fixed point
+  unchanged, no longer re-planned the early lineage's result: the file ended
+  242 bytes larger, in every run.
 - **What it guarantees:** at the same allowance, a standalone stream or a
   single PNG image never ends above Default run again on its own output until a
   run saves nothing, as `--repeat` runs it ([Repeated runs](#repeated-runs)).
@@ -10885,11 +10910,15 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
   For a file of one stream or image, the fixed point runs during Max instead,
   on a core Max leaves idle, for about one Default run more CPU, since its
   first pass repeats the Default run Max makes inside; past the deadline remain
-  only the re-plan and the rerun's own remainder when it outlasts Max.
+  only the re-plan and the rerun's own remainder when it outlasts Max. The
+  streams' fixed points beside the search cost their own Default runs on a
+  core Max leaves idle: 1.3% more CPU on 120 DeflOpt rows, and 15% on large
+  single images, where they rarely win, for 0.8–1.7% more wall time.
 - **Reports:** the stream steps `Default re-plan` and `Default fixed point`,
-  or `Default fixed point skipped · Default reruns the file beside Max`; each
-  file pass prints `Pass     N · Default · bytes` and then reports like a
-  Default run. The rerun beside Max reports nothing.
+  or `Default fixed point skipped · runs beside Max, compared last`; each file
+  pass prints `Pass     N · Default · bytes` and then reports like a Default
+  run, and a stream a kept fixed point replaces reports `Default fixed point`.
+  The rerun and the fixed points beside Max report nothing.
 - **Measured** on 30 November 2026 against `d014b72`, distribution builds,
   each file run by both builds in turn:
 
@@ -10955,6 +10984,29 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
   candidate is below both fixed points. That loss was accepted, as a basin
   effect of short allowances. CPU rose 2.1% on the cut rows and 0.4% on the
   finishing rows.
+
+  **Fixed points beside the search,** measured on 2 December 2026 against
+  `05bf9e1`, distribution builds alternating per file
+  ([audit](benchmark-miss-regression-audit.md#beside-fixed-points-2-december)):
+
+  | Rows | Bytes | Bits | Smaller / larger | Wall | CPU |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | Every eighth DeflOpt Max row, 120 | −29 | −235 | 3 / 0 | −0.1% | +1.3% |
+  | Six large single-image PNGs at 10 seconds, twice each | +28 | | 1 / 2 | +0.8% | +15.6% |
+
+  In the 1 December DeflOpt benchmark at 10 seconds, the rerun had left 11 Max
+  rows larger than the stream fixed point had: `sample_70-fs8.png` by 15 bytes,
+  `interlaced_rgba_8_should_be_rgb_8.png` by 13 (the loss accepted above),
+  `sample_65-fs8.png` by 7, `drive-blue-usb-fs8.png` by 5, `basi3p08.png` by 3
+  and `trucsenvrac2-fs8.png` by 1, and five rows by 2–5 bits. The six that lost
+  bytes and `butterfly.png` are back at their 30 November results, in bytes and
+  bits. `basn6a16.png`, `bgan6a16.png` and `bgyn6a16.png` stay 4 bits larger and
+  `filmreel.png` 2: there the fixed point won only as the parent of later
+  passes. On the large images the bytes stay within the earlier build's spread:
+  the 28 bytes are `FsqwhPuaIAIlojU.png`, which ends at 538,621–538,652 bytes
+  with the earlier build and at 538,652 with this one. Default output is
+  byte-identical on the 120 files, and the executable is 16 bytes larger on the
+  same pages.
 
 #### S0: source-max state order
 

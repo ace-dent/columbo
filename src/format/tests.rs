@@ -304,25 +304,27 @@ fn max_ends_at_or_below_default_rerun_whether_it_runs_beside_or_after() {
 }
 
 #[test]
-fn a_first_pass_beside_the_rerun_leaves_the_fixed_point_to_it() {
+fn a_max_run_beside_the_rerun_compares_the_streams_fixed_points_last() {
+    // Beside the rerun, the first pass leaves each stream's Default fixed
+    // point, which runs beside its search, out of its result, and the run's
+    // last Default pass puts it in place of the stream when smaller: the run
+    // ends no larger than a first pass that keeps it.
     let max = Options {
         exhaustive: true,
         ..Options::default()
     };
+    let kept = optimize_pass(DEFAULT_RERUN_RAW, Format::Raw, Format::Raw, &max, 1).unwrap();
     let fixed = default_rerun_fixed_point(DEFAULT_RERUN_RAW, max.timeout);
-    let alone = optimize_pass(DEFAULT_RERUN_RAW, Format::Raw, Format::Raw, &max, 1).unwrap();
-    assert!(alone.data.len() <= fixed.len());
-    let beside = crate::deflate::with_default_fixed_point_beside(|| {
-        optimize_pass(DEFAULT_RERUN_RAW, Format::Raw, Format::Raw, &max, 1)
-    })
+    assert!(kept.data.len() <= fixed.len());
+    let (beside, _) = optimize_max_run_beside_default_rerun(
+        DEFAULT_RERUN_RAW,
+        Format::Raw,
+        Format::Raw,
+        &max,
+        std::time::Instant::now(),
+    )
     .unwrap();
-    assert!(
-        beside.data.len() > fixed.len(),
-        "Max's own first pass reaches the fixed point; the test needs another stream"
-    );
-    // Only the pass inside the scope leaves it out.
-    let after = optimize_pass(DEFAULT_RERUN_RAW, Format::Raw, Format::Raw, &max, 1).unwrap();
-    assert_eq!(after.data, alone.data);
+    assert!(beside.size() <= kept.size());
 }
 
 #[test]

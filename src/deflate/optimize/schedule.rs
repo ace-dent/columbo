@@ -63,7 +63,7 @@ use crate::deflate::search::{
     compact_proven_submatch_route_eligible, same_distance_opportunities,
     PROVEN_SUBMATCH_FULL_MATCH_LIMIT,
 };
-use crate::deflate::settled::SettledKey;
+use crate::deflate::settled::{BesideFixedPoint, FixedPointRun, SettledKey, StreamContent};
 use crate::deflate::stop::{initial_bounded_phase_share, Deadline, SearchStop};
 use crate::deflate::stream::fragmented_collect_seed;
 
@@ -113,18 +113,32 @@ fn copy_settled_stream(
     parsed: &ParsedStream,
     progress: Progress,
 ) -> Result<RawOptimization> {
-    progress.finish(
-        "Settled stream",
-        original.len(),
-        parsed.meaningful_bits,
-        parsed.meaningful_bits,
-        false,
-    );
     let mut data = Vec::new();
     data.try_reserve_exact(original.len())
         .map_err(|_| Error::allocation("settled Deflate stream"))?;
     data.extend_from_slice(original);
-    Ok(RawOptimization {
+    Ok(finished_stream(
+        "Settled stream",
+        data,
+        parsed,
+        parsed.meaningful_bits,
+        parsed.max_distance,
+        progress,
+    ))
+}
+
+/// The result of a stream that `data`, with `bits` meaningful bits and
+/// `max_distance`, replaces whole, reported in one line.
+fn finished_stream(
+    route: &'static str,
+    data: Vec<u8>,
+    parsed: &ParsedStream,
+    bits: u64,
+    max_distance: u16,
+    progress: Progress,
+) -> RawOptimization {
+    progress.finish(route, data.len(), parsed.meaningful_bits, bits, false);
+    RawOptimization {
         data,
         consumed: parsed.consumed,
         info: RawInfo {
@@ -133,14 +147,57 @@ fn copy_settled_stream(
             size: parsed.decoded_size,
             max_distance: parsed.max_distance,
             source_deflate_bits: parsed.meaningful_bits,
-            deflate_bits: parsed.meaningful_bits,
+            deflate_bits: bits,
             source_block_count: parsed.source_block_count,
             source_empty_block_count: parsed.source_empty_block_count,
         },
-        output_max_distance: parsed.max_distance,
+        output_max_distance: max_distance,
         timed_out: false,
         default_endpoint: None,
-    })
+    }
+}
+
+/// The finished fixed point (M16) of a stream with `parsed`'s content, when
+/// the run has one strictly smaller than the stream.
+fn final_stream_for(parsed: &ParsedStream, length: usize, options: &Options) -> Option<Vec<u8>> {
+    crate::deflate::current_settled_streams()?.final_stream(
+        StreamContent {
+            decoded_size: parsed.decoded_size,
+            crc32: parsed.crc32,
+            adler32: parsed.adler32,
+            strict: options.strict,
+        },
+        (length, parsed.meaningful_bits),
+    )
+}
+
+/// `stream`, a finished fixed point of `parsed`'s content, as the stream's
+/// result, reported in one line; `None` when it does not parse to the same
+/// content.
+// Out of line: one cold call per final stream.
+#[inline(never)]
+fn use_final_stream(
+    parsed: &ParsedStream,
+    stream: Vec<u8>,
+    decoded_limit: u64,
+    progress: Progress,
+) -> Option<RawOptimization> {
+    let output = parse_stream(&stream, decoded_limit).ok()?;
+    if output.consumed != stream.len()
+        || output.decoded_size != parsed.decoded_size
+        || output.crc32 != parsed.crc32
+        || output.adler32 != parsed.adler32
+    {
+        return None;
+    }
+    Some(finished_stream(
+        "Default fixed point",
+        stream,
+        parsed,
+        output.meaningful_bits,
+        output.max_distance,
+        progress,
+    ))
 }
 
 fn optimize_stream(
@@ -180,6 +237,13 @@ fn optimize_stream(
     // Unused high bits in the final byte belong to the source bytes and are
     // retained when the source wins.
     let original = &input[..parsed.consumed];
+    // The last Default pass of a Max run puts a fixed point that ran beside
+    // Max in place of its stream, when it is strictly smaller.
+    if let Some(stream) = final_stream_for(&parsed, original.len(), options) {
+        if let Some(optimized) = use_final_stream(&parsed, stream, decoded_limit, progress) {
+            return Ok(optimized);
+        }
+    }
     // A stream that an earlier Default run over this file returned unchanged,
     // before its deadline, would be returned unchanged again, as would one
     // that an earlier `--repeat` Max run returned unchanged with no less time.
@@ -221,13 +285,14 @@ fn optimize_stream(
         deadline: &deadlines.primary,
         progress,
     };
-    let (mut candidate, exact_default, default_result) = select_candidate(&context, &deadlines)?;
-    if let Some(default_result) = default_result {
+    let (mut candidate, exact_default, default_start) =
+        select_candidate(&context, &deadlines, grace)?;
+    if let Some(default_start) = default_start {
         let allowance_spent = started.elapsed() >= options.timeout;
         improve_with_default_replans(
             &context,
             &mut candidate,
-            &default_result,
+            default_start,
             allowance_spent,
             grace,
         )?;
@@ -808,16 +873,25 @@ fn prepare_source_blocks(
 /// deadline; each costs a few Default runs of the stream, not a share of the
 /// allowance.
 ///
-/// When Default reruns the whole file beside Max's first pass, from the
-/// source, that rerun is the fixed point, so the stream leaves it out.
+/// When Default reruns the whole file beside Max's first pass, the fixed point
+/// runs beside Max's search ([`spawn_default_fixed_point`]) and the stream
+/// leaves it to the run, which compares it last: a Default fixed point is
+/// final, and as the parent of M16's file passes it would end the re-plan of
+/// Max's own result, which those passes can take lower.
+// Out of line: one cold call per stream.
+#[inline(never)]
 fn improve_with_default_replans(
     context: &RouteContext<'_>,
     candidate: &mut Candidate,
-    default_result: &Candidate,
+    default_start: DefaultStart,
     allowance_spent: bool,
     grace: Duration,
 ) -> Result<()> {
-    let replanned = if allowance_spent && candidate.is_strictly_smaller_than(default_result) {
+    let DefaultStart {
+        candidate: default_result,
+        fixed_point,
+    } = default_start;
+    let replanned = if allowance_spent && candidate.is_strictly_smaller_than(&default_result) {
         let step = context.progress.start("Default re-plan");
         let replanned = repeat_default_runs(context, candidate, grace, "Default re-plan")?;
         step.finish(context.report_optional(replanned.as_ref()));
@@ -825,19 +899,39 @@ fn improve_with_default_replans(
     } else {
         None
     };
-    let fixed = if crate::deflate::default_fixed_point_runs_beside() {
-        context
-            .progress
-            .skipped("Default fixed point", "Default reruns the file beside Max");
-        None
-    } else {
-        let step = context.progress.start("Default fixed point");
-        let fixed = repeat_default_runs(context, default_result, grace, "Default fixed point")?;
-        step.finish(context.report_optional(fixed.as_ref()));
-        fixed
+    if let Some(replanned) = replanned {
+        candidate.replace_if_smaller(replanned);
+    }
+    let fixed = match fixed_point {
+        // Max installs the file's record for every call, so it is there.
+        Some(run) => {
+            if let Some(settled) = crate::deflate::current_settled_streams() {
+                settled.keep_beside_fixed_point(BesideFixedPoint {
+                    content: StreamContent {
+                        decoded_size: context.source.identity.decoded_size,
+                        crc32: context.source.identity.crc32,
+                        adler32: context.source.identity.adler32,
+                        strict: context.options.strict,
+                    },
+                    max_size: (candidate.data.len(), candidate.bits),
+                    run,
+                });
+            }
+            context
+                .progress
+                .skipped("Default fixed point", "runs beside Max, compared last");
+            None
+        }
+        None => {
+            let step = context.progress.start("Default fixed point");
+            let fixed =
+                repeat_default_runs(context, &default_result, grace, "Default fixed point")?;
+            step.finish(context.report_optional(fixed.as_ref()));
+            fixed
+        }
     };
-    for contender in [replanned, fixed].into_iter().flatten() {
-        candidate.replace_if_smaller(contender);
+    if let Some(fixed) = fixed {
+        candidate.replace_if_smaller(fixed);
     }
     Ok(())
 }
@@ -851,19 +945,32 @@ fn repeat_default_runs(
     grace: Duration,
     route: &'static str,
 ) -> Result<Option<Candidate>> {
-    let mut options = context.options.without_exhaustive();
+    repeat_default_runs_on(
+        context.options,
+        context.source.decoded_limit,
+        context.default_floor,
+        start,
+        grace,
+        route,
+    )
+}
+
+/// [`repeat_default_runs`] without a route context, for another thread.
+fn repeat_default_runs_on(
+    options: &Options,
+    decoded_limit: u64,
+    default_floor: DefaultFloor,
+    start: &Candidate,
+    grace: Duration,
+    route: &'static str,
+) -> Result<Option<Candidate>> {
+    let mut options = options.without_exhaustive();
     // The caller's step reports the result; the runs themselves stay quiet.
     options.verbose = false;
     let mut best: Option<Candidate> = None;
     loop {
         let current = best.as_ref().unwrap_or(start);
-        let next = optimize_stream(
-            &current.data,
-            &options,
-            context.source.decoded_limit,
-            context.default_floor,
-            grace,
-        )?;
+        let next = optimize_stream(&current.data, &options, decoded_limit, default_floor, grace)?;
         if !is_strictly_better(
             next.data.len(),
             next.info.deflate_bits,
@@ -878,6 +985,70 @@ fn repeat_default_runs(
             route,
         ));
     }
+}
+
+/// Where the Default fixed point (M16) starts on one stream, and the thread
+/// that already runs it beside Max, if any.
+struct DefaultStart {
+    /// The smallest form of Default's endpoint that Max holds.
+    candidate: Candidate,
+    /// The fixed point running beside Max's search: its stream's bytes and
+    /// meaningful bits, when it is strictly smaller than its start.
+    fixed_point: Option<FixedPointRun>,
+}
+
+/// Start the Default fixed point (M16) on its own thread, while Max searches,
+/// from the start it would have after Max's search: the smallest of Default's
+/// endpoints `complete` and `slid` and their R19/R20 closes. The endpoints are
+/// final once built, and nothing Max finds later changes the fixed point.
+/// Only when Default reruns the whole file beside Max: Max then works on one
+/// stream at a time, on a few cores, and the fixed point no longer waits for
+/// its deadline. `None` when no thread starts; the stream then runs the fixed
+/// point after Max's search.
+fn spawn_default_fixed_point(
+    context: &RouteContext<'_>,
+    complete: Option<&Candidate>,
+    slid: Option<&Candidate>,
+    grace: Duration,
+) -> Option<FixedPointRun> {
+    if complete.is_none() && slid.is_none() {
+        return None;
+    }
+    let forms: Vec<Candidate> = complete.into_iter().chain(slid).cloned().collect();
+    let options = context.options.clone();
+    let decoded_limit = context.source.decoded_limit;
+    let identity = context.source.identity;
+    let default_floor = context.default_floor;
+    let settled = crate::deflate::current_settled_streams();
+    thread::Builder::new()
+        .name("columbo-default-fixed-point".into())
+        .spawn(move || {
+            crate::deflate::with_settled_streams(settled, || {
+                let mut start = None;
+                for form in &forms {
+                    // As `select_candidate` notes them: each endpoint, then
+                    // its close.
+                    let closed =
+                        close_finished_candidate(form, &options, decoded_limit, identity).ok()?;
+                    note_default_form(&mut start, form);
+                    if let Some(closed) = closed.as_ref() {
+                        note_default_form(&mut start, closed);
+                    }
+                }
+                let start = start?;
+                let fixed = repeat_default_runs_on(
+                    &options,
+                    decoded_limit,
+                    default_floor,
+                    &start,
+                    grace,
+                    "Default fixed point",
+                )
+                .ok()??;
+                Some((fixed.data, fixed.bits))
+            })
+        })
+        .ok()
 }
 
 /// Keep the bytes of `contender`, one form of Default's own result, in `best`
@@ -906,11 +1077,34 @@ fn note_default_form(best: &mut Option<Candidate>, contender: &Candidate) {
 fn select_candidate(
     context: &RouteContext<'_>,
     deadlines: &StreamDeadlines,
-) -> Result<(Candidate, Option<DefaultEndpoint>, Option<Candidate>)> {
+    grace: Duration,
+) -> Result<(Candidate, Option<DefaultEndpoint>, Option<DefaultStart>)> {
     let mut state = RouteState::default();
+    // The smallest form of Default's own result, bytes only, for the Default
+    // fixed point (M16). Only a standalone stream or a single PNG image has a
+    // Default run of its own; frames and members share their file's time, and
+    // their files get M16's file part instead.
+    let note_default = context.options.exhaustive
+        && matches!(
+            context.default_floor,
+            DefaultFloor::Complete | DefaultFloor::CompleteThenBounded
+        );
+    let fixed_point_beside = note_default && crate::deflate::default_fixed_point_runs_beside();
+    let mut fixed_point = None;
     let guaranteed_floor = build_guaranteed_floor(context, &mut state)?;
+    // Under `CompleteThenBounded`, the fixed point starts from the slid
+    // endpoint and its close (the complete endpoint joins the comparison floor
+    // instead), and the slid endpoint is final once built: by the prebuilt
+    // floor, or else by the bounded phase.
+    let then_bounded = context.default_floor == DefaultFloor::CompleteThenBounded;
+    if fixed_point_beside && then_bounded && state.default.slid.is_some() {
+        fixed_point = spawn_default_fixed_point(context, None, state.default.slid.as_ref(), grace);
+    }
     let eligibility = RouteEligibility::new(context, deadlines.share);
     run_bounded_phase(context, &eligibility, guaranteed_floor, &mut state)?;
+    if fixed_point_beside && then_bounded && fixed_point.is_none() {
+        fixed_point = spawn_default_fixed_point(context, None, state.default.slid.as_ref(), grace);
+    }
     run_proven_feedback_floor(context, &eligibility, &mut state)?;
     prepare_compact_split_seeds(context, &mut state)?;
     finish_floor_seeded_tree(context, &eligibility, &mut state)?;
@@ -919,6 +1113,16 @@ fn select_candidate(
     close_no_split_lineage(context, &mut state)?;
 
     let mut candidate = establish_comparison_floor(context, &mut state)?;
+    // `Complete` builds its endpoints here, and retains the complete one for
+    // the comparison below.
+    if fixed_point_beside && !then_bounded {
+        fixed_point = spawn_default_fixed_point(
+            context,
+            state.default.complete.as_ref(),
+            state.default.slid.as_ref(),
+            grace,
+        );
+    }
     merge_independent_topologies(context, &eligibility, &mut state, &mut candidate)?;
     run_fragmented_collection(context, &mut candidate)?;
     let deferred_split_parent = if context.options.exhaustive {
@@ -936,15 +1140,6 @@ fn select_candidate(
     // Default's own result has R19 and R20 applied to it, so Max keeps that
     // form of each endpoint as a competitor too.
     let mut closed_default = None;
-    // The smallest form of Default's own result, bytes only, for the Default
-    // fixed point (M16). Only a standalone stream or a single PNG image has a
-    // Default run of its own; frames and members share their file's time, and
-    // their files get M16's file part instead.
-    let note_default = context.options.exhaustive
-        && matches!(
-            context.default_floor,
-            DefaultFloor::Complete | DefaultFloor::CompleteThenBounded
-        );
     let mut default_result = None;
     if let Some(complete_default) = state.default.complete.take() {
         closed_default = close_candidate(context, &complete_default, false)?;
@@ -996,7 +1191,11 @@ fn select_candidate(
             context.source.identity,
         )?;
     }
-    Ok((candidate, exact, default_result))
+    let default_start = default_result.map(|candidate| DefaultStart {
+        candidate,
+        fixed_point,
+    });
+    Ok((candidate, exact, default_start))
 }
 
 /// Close Max's candidate and Default's slid endpoint each on its own, then keep
@@ -1034,31 +1233,57 @@ fn close_candidate(
     candidate: &Candidate,
     report: bool,
 ) -> Result<Option<Candidate>> {
+    if !report {
+        return close_finished_candidate(
+            candidate,
+            context.options,
+            context.source.decoded_limit,
+            context.source.identity,
+        );
+    }
     let relaxed = if context.options.strict {
         None
     } else {
-        let step = report.then(|| context.progress.start("Relaxed distance code"));
+        let step = context.progress.start("Relaxed distance code");
         let relaxed = refine_with_relaxed_distance_codes(
             candidate,
             context.options,
             context.source.decoded_limit,
             context.source.identity,
         )?;
-        if let Some(step) = step {
-            step.finish(context.report_optional(relaxed.as_ref()));
-        }
+        step.finish(context.report_optional(relaxed.as_ref()));
         relaxed
     };
-    let step = report.then(|| context.progress.start("Payload/header chain"));
+    let step = context.progress.start("Payload/header chain");
     let chained = refine_with_payload_header_chain(
         relaxed.as_ref().unwrap_or(candidate),
         context.options,
         context.source.decoded_limit,
         context.source.identity,
     )?;
-    if let Some(step) = step {
-        step.finish(context.report_optional(chained.as_ref()));
-    }
+    step.finish(context.report_optional(chained.as_ref()));
+    Ok(chained.or(relaxed))
+}
+
+/// [`close_candidate`] without a report or a route context, for another
+/// thread.
+fn close_finished_candidate(
+    candidate: &Candidate,
+    options: &Options,
+    decoded_limit: u64,
+    identity: StreamIdentity,
+) -> Result<Option<Candidate>> {
+    let relaxed = if options.strict {
+        None
+    } else {
+        refine_with_relaxed_distance_codes(candidate, options, decoded_limit, identity)?
+    };
+    let chained = refine_with_payload_header_chain(
+        relaxed.as_ref().unwrap_or(candidate),
+        options,
+        decoded_limit,
+        identity,
+    )?;
     Ok(chained.or(relaxed))
 }
 

@@ -458,3 +458,19 @@ The loss was accepted, as a basin effect that more time removes. The byte that
 `grayscale_8_should_be_grayscale_4.png` lost in the sample was timing, equal in
 three runs alone, and `micropython const.png`'s 10-byte gain repeated in all
 three.
+
+**Fixed points beside the search (2 December).** The rerun from the source
+does not repeat the stream fixed point, which starts from Max's forms of
+Default's result. In the 1 December DeflOpt benchmark six Max rows were 1–15
+bytes larger for it, `interlaced_rgba_8_should_be_rgb_8.png` among them, and
+five 2–5 bits; most stayed larger at 40 seconds. Each stream now starts its
+fixed point on a thread of its own once its Default endpoints are final, and
+the run compares the fixed points after the file passes and the rerun: in
+Default passes over the result, each that ended strictly smaller than Max's
+stream takes its place. Joined at the stream instead, the fixed point became a
+parent: on `IMG_8555.png` it beat the early lineage, whose re-plan ends 242
+bytes lower. On every eighth DeflOpt Max row, 120 rows, the change saved 29
+bytes on 3 rows with none larger, at the same wall time and 1.3% more CPU. On
+six large single images it saved nothing and cost 0.8% more wall time and
+15.6% more CPU
+([audit](../benchmark-miss-regression-audit.md#beside-fixed-points-2-december)).

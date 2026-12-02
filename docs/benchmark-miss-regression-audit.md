@@ -9,7 +9,7 @@ means Columbo is larger. A guard failure means only that the build did not
 reproduce an older Columbo result; its output can still be much smaller than
 DeflOpt's, Defluff's or deft4j's.
 
-The 24 November 2026 entry, the 23 November entry, the 20 November entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
+The 2 December 2026 entry, the 24 November entry, the 23 November entry, the 20 November entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
 their evidence; older ones are summarized under
 [Earlier refreshes](#earlier-refreshes), and their full text is in this file's
 Git history.
@@ -37,6 +37,118 @@ Conventions:
   floors for the latest 100 unique `(format, source)` identities; a recurring
   file is deduplicated on insertion.
 - Private machine-readable states live under `work/`, which Git ignores.
+
+<a id="beside-fixed-points-2-december"></a>
+
+## Fixed points beside the search on 2 December 2026
+
+### Starting state
+
+The reports of 1 December come from `773dd264…` (`05bf9e1`). Against the
+reports of 30 November from `978f67d0…` (`965d3f8`):
+
+| Benchmark | Result |
+| --- | --- |
+| Defluff, 66 rows | No misses; identical |
+| DeflOpt, 1,914 rows | 3 misses, the strict-policy floors: `T_Grass.png` in Default and `sample-green-400x300.png` in both modes. Default identical. Max 30 rows smaller and 15 larger in bytes, 10 and 14 more in bits only; −444 bytes / −3,534 bits; time 8,354 → 8,008 seconds. Every larger row was cut by its 10-second deadline; Max never above Default |
+| Hundred-file guard | 89 of 100: the three deadline-bound rows of [23 November](#benchmark-regressions-23-november), `rgb_16_should_be_grayscale_8.png` +26 bytes, `interlaced_0_to_1_other_filter_mode.png` +23 and `Mittens.png` +6, and the eight R21 rows below. `054-Psyduck-1.png` passes again |
+
+### Causes
+
+- **Reference misses.** Unchanged
+  [strict-policy floors](#reference-misses-30-september).
+- **R21, a path cut elsewhere.** Eight small PNGs that Max takes to the
+  deadline fail the guard; seven were already larger in the 30 November
+  reports and are unchanged in this state. Reruns of the builds since 28
+  November at 10 seconds put seven on R21's code-length code proposals
+  (`a175fa8`): `motorcycle.png` went from 5,677 to 5,701 bytes there. On
+  `sample_42-fs8.png` R21 is 8 bytes smaller and `d014b72` then 12 larger.
+  With more time each returns to or below the 28 November build's result
+  (`32f30554…`), so no route became unreachable. Bytes against that build:
+
+| Row | 10 s | 20 s | 40 s | 80 s |
+| --- | ---: | ---: | ---: | ---: |
+| `motorcycle.png` | +22 | +1 | −1 | |
+| `sample_69-fs8.png` | +13 | +12 | 0, 5 bits smaller | |
+| `sample_55-fs8.png` | +12 | +12 | −3 | |
+| `sample_64-fs8.png` | +12 | +12 | +12 | −4 |
+| `parachute.png` | +6 | +6 | −1 | |
+| `sample_42-fs8.png` | +4 | −8 | −8 | |
+| `f03n0g08.png` | +3 | +3 | 0, 3 bits smaller | |
+| `bomb.png` | +1 | 0 | 0 | |
+
+- **The split refinement record (`05bf9e1`), cut elsewhere.** A refinement
+  the record skips would have found the bits it records: its key covers the
+  block, the cut, the alignment and the options the search depends on. Only
+  the deadline lands elsewhere. `interlaced_rgba_16_should_be_rgba_16.png` is
+  16 bytes larger at 10 seconds, 51 at 20 and equal at 40, and
+  `OwlAlpha-0.5.png` 2, 9 and 4 bytes larger at 10, 20 and 40 seconds and
+  equal at 80.
+- **The rerun beside Max (`b74c6f4`).** Six rows lost bytes, in all three
+  runs alone: `sample_70-fs8.png` 15, `interlaced_rgba_8_should_be_rgb_8.png`
+  13, `sample_65-fs8.png` 7, `drive-blue-usb-fs8.png` 5, `basi3p08.png` 3 and
+  `trucsenvrac2-fs8.png` 1. Five more lost 2–5 bits. Most stay larger with
+  more time: `sample_70-fs8.png` is 9 bytes larger at 20 seconds and 19 at 40,
+  and `basi3p08.png` finishes in 19–22 seconds 3 bytes larger; only
+  `sample_65-fs8.png` recovers, at 40 seconds.
+  `interlaced_rgba_8_should_be_rgb_8.png` is the loss accepted on
+  [1 December](routes-and-methods.md#m16-default-re-plans). Before
+  `b74c6f4`, each stream ran Default's fixed point from the smallest of Max's
+  forms of Default's result, and those can be smaller than Default's own
+  result. On `sample_70-fs8.png` Max's closed slid endpoint is a 14,323-byte
+  stream against Default's own 14,340, and its fixed point reached 14,301.
+  `b74c6f4` left the fixed point to Default rerun by hand from the source,
+  which stops at 14,332.
+- **Host timing.** The other 16 larger rows were run alone with the builds
+  before and after: each gives the same result or spreads that overlap, and
+  `Cherry512.png` ends 3 bits smaller.
+
+### Accepted change
+
+When Default reruns the file beside Max, each stream of Max's first pass now
+starts its Default fixed point on a thread of its own as soon as its Default
+endpoints are final, from the same start as before `b74c6f4`. The run collects
+the fixed points after the file passes and the rerun. Each that ended
+strictly smaller than the stream Max's search ended with replaces that stream,
+matched by content, in Default passes over the result. A Default fixed point
+is final, so it is compared last and never becomes a parent, as Default's slid
+endpoint already is
+([routes and methods](routes-and-methods.md#m16-default-re-plans)).
+
+| Check | Result |
+| --- | --- |
+| The 11 rows that lost to `b74c6f4`, against `978f67d0…` | The six that lost bytes and `butterfly.png` equal in bytes and bits; `basn6a16.png`, `bgan6a16.png` and `bgyn6a16.png` 4 bits larger, `filmreel.png` 2 |
+| Every eighth DeflOpt Max row, 120, against `773dd264…` | 3 smaller, none larger: −29 bytes / −235 bits (`sample_70-fs8.png` −15, `interlaced_rgba_8_should_be_rgb_8.png` −13, and a byte of timing on `clegg.png`). Wall 1,007.1 → 1,006.2 seconds, CPU +1.3% |
+| Six large single-image PNGs at 10 seconds, twice each | Bytes within the earlier build's spread; wall 181.0 → 182.4 seconds (+0.8%), user CPU +15.6% |
+| Default on the 120 files | Byte-identical |
+
+The second and third rows measured the change before it was trimmed to keep the
+executable's pages. The trimmed form gives the same 11 rows and, on the large
+images once each, 1.7% more wall time and 15% more CPU. Rust tests passed in
+release mode, with formatting and all-target Clippy, and so did the ignored
+private-corpus tests; two tests cover the order. The shipped executable is
+1,073,872 bytes, 16 more, on the same pages.
+
+### Measured and not adopted: the fixed point joined at the stream
+
+Joining the fixed point at the stream, where it competes with Max's candidate,
+recovered all 11 rows, bits included, and took 7.7% less wall time on the
+large images. But on `IMG_8555.png` the main lineage's fixed point, a
+845,207-byte stream, beat the early lineage's 845,429 at the PNG level. The
+file passes leave a Default fixed point unchanged, so they no longer re-planned
+the early lineage's result, which they take to 844,965. The file ended 242
+bytes larger, in every run.
+
+### Not changed
+
+- The reference misses, all strict-policy floors.
+- R21 and the split record. Their losses are deadline-bound and every route
+  stays reachable; the 1 December state is 444 bytes smaller over DeflOpt's
+  Max rows, in 346 fewer seconds.
+- `basn6a16.png`, `bgan6a16.png`, `bgyn6a16.png` and `filmreel.png`, 2–4 bits.
+  The fixed point won there only as the parent of later passes, which is what
+  cost `IMG_8555.png` its 242 bytes.
+- The deadline-bound rows of 23 November.
 
 <a id="d2-and-r3-kept-24-november"></a>
 
@@ -2423,6 +2535,16 @@ Current:
   `profile_srgb_allow_gray.png` is 5 bytes larger, because one finished first
   led to its smaller close; finishing them first instead cost
   `sample_65-fs8.png` 10–15 bytes ([30 October](#kept-replacements-30-october)).
+- **Default fixed point compared last.** For a file of one stream or image, a
+  stream's Default fixed point is compared after Max's passes and is never
+  their parent. `basn6a16.png`, `bgan6a16.png` and `bgyn6a16.png` are 4 bits
+  larger and `filmreel.png` 2, where the fixed point won only as a parent; as
+  a parent it cost `IMG_8555.png` 242 bytes
+  ([2 December](#beside-fixed-points-2-december)).
+- **Short deadlines after R21 and the split record.** Eight small PNGs end
+  1–22 bytes larger at 10 seconds since R21, and two 2 and 16 bytes larger
+  since the split record. Each returns to or below its earlier result by
+  40–80 seconds ([2 December](#beside-fixed-points-2-december)).
 - **Timing.** `sample_61-fs8.png` and `LevelLoading.png` reach their floors
   only with more time ([guard](#guard-9-october)), and `my-computer-on-fs8.png`
   is time-nonmonotonic ([30 September](#more-time-and-reachability)).

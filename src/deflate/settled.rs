@@ -35,6 +35,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::checksum::{adler32_update, crc32_update};
@@ -55,6 +56,49 @@ pub(crate) struct SettledStreams {
     copies_max: AtomicBool,
     /// Max's split refinements that ran to their end, with their bits.
     split_refinements: TerminalSearchMemo,
+    /// Default fixed points (M16) running beside Max's first pass, one per
+    /// stream with a Default run of its own.
+    beside_fixed_points: Mutex<Vec<BesideFixedPoint>>,
+    /// The finished fixed points that a last Default pass puts in place of
+    /// their streams.
+    final_streams: Mutex<Vec<FinalStream>>,
+}
+
+/// A stream's decoded content and the strictness its encodings keep, which
+/// every encoding of it shares, pass after pass.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StreamContent {
+    pub(crate) decoded_size: u64,
+    pub(crate) crc32: u32,
+    pub(crate) adler32: u32,
+    pub(crate) strict: bool,
+}
+
+/// A thread running a stream's Default fixed point (M16): the stream's bytes
+/// and meaningful bits when the fixed point is strictly smaller than its
+/// start.
+pub(crate) type FixedPointRun = JoinHandle<Option<(Vec<u8>, u64)>>;
+
+/// Default's fixed point (M16) from Max's Default endpoint of one stream,
+/// running on its own thread beside Max's search, with the size of the stream
+/// Max's own search ended with, in bytes and meaningful bits.
+pub(crate) struct BesideFixedPoint {
+    pub(crate) content: StreamContent,
+    pub(crate) max_size: (usize, u64),
+    pub(crate) run: FixedPointRun,
+}
+
+/// A finished fixed point: the stream's bytes and meaningful bits.
+struct FinalStream {
+    content: StreamContent,
+    data: Vec<u8>,
+    bits: u64,
+}
+
+/// Whether `size` is strictly smaller than `than`, by bytes, then meaningful
+/// bits.
+fn strictly_smaller(size: (usize, u64), than: (usize, u64)) -> bool {
+    size.0 < than.0 || (size.0 == than.0 && size.1 < than.1)
 }
 
 /// What decides a stream's result: its bytes, by length and two checksums,
@@ -157,6 +201,66 @@ impl SettledStreams {
         })
     }
 
+    /// Keep a fixed point running beside Max's first pass, for the run to
+    /// collect after its passes.
+    pub(crate) fn keep_beside_fixed_point(&self, fixed_point: BesideFixedPoint) {
+        if let Ok(mut fixed_points) = self.beside_fixed_points.lock() {
+            fixed_points.push(fixed_point);
+        }
+    }
+
+    /// Wait for the fixed points running beside Max, and keep each that ended
+    /// strictly smaller than the stream Max's search ended with as a final
+    /// stream. Returns whether any is kept.
+    pub(crate) fn finish_beside_fixed_points(&self) -> bool {
+        let fixed_points = match self.beside_fixed_points.lock() {
+            Ok(mut fixed_points) => std::mem::take(&mut *fixed_points),
+            Err(_) => return false,
+        };
+        let mut kept = Vec::new();
+        for fixed_point in fixed_points {
+            let Ok(Some((data, bits))) = fixed_point.run.join() else {
+                continue;
+            };
+            if strictly_smaller((data.len(), bits), fixed_point.max_size) {
+                kept.push(FinalStream {
+                    content: fixed_point.content,
+                    data,
+                    bits,
+                });
+            }
+        }
+        let any = !kept.is_empty();
+        if let Ok(mut final_streams) = self.final_streams.lock() {
+            *final_streams = kept;
+        }
+        any
+    }
+
+    /// The final stream for a stream of `content` that is `size` long, in bytes
+    /// and meaningful bits, when it is strictly smaller.
+    pub(crate) fn final_stream(
+        &self,
+        content: StreamContent,
+        size: (usize, u64),
+    ) -> Option<Vec<u8>> {
+        let final_streams = self.final_streams.lock().ok()?;
+        let stream = final_streams.iter().find(|stream| {
+            stream.content == content && strictly_smaller((stream.data.len(), stream.bits), size)
+        })?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(stream.data.len()).ok()?;
+        data.extend_from_slice(&stream.data);
+        Some(data)
+    }
+
+    /// Drop the final streams once their pass has run.
+    pub(crate) fn clear_final_streams(&self) {
+        if let Ok(mut final_streams) = self.final_streams.lock() {
+            final_streams.clear();
+        }
+    }
+
     /// Record the stream of `key` as returned unchanged by a call that had
     /// until `hard_stop`.
     pub(crate) fn insert(&self, key: SettledKey, hard_stop: Duration) {
@@ -210,15 +314,18 @@ impl Drop for FixedPointBesideGuard {
 
 /// Run `operation`, a Max pass from the file's source, while Default reruns
 /// the whole file on another thread (M16): the streams this thread optimizes
-/// then leave their Default fixed point to that rerun. Only streams with a
-/// Default run of their own compute one, and they run on the calling thread.
+/// then run their own Default fixed point on a thread of its own, beside
+/// Max's search, from when their Default endpoints are final, rather than
+/// after Max's deadline. Only streams with a Default run of their own compute
+/// one, and they run on the calling thread.
 pub(crate) fn with_default_fixed_point_beside<T>(operation: impl FnOnce() -> T) -> T {
     let previous = FIXED_POINT_BESIDE.with(|beside| beside.replace(true));
     let _guard = FixedPointBesideGuard(previous);
     operation()
 }
 
-/// Whether Default's fixed point of this thread's file runs beside Max.
+/// Whether Default reruns this thread's file beside Max, so that its streams'
+/// Default fixed points run beside Max's search too.
 pub(crate) fn default_fixed_point_runs_beside() -> bool {
     FIXED_POINT_BESIDE.with(Cell::get)
 }

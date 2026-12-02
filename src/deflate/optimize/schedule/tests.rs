@@ -276,3 +276,62 @@ fn a_repeat_max_stream_is_copied_by_later_runs_with_no_more_time() {
     let changed = SettledKey::for_max_stream(source, &max, limit, DefaultFloor::Shared);
     assert!(!settled.contains(changed, Duration::ZERO));
 }
+
+#[test]
+fn a_fixed_point_that_ran_beside_max_replaces_a_larger_stream_in_the_last_pass() {
+    let options = Options::default();
+    let limit = 1 << 20;
+    let grace = timeout_grace(options.timeout);
+    let optimize = |input: &[u8]| {
+        optimize_stream(input, &options, limit, DefaultFloor::Complete, grace).unwrap()
+    };
+    let source = crate::format::test_support::DEFAULT_RERUN_RAW;
+    // Default's fixed point of the source, which is strictly smaller.
+    let mut fixed = source.to_vec();
+    let bits = loop {
+        let next = optimize(&fixed);
+        if next.data == fixed {
+            break next.info.deflate_bits;
+        }
+        fixed = next.data;
+    };
+    let parsed = parse_stream(source, limit).unwrap();
+    assert!(fixed.len() < source.len());
+    let content = StreamContent {
+        decoded_size: parsed.decoded_size,
+        crc32: parsed.crc32,
+        adler32: parsed.adler32,
+        strict: options.strict,
+    };
+    let beside = |max_size: (usize, u64)| {
+        let data = fixed.clone();
+        BesideFixedPoint {
+            content,
+            max_size,
+            run: std::thread::spawn(move || Some((data, bits))),
+        }
+    };
+
+    let settled = std::sync::Arc::new(crate::deflate::SettledStreams::default());
+    settled.keep_beside_fixed_point(beside((source.len(), parsed.meaningful_bits)));
+    assert!(settled.finish_beside_fixed_points());
+    let replaced =
+        crate::deflate::with_settled_streams(Some(std::sync::Arc::clone(&settled)), || {
+            optimize(source)
+        });
+    assert_eq!(replaced.data, fixed);
+    assert_eq!(replaced.info.deflate_bits, bits);
+    assert_eq!(replaced.info.source_deflate_bits, parsed.meaningful_bits);
+    assert_eq!(replaced.consumed, parsed.consumed);
+    assert!(!replaced.timed_out);
+    // Once its pass has run, the stream is optimized as before.
+    settled.clear_final_streams();
+    let again = crate::deflate::with_settled_streams(Some(settled), || optimize(source));
+    assert_eq!(again.data, optimize(source).data);
+
+    // A fixed point no smaller than the stream Max's search ended with is
+    // dropped.
+    let settled = crate::deflate::SettledStreams::default();
+    settled.keep_beside_fixed_point(beside((fixed.len(), bits)));
+    assert!(!settled.finish_beside_fixed_points());
+}

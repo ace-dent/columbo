@@ -214,8 +214,8 @@ impl Drop for ReportFirstOnExit<'_> {
 
 /// Max's run over a file: its first pass, M15's repeated passes and M16's
 /// Default passes, all within one allowance. With `beside`, Default reruns the
-/// file on another thread meanwhile, and the first pass leaves the streams'
-/// Default fixed points to it.
+/// file on another thread meanwhile, and the first pass runs the streams'
+/// Default fixed points beside its search.
 // Out of line: one cold call per Max file.
 #[inline(never)]
 fn optimize_max_run(
@@ -242,13 +242,14 @@ fn optimize_max_run(
     };
     // Default passes over an output no smaller than Default's own result
     // would repeat the rerun, as M16's stream re-plan skips an equal candidate.
+    let mut last_pass = pass;
     if !finished
         && beside
             .first
             .wait()
             .map_or(true, |first| optimized.size() < first)
     {
-        replan_with_default_passes(input, detected, options, pass, &mut optimized);
+        last_pass = replan_with_default_passes(input, detected, options, pass, &mut optimized);
     }
     let rerun = match beside.rerun.join() {
         Ok(rerun) => rerun.ok(),
@@ -259,6 +260,17 @@ fn optimize_max_run(
         optimized = rerun;
         // Another Max run may still improve Default's fixed point.
         fixed_point = false;
+    }
+    // The streams' Default fixed points ran beside Max's search, each from
+    // Max's form of Default's endpoint, and are compared last: Default passes
+    // put each that is strictly smaller in place of its stream.
+    if let Some(settled) = crate::deflate::current_settled_streams() {
+        if settled.finish_beside_fixed_points() {
+            let before = optimized.size();
+            replan_with_default_passes(input, detected, options, last_pass, &mut optimized);
+            settled.clear_final_streams();
+            fixed_point &= optimized.size() == before;
+        }
     }
     Ok((optimized, fixed_point))
 }
@@ -373,7 +385,7 @@ fn repeat_runs(
 /// allowance, as a Default run would. One that fails leaves the result of the
 /// pass before it. Each pass copies the streams that an earlier Default run
 /// over the file settled, M16's stream-level runs and the rerun beside Max
-/// included.
+/// included. Returns the number of the last pass.
 // Out of line: one cold call per Max file.
 #[inline(never)]
 fn replan_with_default_passes(
@@ -382,16 +394,16 @@ fn replan_with_default_passes(
     options: &Options,
     mut pass: usize,
     optimized: &mut Optimization,
-) {
+) -> usize {
     let default_options = options.without_exhaustive();
     loop {
         pass += 1;
         let Ok(next) = optimize_pass(&optimized.data, format, format, &default_options, pass)
         else {
-            return;
+            return pass;
         };
         if !optimized.replace_with_later_pass(input.len(), next) {
-            return;
+            return pass;
         }
     }
 }
