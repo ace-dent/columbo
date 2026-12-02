@@ -4,9 +4,9 @@
 
 Status:
 
-- Proposal 1: a bounded form is implemented as R1 ([validation](permanent-match-proofs-validation.md)), restoring original matches under a completed candidate's unchanged trees.
+- Proposal 1: a bounded form is implemented as R1 ([validation](permanent-match-proofs-validation.md)), restoring original matches under a completed candidate's unchanged trees. With proposal 2's question of how spellings respond to other trees, it led on 2 December 2026 to R22, which restores them under codes proposed for symbols the block lacks ([validation](restoration-proposal-validation.md)).
 - Proposal 4: bounded tree-first instances are implemented in Max as R10 ([validated match-response gains](header-response-validation.md)) and R11 ([validated length-symbol-exchange gains](length-symbol-exchange-validation.md)). Its first decisive experiment, on 28 November 2026, led to R21, which alternates R4 with the code-length codes its plans need ([validation](code-length-proposal-validation.md)).
-- The broader response-envelope (2), neutral-exchange (3) and serialized-header-grammar (4) formulations remain unvalidated as compression improvements.
+- The broader response-envelope (2), beyond single proposed codes, and the neutral-exchange (3) and serialized-header-grammar (4) formulations remain unvalidated as compression improvements.
 
 The most promising change is to make original match proofs permanent, so search can try alternative spellings without losing them; this allows reversible search and better handling of alternatives whose immediate cost ties. The [earlier research memo](new-byte-saving-methods.md) holds incremental candidates and measured gains.
 

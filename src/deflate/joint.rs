@@ -40,6 +40,18 @@ impl JointBudget {
         Self { work_left: 1 << 31 }
     }
 
+    /// R22's allowance for one terminal pass, which also pays for the R4 and
+    /// R21 searches it runs: 2^32 work units.
+    pub(crate) fn restoration_proposals() -> Self {
+        Self { work_left: 1 << 32 }
+    }
+
+    /// An allowance of `work_left` units lent for one search, whose spending
+    /// the lender charges to its own.
+    pub(crate) fn lent(work_left: u64) -> Self {
+        Self { work_left }
+    }
+
     pub(crate) fn work_left(&self) -> u64 {
         self.work_left
     }
@@ -50,7 +62,8 @@ impl JointBudget {
         self.work_left = self.work_left.saturating_sub(work);
     }
 
-    fn spend(&mut self, work: u64) -> bool {
+    /// Charge `work`; a refused charge empties the budget.
+    pub(crate) fn spend(&mut self, work: u64) -> bool {
         if work > self.work_left {
             self.work_left = 0;
             false

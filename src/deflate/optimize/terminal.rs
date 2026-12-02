@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Andrew C.E. Dent <https://github.com/ace-dent>
 
 //! The terminal sweep on a complete candidate: original-match restoration
-//! (R1), the terminal methods R1b–R11 and R21, the boundary slide (R1c) and
+//! (R1), the terminal methods R1b–R11, R21 and R22, the boundary slide (R1c) and
 //! the finishing steps R13–R17. Max repeats the sweep while it improves (R12).
 //! Also the final header fit (R2–R5 after R18), the relaxed distance code
 //! (R19), the payload/header chain (R20) and the parse cache that the methods
@@ -27,14 +27,17 @@ use crate::deflate::model::{
     DynamicPlan, ParsedBlock, ParsedStream, PlannedBlock, Representation, SourceBlockType, Token,
 };
 use crate::deflate::restore::{
-    plan_original_match_restoration, MAX_RESTORATION_BLOCKS, MAX_RESTORATION_BYTES,
+    certificates, plan_original_match_restoration, Certificate, MAX_RESTORATION_BLOCKS,
+    MAX_RESTORATION_BYTES,
 };
 use crate::deflate::search::plan_terminal_token_replay;
 use crate::deflate::stop::SearchStop;
 use memo::{EmptySearch, SearchKey, SearchReads};
 pub(crate) use memo::{SplitRefinementKeys, TerminalSearchMemo};
+use restoration::RestorationInput;
 
 mod memo;
+mod restoration;
 
 /// Default's size limit for R1b–R5, also used by Max's mandatory Default floor.
 const TERMINAL_HEADER_MAX_BYTES: usize = 128 * 1024;
@@ -135,7 +138,7 @@ fn refine_with_original_match_restoration(
         .then(|| restored.named("Original-match restoration")))
 }
 
-/// Terminal methods R1b–R11, R21, R1c and R13–R15, run in that order after R1
+/// Terminal methods R1b–R11, R21, R22, R1c and R13–R15, run in that order after R1
 /// by [`improve_with_terminal_searches`], and R16 and R17 once the sweep
 /// settles.
 /// R19 runs outside the sweep, on the candidate every route has finished.
@@ -160,6 +163,7 @@ pub(super) enum TerminalHeaderSearch {
     HeaderResponse,
     LengthExchange,
     CodeLengthProposals,
+    RestorationProposals,
     BoundarySlide,
 }
 
@@ -174,6 +178,9 @@ struct TerminalSearchBudget {
     coupled_swaps: WorkBudget,
     response: ExhaustingBudget,
     proposals: crate::deflate::joint::JointBudget,
+    restorations: crate::deflate::joint::JointBudget,
+    /// R22's certificates and the offset of its block, when it runs.
+    restoration: Option<RestorationInput>,
 }
 
 /// What an allowance has left: work, prices and refused charges.
@@ -201,7 +208,8 @@ impl Allowance {
     }
 }
 
-/// R21 counts work only, and its first refused charge empties the allowance.
+/// R21 and R22 count work only, and a first refused charge empties the
+/// allowance.
 impl From<&crate::deflate::joint::JointBudget> for Allowance {
     fn from(budget: &crate::deflate::joint::JointBudget) -> Self {
         Self {
@@ -236,10 +244,12 @@ impl TerminalSearchBudget {
             coupled_swaps: WorkBudget::coupled_swaps(),
             response: ExhaustingBudget::response(),
             proposals: crate::deflate::joint::JointBudget::code_length_proposals(),
+            restorations: crate::deflate::joint::JointBudget::restoration_proposals(),
+            restoration: None,
         }
     }
 
-    /// The allowance one of R6–R11 and R21 charges; R10 and R11 run in
+    /// The allowance one of R6–R11, R21 and R22 charges; R10 and R11 run in
     /// separate invocations, each with its own.
     fn max_allowance(&self, search: TerminalHeaderSearch) -> Option<Allowance> {
         Some(match search {
@@ -251,11 +261,12 @@ impl TerminalSearchBudget {
                 Allowance::from(&self.response)
             }
             TerminalHeaderSearch::CodeLengthProposals => Allowance::from(&self.proposals),
+            TerminalHeaderSearch::RestorationProposals => Allowance::from(&self.restorations),
             _ => return None,
         })
     }
 
-    /// Charge one of R6–R11's and R21's allowances for a search answered by
+    /// Charge one of R6–R11's, R21's and R22's allowances for a search answered by
     /// the memo.
     fn charge_skipped_max_search(&mut self, search: TerminalHeaderSearch, spent: EmptySearch) {
         match search {
@@ -277,14 +288,17 @@ impl TerminalSearchBudget {
             TerminalHeaderSearch::CodeLengthProposals => {
                 self.proposals.charge_skipped(spent.work as u64);
             }
+            TerminalHeaderSearch::RestorationProposals => {
+                self.restorations.charge_skipped(spent.work as u64);
+            }
             _ => {}
         }
     }
 }
 
 impl TerminalHeaderSearch {
-    /// The sweep's methods in order: R1b, R2–R11, R21, R1c and R13–R15.
-    const SWEEP: [Self; 16] = [
+    /// The sweep's methods in order: R1b, R2–R11, R21, R22, R1c and R13–R15.
+    const SWEEP: [Self; 17] = [
         Self::StrictDistanceCompletion,
         Self::PayloadTradeoff,
         Self::LiteralSpan,
@@ -297,6 +311,7 @@ impl TerminalHeaderSearch {
         Self::HeaderResponse,
         Self::LengthExchange,
         Self::CodeLengthProposals,
+        Self::RestorationProposals,
         Self::BoundarySlide,
         Self::DistanceBands,
         Self::SmoothedTrees,
@@ -344,6 +359,7 @@ impl TerminalHeaderSearch {
             Self::HeaderResponse => "Header-directed match response",
             Self::LengthExchange => "Length-symbol exchange",
             Self::CodeLengthProposals => "Code-length code proposals",
+            Self::RestorationProposals => "Proposed-code restoration",
             Self::BoundarySlide => "Fixed-tree boundary slide",
         }
     }
@@ -353,6 +369,10 @@ impl TerminalHeaderSearch {
         // more than a replay round, so they have no size limit.
         if self.is_linear() {
             return usize::MAX;
+        }
+        // R22 runs R1's certificate search, within R1's limits.
+        if self == Self::RestorationProposals {
+            return MAX_RESTORATION_BYTES;
         }
         if exhaustive || self.max_only() {
             MAX_TERMINAL_HEADER_MAX_BYTES
@@ -380,7 +400,10 @@ impl TerminalHeaderSearch {
         self.slides_or_finishes_sweep()
             || matches!(
                 self,
-                Self::HeaderResponse | Self::LengthExchange | Self::CodeLengthProposals
+                Self::HeaderResponse
+                    | Self::LengthExchange
+                    | Self::CodeLengthProposals
+                    | Self::RestorationProposals
             )
     }
 
@@ -400,12 +423,12 @@ impl TerminalHeaderSearch {
         Self::HEADER_FIT.contains(&self)
     }
 
-    /// R6–R11 and R21.
+    /// R6–R11, R21 and R22.
     fn max_only(self) -> bool {
         self.max_method().is_some()
     }
 
-    /// R6–R11's and R21's method numbers, which key [`TerminalSearchMemo`].
+    /// R6–R11's, R21's and R22's method numbers, which key [`TerminalSearchMemo`].
     fn max_method(self) -> Option<u8> {
         match self {
             Self::AlphabetBoundaries => Some(6),
@@ -415,6 +438,7 @@ impl TerminalHeaderSearch {
             Self::HeaderResponse => Some(10),
             Self::LengthExchange => Some(11),
             Self::CodeLengthProposals => Some(21),
+            Self::RestorationProposals => Some(22),
             _ => None,
         }
     }
@@ -460,6 +484,14 @@ impl TerminalHeaderSearch {
                 crate::deflate::distance_band::plan_distance_bands(block, alignment, options, stop)?
             }
             Self::TokenReplay => plan_terminal_token_replay(block, alignment, options, stop)?,
+            Self::RestorationProposals => restoration::plan_restoration_proposals(
+                block,
+                alignment,
+                options,
+                budget.restoration.as_ref()?,
+                &mut budget.restorations,
+                stop,
+            )?,
             Self::EntropyCuts => {
                 return crate::deflate::stream::plan_entropy_cuts(
                     block,
@@ -539,7 +571,8 @@ impl TerminalHeaderSearch {
                     | Self::TokenReplay
                     | Self::AlphabetBoundaries
                     | Self::HeaderResponse
-                    | Self::LengthExchange => {
+                    | Self::LengthExchange
+                    | Self::RestorationProposals => {
                         unreachable!()
                     }
                 }?;
@@ -559,14 +592,14 @@ impl TerminalHeaderSearch {
     }
 }
 
-/// Run the terminal methods (R1, R1b–R11, R21, R1c, R13–R17) on the final
+/// Run the terminal methods (R1, R1b–R11, R21, R22, R1c, R13–R17) on the final
 /// candidate. Max repeats the sweep while it improves and time remains (R12);
 /// Default runs one sweep. Every accepted candidate strictly decreases (bytes,
 /// meaningful bits), so a method's input score identifies an unchanged
 /// candidate, and the sweep skips methods already tried on it.
 ///
 /// With `keep_replaced`, each candidate a method replaces that may start only
-/// while routes may (R1, R1b–R11, R21) is kept among the result's
+/// while routes may (R1, R1b–R11, R21, R22) is kept among the result's
 /// `replaced_parents`: a deadline before that method would have handed it to
 /// the finishing steps.
 #[allow(clippy::too_many_arguments)]
@@ -616,7 +649,7 @@ pub(super) fn improve_with_terminal_searches_noting_fit(
     if keep_replaced {
         kept.append(&mut candidate.replaced_parents);
     }
-    let mut visited = [None; 17];
+    let mut visited = [None; 18];
     let mut merged = None;
     let mut first_sweep = true;
     let mut parse_cache = TerminalParseCache::default();
@@ -802,7 +835,7 @@ fn improve_with_terminal_header_search_keeping(
         return Ok(candidate);
     }
     let step = progress.start(search.name());
-    let refined = refine_with_terminal_header_search_cached(
+    let refined = refine_with_terminal_header_search_from(
         search,
         &candidate,
         options,
@@ -811,6 +844,7 @@ fn improve_with_terminal_header_search_keeping(
         &mut floor_work.stop(),
         parse_cache,
         source.search_memo,
+        Some(source.blocks),
     )?;
     step.finish(refined.as_ref().map(|refined| {
         candidate_progress(
@@ -1026,22 +1060,33 @@ impl TerminalParseCache {
 }
 
 /// Plan one terminal header method block by block, retaining every block it
-/// leaves unchanged. Returns `None` when no block changed. R6–R11 and R21 skip
-/// a block search that `memo` holds.
+/// leaves unchanged. Returns `None` when no block changed. R6–R11, R21 and R22
+/// skip a block search that `memo` holds. R22 reads `certificates`, the
+/// source's.
 fn plan_terminal_blocks(
     search: TerminalHeaderSearch,
     blocks: &[ParsedBlock],
     options: &Options,
     memo: Option<&TerminalSearchMemo>,
+    certificates: Option<Vec<Certificate>>,
     stop: &mut SearchStop<'_>,
 ) -> Option<Vec<PlannedBlock>> {
     let mut plans = Vec::new();
     plans.try_reserve_exact(blocks.len()).ok()?;
     let mut budget = TerminalSearchBudget::for_blocks(blocks);
+    budget.restoration = certificates.map(|certificates| RestorationInput {
+        certificates,
+        offset: 0,
+    });
     let mut bits = 0_u64;
+    let mut offset = 0_usize;
     let mut changed = false;
     for (block_index, block) in blocks.iter().enumerate() {
         let alignment = (bits % 8) as u8;
+        if let Some(input) = &mut budget.restoration {
+            input.offset = offset;
+        }
+        offset = offset.checked_add(block.plain.len())?;
         if let Some(proposed) = plan_remembering_empty_searches(
             search,
             block,
@@ -1091,7 +1136,7 @@ fn plan_terminal_blocks(
     changed.then_some(plans)
 }
 
-/// [`TerminalHeaderSearch::plan`] for one block. For R6–R11 and R21, a search
+/// [`TerminalHeaderSearch::plan`] for one block. For R6–R11, R21 and R22, a search
 /// that `memo` shows found nothing on the same input is skipped and its
 /// spending charged; a search that runs to its end and finds nothing is
 /// recorded.
@@ -1108,21 +1153,29 @@ fn plan_remembering_empty_searches(
         recall_empty_search(search, block, alignment, options.strict, budget, memo)
     }) {
         Some(Recall::Answered) => return None,
+        Some(Recall::Found(plan)) => {
+            let mut plans = Vec::new();
+            plans.try_reserve_exact(1).ok()?;
+            plans.push(plan);
+            return Some(plans);
+        }
         Some(Recall::Search(pending)) => Some(pending),
         None => None,
     };
     // The one call of the method dispatch.
     let plan = search.plan(block, alignment, options, budget, stop);
     if let Some(pending) = pending {
-        pending.record(plan.is_none(), budget, stop);
+        pending.record(plan.as_deref(), budget, stop);
     }
     plan
 }
 
-/// The memo's answer to one R6–R11 or R21 block search.
+/// The memo's answer to one R6–R11, R21 or R22 block search.
 enum Recall<'m> {
     /// It found nothing before, and its spending was charged.
     Answered,
+    /// R22 found this plan before, and its spending was charged.
+    Found(PlannedBlock),
     /// Search, and record the search if it finds nothing.
     Search(PendingSearch<'m>),
 }
@@ -1137,36 +1190,49 @@ struct PendingSearch<'m> {
 }
 
 impl PendingSearch<'_> {
-    /// R7 and R21 spend work only.
+    /// R7, R21 and R22 spend work only.
     fn counts_prices(&self) -> bool {
         !matches!(
             self.search,
-            TerminalHeaderSearch::HeaderTree | TerminalHeaderSearch::CodeLengthProposals
+            TerminalHeaderSearch::HeaderTree
+                | TerminalHeaderSearch::CodeLengthProposals
+                | TerminalHeaderSearch::RestorationProposals
         )
     }
 
-    fn record(self, found_nothing: bool, budget: &TerminalSearchBudget, stop: &mut SearchStop<'_>) {
+    /// Record the search's result `plans`: nothing, or for R22 one plan.
+    fn record(
+        self,
+        plans: Option<&[PlannedBlock]>,
+        budget: &TerminalSearchBudget,
+        stop: &mut SearchStop<'_>,
+    ) {
         let Some(after) = budget.max_allowance(self.search) else {
             return;
         };
         // A stop may also have cut the search short.
-        if found_nothing
-            && !stop.reached()
-            && after.ended_unbounded_from(self.before, self.counts_prices())
-        {
-            self.memo.record_empty_search(
+        if stop.reached() || !after.ended_unbounded_from(self.before, self.counts_prices()) {
+            return;
+        }
+        let work = self.before.work.saturating_sub(after.work);
+        match plans {
+            None => self.memo.record_empty_search(
                 self.key,
                 EmptySearch {
-                    work: self.before.work.saturating_sub(after.work),
+                    work,
                     prices: self.before.prices.saturating_sub(after.prices),
                     parent_bits: self.parent_bits,
                 },
-            );
+            ),
+            Some([plan]) if self.search == TerminalHeaderSearch::RestorationProposals => {
+                self.memo.record_found_search(self.key, work, plan);
+            }
+            Some(_) => {}
         }
     }
 }
 
-/// Look up one block search of R6–R11 or R21 in `memo`; `None` for other
+/// Look up one block search of R6–R11, R21 or R22 in `memo`; `None` for other
 /// methods and for blocks they return on at once.
 fn recall_empty_search<'m>(
     search: TerminalHeaderSearch,
@@ -1179,31 +1245,62 @@ fn recall_empty_search<'m>(
     let method = search.max_method()?;
     let before = budget.max_allowance(search)?;
     // Blocks a method returns on at once are not worth a fingerprint: R6
-    // skips stored blocks, R7–R11 and R21 need a dynamic parent, and R10 and
-    // R11 a small block.
-    let reads = match search {
-        TerminalHeaderSearch::AlphabetBoundaries => SearchReads::Block,
-        TerminalHeaderSearch::HeaderResponse | TerminalHeaderSearch::LengthExchange => {
-            SearchReads::BlockAndParent
-        }
-        _ => SearchReads::CountsAndParent,
-    };
-    let searches = match reads {
-        SearchReads::Block => block.source_type != SourceBlockType::Stored,
-        SearchReads::CountsAndParent => block.original_dynamic.is_some(),
-        SearchReads::BlockAndParent => {
+    // skips stored blocks, R7–R11, R21 and R22 need a dynamic parent, R10 and
+    // R11 a small block, and R22 the source's certificates.
+    let (reads, searches) = match search {
+        TerminalHeaderSearch::AlphabetBoundaries => (
+            SearchReads::Block,
+            block.source_type != SourceBlockType::Stored,
+        ),
+        TerminalHeaderSearch::HeaderResponse | TerminalHeaderSearch::LengthExchange => (
+            SearchReads::BlockAndParent,
             block.original_dynamic.is_some()
-                && crate::deflate::header::response_block_in_class(block)
-        }
+                && crate::deflate::header::response_block_in_class(block),
+        ),
+        TerminalHeaderSearch::RestorationProposals => (
+            SearchReads::BlockAndParent,
+            block.original_dynamic.is_some() && budget.restoration.is_some(),
+        ),
+        _ => (
+            SearchReads::CountsAndParent,
+            block.original_dynamic.is_some(),
+        ),
     };
     if !searches {
         return None;
+    }
+    // R22 reads the certificates within the block.
+    let mut words = Vec::new();
+    if let Some(input) = &budget.restoration {
+        let intervals =
+            crate::deflate::restore::certified_intervals(block, input.offset, &input.certificates)?;
+        words.try_reserve_exact(2 * intervals.len()).ok()?;
+        for interval in intervals {
+            let (distance, symbol) = match interval.seed {
+                Token::Match {
+                    distance,
+                    distance_symbol,
+                    ..
+                } => (distance, distance_symbol),
+                Token::Literal(_) => return None,
+            };
+            words.push((interval.plain.start as u64) << 32 | interval.plain.end as u64);
+            words.push(u64::from(distance) << 8 | u64::from(symbol));
+        }
     }
     let parent = reusable_original_bits(block, alignment, strict);
     let pending = PendingSearch {
         memo,
         search,
-        key: SearchKey::new(method, reads, block, alignment, strict, parent.is_some()),
+        key: SearchKey::reading(
+            method,
+            reads,
+            block,
+            alignment,
+            strict,
+            parent.is_some(),
+            &words,
+        ),
         parent_bits: parent.map_or(0, |parent| parent.len),
         before,
     };
@@ -1213,11 +1310,25 @@ fn recall_empty_search<'m>(
             return Some(Recall::Answered);
         }
     }
+    if search == TerminalHeaderSearch::RestorationProposals {
+        if let Some((work, plan)) = memo.found_search(&pending.key) {
+            let spent = EmptySearch {
+                work,
+                prices: 0,
+                parent_bits: pending.parent_bits,
+            };
+            if before.covers(spent, false) {
+                budget.charge_skipped_max_search(search, spent);
+                return Some(Recall::Found(plan));
+            }
+        }
+    }
     Some(Recall::Search(pending))
 }
 
 /// Run one terminal method on `candidate`, keeping its result only when
 /// strictly smaller. R6–R11 and R21 skip the block searches that `memo` holds.
+/// R22, which needs the source's blocks, finds nothing here.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn refine_with_terminal_header_search_cached(
     search: TerminalHeaderSearch,
@@ -1228,6 +1339,33 @@ pub(super) fn refine_with_terminal_header_search_cached(
     stop: &mut SearchStop<'_>,
     parse_cache: &mut TerminalParseCache,
     memo: Option<&TerminalSearchMemo>,
+) -> Result<Option<Candidate>> {
+    refine_with_terminal_header_search_from(
+        search,
+        candidate,
+        options,
+        decoded_limit,
+        identity,
+        stop,
+        parse_cache,
+        memo,
+        None,
+    )
+}
+
+/// [`refine_with_terminal_header_search_cached`], with the `original`
+/// source blocks whose certificates R22 re-spells.
+#[allow(clippy::too_many_arguments)]
+fn refine_with_terminal_header_search_from(
+    search: TerminalHeaderSearch,
+    candidate: &Candidate,
+    options: &Options,
+    decoded_limit: u64,
+    identity: StreamIdentity,
+    stop: &mut SearchStop<'_>,
+    parse_cache: &mut TerminalParseCache,
+    memo: Option<&TerminalSearchMemo>,
+    original: Option<&[ParsedBlock]>,
 ) -> Result<Option<Candidate>> {
     if stop.reached()
         || candidate.data.len() > search.max_bytes(options.exhaustive)
@@ -1259,7 +1397,22 @@ pub(super) fn refine_with_terminal_header_search_cached(
         TerminalHeaderSearch::Merges => {
             crate::deflate::stream::plan_terminal_merges(&selected.blocks, options, stop)
         }
-        _ => plan_terminal_blocks(search, &selected.blocks, options, memo, stop),
+        _ => {
+            let certificates = if search == TerminalHeaderSearch::RestorationProposals {
+                // R1's limits on the source whose certificates it reads.
+                let certificates = original
+                    .filter(|original| original.len() <= MAX_RESTORATION_BLOCKS)
+                    .and_then(|original| certificates(original, stop))
+                    .filter(|certificates| !certificates.is_empty());
+                if certificates.is_none() {
+                    return Ok(None);
+                }
+                certificates
+            } else {
+                None
+            };
+            plan_terminal_blocks(search, &selected.blocks, options, memo, certificates, stop)
+        }
     };
     let Some(plans) = plans else {
         return Ok(None);

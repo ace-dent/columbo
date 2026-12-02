@@ -201,7 +201,7 @@ pub(crate) fn replay_table_ladder(
 
 /// Rebuild the parsed metadata for a selected plan, with its current codes as
 /// the source codes.
-fn parsed_block_from_plan(plan: &PlannedBlock) -> Option<ParsedBlock> {
+pub(crate) fn parsed_block_from_plan(plan: &PlannedBlock) -> Option<ParsedBlock> {
     let (literal_lengths, distance_lengths) = plan_lengths(plan)?;
     let mut original_literal_lengths = [0_u8; 286];
     let mut original_distance_lengths = [0_u8; 30];

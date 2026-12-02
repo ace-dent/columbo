@@ -1273,7 +1273,16 @@ fn relaxed_output_is_never_larger_than_strict_output() {
         assert_eq!(stream.crc32, strict.info.crc32);
         assert_eq!(stream.meaningful_bits, relaxed.info.deflate_bits);
         // R19 halves the completed distance code that the floor arrives with.
-        assert!(relaxed.info.deflate_bits < strict.info.deflate_bits);
+        // In Max, R22 restores matches under a proposed code and brings
+        // strict mode level with relaxed mode, at 487 bits.
+        if exhaustive {
+            assert_eq!(
+                (relaxed.info.deflate_bits, strict.info.deflate_bits),
+                (487, 487)
+            );
+        } else {
+            assert!(relaxed.info.deflate_bits < strict.info.deflate_bits);
+        }
     }
 }
 

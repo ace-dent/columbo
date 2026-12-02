@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Andrew C.E. Dent <https://github.com/ace-dent>
 
-//! One stream's memo of the Max-only block searches (R6–R11 and R21) that
+//! One stream's memo of the Max-only block searches (R6–R11, R21 and R22) that
 //! found nothing.
 //!
 //! Max runs these searches on the same blocks many times: in each repeated
 //! sweep (R12), on its Default endpoints, in each lineage's finish and on the
 //! candidates its wins replaced. R6 reads only the block, and a parent with
 //! fewer bits only raises the bar it must beat; R7–R11 and R21 read the block
-//! and its parent's encoding. A search that ran to its end and found nothing
+//! and its parent's encoding, and R22 also the source certificates within the
+//! block. A search that ran to its end and found nothing
 //! therefore finds nothing again on the same input. The memo answers it without
 //! searching, and the caller charges the work and prices the search spent, so
-//! the blocks after it see the same allowance and no output changes.
+//! the blocks after it see the same allowance and no output changes. R22 also
+//! keeps the plans it found, since its wins on one block often repeat across
+//! the candidates Max finishes.
 //!
 //! The file's record of Max's split refinements is another such memo
 //! ([`SplitRefinementKeys`]): a refinement that ran to its end at some bits
@@ -22,21 +25,33 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::sync::Mutex;
 
-use crate::deflate::model::{DynamicPlan, ParsedBlock, SourceBlockType, Token};
+use crate::deflate::model::{DynamicPlan, ParsedBlock, PlannedBlock, SourceBlockType, Token};
+use crate::deflate::search::try_clone_planned_block;
 
 /// Most searches one stream's memo records; later searches still run, unrecorded.
 const MAX_SEARCHES: usize = 1 << 15;
+/// Most plans one stream's memo keeps for R22.
+const MAX_FOUND: usize = 1 << 12;
 
-/// One stream's record of R6–R11 and R21 block searches that found nothing,
-/// shared by Max's threads.
+/// One stream's record of R6–R11, R21 and R22 block searches that found nothing,
+/// and of the plans R22 found, shared by Max's threads.
 #[derive(Default)]
 pub(crate) struct TerminalSearchMemo {
     searches: Mutex<HashMap<SearchKey, EmptySearch, BuildHasherDefault<KeyHasher>>>,
+    /// A short list, searched in order, which costs less code than a map.
+    found: Mutex<Vec<(SearchKey, FoundSearch)>>,
+}
+
+/// An R22 search that ran to its end and found `plan`, spending `work`.
+pub(super) struct FoundSearch {
+    pub(super) work: usize,
+    pub(super) plan: PlannedBlock,
 }
 
 /// What one block search read: a 128-bit fingerprint of the method, what it
-/// reads ([`SearchReads`]), the block's alignment and the strictness, and
-/// whether the parent's bits are reusable there. A collision can only skip a
+/// reads ([`SearchReads`]) and any further words it reads, the block's
+/// alignment and the strictness, and whether the parent's bits are reusable
+/// there. A collision can only skip a
 /// search, never change a stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SearchKey {
@@ -88,7 +103,7 @@ pub(super) enum SearchReads {
     /// R7–R9 and R21: the symbol counts and the parent's code lengths, header
     /// and bits.
     CountsAndParent,
-    /// R10 and R11: the block and its parent.
+    /// R10, R11 and R22: the block and its parent.
     BlockAndParent,
 }
 
@@ -191,6 +206,7 @@ fn block_type_word(block_type: SourceBlockType) -> u64 {
 
 impl SearchKey {
     /// The key of `method`'s search of `block` at `alignment`.
+    #[cfg(test)]
     pub(super) fn new(
         method: u8,
         reads: SearchReads,
@@ -198,6 +214,27 @@ impl SearchKey {
         alignment: u8,
         strict: bool,
         parent_reusable: bool,
+    ) -> Self {
+        Self::reading(
+            method,
+            reads,
+            block,
+            alignment,
+            strict,
+            parent_reusable,
+            &[],
+        )
+    }
+
+    /// [`SearchKey::new`] for a search that also reads `words`.
+    pub(super) fn reading(
+        method: u8,
+        reads: SearchReads,
+        block: &ParsedBlock,
+        alignment: u8,
+        strict: bool,
+        parent_reusable: bool,
+        words: &[u64],
     ) -> Self {
         let mut fingerprint = Fingerprint::new();
         fingerprint.word(u64::from(method) << 1 | u64::from(parent_reusable));
@@ -227,13 +264,18 @@ impl SearchKey {
                 None => fingerprint.word(u64::MAX),
             }
         }
+        fingerprint.word(words.len() as u64);
+        for &word in words {
+            fingerprint.word(word);
+        }
         Self {
             fingerprint: fingerprint.finish(),
         }
     }
 }
 
-/// The method number of a split refinement, apart from R6–R11's and R21's.
+/// The method number of a split refinement, apart from R6–R11's, R21's and
+/// R22's.
 const SPLIT_REFINEMENT: u8 = 64;
 
 /// The keys of refining a source block's splits at one alignment: the block's
@@ -284,6 +326,35 @@ impl TerminalSearchMemo {
                 parent_bits: bits,
             },
         );
+    }
+
+    /// The plan R22's search of `key` found, and the work it spent.
+    pub(super) fn found_search(&self, key: &SearchKey) -> Option<(usize, PlannedBlock)> {
+        let found = self.found.lock().ok()?;
+        let (_, search) = found.iter().find(|(found, _)| found == key)?;
+        Some((search.work, try_clone_planned_block(&search.plan)?))
+    }
+
+    /// How many R22 plans the memo keeps.
+    #[cfg(test)]
+    pub(super) fn found_len(&self) -> usize {
+        self.found.lock().map_or(0, |found| found.len())
+    }
+
+    /// Record R22's search of `key`, which ran to its end and found `plan`.
+    pub(super) fn record_found_search(&self, key: SearchKey, work: usize, plan: &PlannedBlock) {
+        let Ok(mut found) = self.found.lock() else {
+            return;
+        };
+        if found.len() >= MAX_FOUND
+            || found.iter().any(|(found, _)| *found == key)
+            || found.try_reserve(1).is_err()
+        {
+            return;
+        }
+        if let Some(plan) = try_clone_planned_block(plan) {
+            found.push((key, FoundSearch { work, plan }));
+        }
     }
 
     /// The recorded search of `key`, if it found nothing against a parent of

@@ -57,7 +57,8 @@ pub(crate) use short_bands::{
     improve_plan_with_short_family_floor, score_short_family_frequencies, ShortFamilyStats,
 };
 pub(crate) use terminal::{
-    plan_terminal_token_replay, replay_extended_floor, replay_table_ladder, tighten_terminal_plan,
+    parsed_block_from_plan, plan_terminal_token_replay, replay_extended_floor, replay_table_ladder,
+    tighten_terminal_plan,
 };
 
 /// Byte limit for one temporary token candidate: expanding one match can
@@ -982,7 +983,9 @@ pub(super) fn try_transformed_block(
     })
 }
 
-fn plan_lengths(plan: &PlannedBlock) -> Option<(Vec<u8>, Vec<u8>)> {
+/// A planned block's literal/length and distance code lengths; `None` for a
+/// stored block or an original copy.
+pub(crate) fn plan_lengths(plan: &PlannedBlock) -> Option<(Vec<u8>, Vec<u8>)> {
     match &plan.representation {
         Representation::Dynamic(dynamic) => Some((
             dynamic.literal_lengths.clone(),

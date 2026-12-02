@@ -2,10 +2,10 @@
 // SPDX-FileCopyrightText: 2026 Andrew C.E. Dent <https://github.com/ace-dent>
 
 //! Restore source matches (R1) after the selected tokens and Huffman codes
-//! settle.
+//! settle, and re-spell certified intervals under proposed codes (R22).
 //!
-//! Only source matches prove which intervals repeat at which distance; the
-//! pass neither searches history nor changes a Huffman code.
+//! Only source matches prove which intervals repeat at which distance; neither
+//! pass searches history, and R1 never changes a Huffman code.
 
 use super::block::{reusable_original_bits, stored_block_bits};
 use super::huffman::{FIXED_DISTANCE_CODE_LENGTHS, FIXED_LITERAL_CODE_LENGTHS};
@@ -20,7 +20,7 @@ use super::stop::SearchStop;
 /// comparison floor.
 pub(crate) const MAX_RESTORATION_BYTES: usize = 128 * 1024;
 pub(crate) const MAX_RESTORATION_BLOCKS: usize = 128;
-const MAX_BLOCK_TOKENS: usize = 16 * 1024;
+pub(crate) const MAX_BLOCK_TOKENS: usize = 16 * 1024;
 /// Merged same-distance runs can be much longer than one match, so each
 /// interval search and the whole pass are bounded.
 const MAX_INTERVAL_BYTES: usize = 4 * 1024;
@@ -30,10 +30,10 @@ const MAX_SEARCH_EDGES: usize = 1 << 20;
 /// which proves that its bytes repeat at that distance. `seed` is the first
 /// match.
 #[derive(Clone, Copy)]
-struct Certificate {
-    start: usize,
-    end: usize,
-    seed: Token,
+pub(crate) struct Certificate {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) seed: Token,
 }
 
 fn distance(token: Token) -> Option<u16> {
@@ -43,7 +43,11 @@ fn distance(token: Token) -> Option<u16> {
     }
 }
 
-fn certificates(blocks: &[ParsedBlock], stop: &mut SearchStop<'_>) -> Option<Vec<Certificate>> {
+/// The certificates of `blocks`, a stream's source blocks, in decoded order.
+pub(crate) fn certificates(
+    blocks: &[ParsedBlock],
+    stop: &mut SearchStop<'_>,
+) -> Option<Vec<Certificate>> {
     let mut result: Vec<Certificate> = Vec::new();
     let mut offset = 0_usize;
     for block in blocks {
@@ -84,12 +88,21 @@ fn certificates(blocks: &[ParsedBlock], stop: &mut SearchStop<'_>) -> Option<Vec
     Some(result)
 }
 
-struct Budget<'a, 'b> {
+/// Edges a search may still try, and its stop.
+pub(crate) struct Budget<'a, 'b> {
     remaining: usize,
     stop: &'a mut SearchStop<'b>,
 }
 
-impl Budget<'_, '_> {
+impl<'a, 'b> Budget<'a, 'b> {
+    pub(crate) fn new(remaining: usize, stop: &'a mut SearchStop<'b>) -> Self {
+        Self { remaining, stop }
+    }
+
+    pub(crate) fn remaining(&self) -> usize {
+        self.remaining
+    }
+
     /// Charge `count` edges, checking the stop every 256; `None` when the
     /// budget or time runs out.
     fn edges(&mut self, mut count: usize) -> Option<()> {
@@ -146,6 +159,54 @@ pub(super) fn token_cost(token: Token, literal: &[u8], distances: &[u8]) -> Opti
                 + u64::from(length_extra_bits(length_symbol))
                 + u64::from(distance_extra_bits(distance_symbol)),
         ),
+    }
+}
+
+/// Bits per literal/length and distance symbol for re-spelling: a block's
+/// code lengths for R1, proposed ones for R22. 0 marks a symbol without a
+/// code.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Prices {
+    pub(crate) literal: [u8; 286],
+    pub(crate) distance: [u8; 30],
+}
+
+impl Prices {
+    pub(crate) fn from_lengths(literal: &[u8], distances: &[u8]) -> Self {
+        let mut prices = Self {
+            literal: [0; 286],
+            distance: [0; 30],
+        };
+        let literal = &literal[..literal.len().min(286)];
+        let distances = &distances[..distances.len().min(30)];
+        prices.literal[..literal.len()].copy_from_slice(literal);
+        prices.distance[..distances.len()].copy_from_slice(distances);
+        prices
+    }
+
+    fn literal(&self, symbol: usize) -> Option<u64> {
+        code_cost(&self.literal, symbol)
+    }
+
+    fn distance(&self, symbol: usize) -> Option<u64> {
+        code_cost(&self.distance, symbol)
+    }
+
+    /// [`token_cost`] under these prices.
+    pub(crate) fn token(&self, token: Token) -> Option<u64> {
+        match token {
+            Token::Literal(value) => self.literal(usize::from(value)),
+            Token::Match {
+                length_symbol,
+                distance_symbol,
+                ..
+            } => Some(
+                self.literal(usize::from(length_symbol))?
+                    + self.distance(usize::from(distance_symbol))?
+                    + u64::from(length_extra_bits(length_symbol))
+                    + u64::from(distance_extra_bits(distance_symbol)),
+            ),
+        }
     }
 }
 
@@ -206,43 +267,34 @@ impl MatchFamily {
     }
 }
 
-/// Cheapest tokenization of one certificate interval, clipped to the block,
-/// with the block's code lengths fixed. The current token is tried first so
-/// it wins cost ties.
-fn restore_interval(
+/// Cheapest tokenization of one certificate interval under `prices`, with
+/// its cost: at each position the current token (tried first, so it wins
+/// cost ties), the literal and, for each length symbol with a price, the
+/// cheapest end in its range at the certificate's distance. `None` when the
+/// certificate's distance or every length that fits has no price, when
+/// nothing priced spells some position, or when the budget runs out.
+fn cheapest_spelling(
     plain: &[u8],
     current: &[Token],
     seed: Token,
-    literal: &[u8],
-    distances: &[u8],
+    prices: &Prices,
     budget: &mut Budget<'_, '_>,
 ) -> Option<(Vec<Token>, u64)> {
     let n = plain.len();
-    if !(3..=MAX_INTERVAL_BYTES).contains(&n) || budget.closed() {
-        return None;
-    }
     let mut existing = filled(n, None)?;
     let mut at = 0_usize;
-    let mut old_cost = 0_u64;
-    let mut has_literals = false;
     for &token in current {
-        if distance(token).is_some() && distance(token) != distance(seed) {
-            return None;
-        }
-        has_literals |= matches!(token, Token::Literal(_));
         *existing.get_mut(at)? = Some(token);
         at = at.checked_add(token.decoded_len())?;
-        old_cost = old_cost.checked_add(token_cost(token, literal, distances)?)?;
     }
-    if at != n || !has_literals {
+    if at != n {
         return None;
     }
-
     let distance_bits = match seed {
         Token::Match {
             distance_symbol, ..
         } => {
-            code_cost(distances, usize::from(distance_symbol))?
+            prices.distance(usize::from(distance_symbol))?
                 + u64::from(distance_extra_bits(distance_symbol))
         }
         Token::Literal(_) => return None,
@@ -254,7 +306,7 @@ fn restore_interval(
         if first > n {
             break;
         }
-        let Some(code_bits) = code_cost(literal, 257 + i) else {
+        let Some(code_bits) = prices.literal(257 + i) else {
             continue;
         };
         let family = &mut families[family_count];
@@ -283,9 +335,11 @@ fn restore_interval(
             Some(())
         };
         if let Some(token) = existing[start] {
-            consider(token, token_cost(token, literal, distances)?)?;
+            if let Some(cost) = prices.token(token) {
+                consider(token, cost)?;
+            }
         }
-        if let Some(cost) = code_cost(literal, usize::from(plain[start])) {
+        if let Some(cost) = prices.literal(usize::from(plain[start])) {
             consider(Token::Literal(plain[start]), cost)?;
         }
         let mut match_length = None;
@@ -307,28 +361,153 @@ fn restore_interval(
             choices[start] = Some(submatch(seed, length)?);
         }
     }
-    if costs[0] >= old_cost || budget.stop.reached() {
+    let cost = costs[0];
+    if cost == u64::MAX {
         return None;
     }
-
     let mut result = Vec::new();
     result.try_reserve_exact(n).ok()?;
-    let mut restored = false;
     at = 0;
     while at < n {
         let token = choices[at]?;
-        let end = at + token.decoded_len();
-        // A new match counts as restored only if it covers a selected
-        // literal; merging contiguous same-distance matches needs no
-        // certificate.
-        restored |= distance(token).is_some()
-            && existing[at..end]
-                .iter()
-                .any(|t| matches!(t, Some(Token::Literal(_))));
+        at += token.decoded_len();
         result.push(token);
+    }
+    Some((result, cost))
+}
+
+/// Cheapest tokenization of one certificate interval, clipped to the block,
+/// with the block's code lengths fixed. The current token is tried first so
+/// it wins cost ties.
+#[cfg(test)]
+fn restore_interval(
+    plain: &[u8],
+    current: &[Token],
+    seed: Token,
+    literal: &[u8],
+    distances: &[u8],
+    budget: &mut Budget<'_, '_>,
+) -> Option<(Vec<Token>, u64)> {
+    restore_priced_interval(
+        plain,
+        current,
+        seed,
+        &Prices::from_lengths(literal, distances),
+        budget,
+    )
+}
+
+/// [`cheapest_spelling`] for R1: kept only when strictly cheaper than the
+/// current tokens and some chosen match covers a current literal. Merging
+/// contiguous same-distance matches needs no certificate, so it alone does
+/// not count.
+fn restore_priced_interval(
+    plain: &[u8],
+    current: &[Token],
+    seed: Token,
+    prices: &Prices,
+    budget: &mut Budget<'_, '_>,
+) -> Option<(Vec<Token>, u64)> {
+    let n = plain.len();
+    if !(3..=MAX_INTERVAL_BYTES).contains(&n) || budget.closed() {
+        return None;
+    }
+    let mut old_cost = 0_u64;
+    let mut has_literals = false;
+    for &token in current {
+        if distance(token).is_some() && distance(token) != distance(seed) {
+            return None;
+        }
+        has_literals |= matches!(token, Token::Literal(_));
+        old_cost = old_cost.checked_add(prices.token(token)?)?;
+    }
+    if !has_literals {
+        return None;
+    }
+    let (result, cost) = cheapest_spelling(plain, current, seed, prices, budget)?;
+    if cost >= old_cost || budget.stop.reached() {
+        return None;
+    }
+    // The offsets of the current literals, in order, against each chosen
+    // match.
+    let mut literals = current
+        .iter()
+        .scan(0_usize, |at, &token| {
+            let start = *at;
+            *at += token.decoded_len();
+            Some((start, matches!(token, Token::Literal(_))))
+        })
+        .filter_map(|(start, literal)| literal.then_some(start))
+        .peekable();
+    let mut at = 0;
+    for &token in &result {
+        let end = at + token.decoded_len();
+        while literals.next_if(|&start| start < at).is_some() {}
+        if distance(token).is_some() && literals.peek().is_some_and(|&start| start < end) {
+            return Some((result, old_cost - cost));
+        }
         at = end;
     }
-    restored.then_some((result, old_cost - costs[0]))
+    None
+}
+
+/// A certificate clipped to one block that may be re-spelled: 3–4,096
+/// decoded bytes, both ends on the block's token boundaries, and every match
+/// inside at the certificate's distance.
+#[derive(Clone)]
+pub(crate) struct CertifiedInterval {
+    /// The block's tokens that cover it.
+    pub(crate) tokens: std::ops::Range<usize>,
+    /// Its decoded bytes, relative to the block's start.
+    pub(crate) plain: std::ops::Range<usize>,
+    pub(crate) seed: Token,
+}
+
+/// The certificates within `block`, which starts at decoded `offset`, that
+/// may be re-spelled, in order.
+pub(crate) fn certified_intervals(
+    block: &ParsedBlock,
+    offset: usize,
+    certificates: &[Certificate],
+) -> Option<Vec<CertifiedInterval>> {
+    let mut bounds = Vec::new();
+    bounds.try_reserve_exact(block.tokens.len() + 1).ok()?;
+    bounds.push(offset);
+    for token in block.tokens.iter() {
+        bounds.push(bounds.last()?.checked_add(token.decoded_len())?);
+    }
+    let block_end = offset.checked_add(block.plain.len())?;
+    if bounds.last().copied()? != block_end {
+        return None;
+    }
+    let mut intervals = Vec::new();
+    let first = certificates.partition_point(|cert| cert.end <= offset);
+    for cert in &certificates[first..] {
+        if cert.start >= block_end {
+            break;
+        }
+        let start = cert.start.max(offset);
+        let end = cert.end.min(block_end);
+        if !(3..=MAX_INTERVAL_BYTES).contains(&(end - start)) {
+            continue;
+        }
+        let (Ok(a), Ok(b)) = (bounds.binary_search(&start), bounds.binary_search(&end)) else {
+            continue;
+        };
+        if block.tokens[a..b]
+            .iter()
+            .any(|&token| distance(token).is_some_and(|d| Some(d) != distance(cert.seed)))
+        {
+            continue;
+        }
+        intervals.try_reserve(1).ok()?;
+        intervals.push(CertifiedInterval {
+            tokens: a..b,
+            plain: start - offset..end - offset,
+            seed: cert.seed,
+        });
+    }
+    Some(intervals)
 }
 
 fn restore_block(
@@ -340,59 +519,40 @@ fn restore_block(
     if block.tokens.len() > MAX_BLOCK_TOKENS || block.source_type == SourceBlockType::Stored {
         return None;
     }
-    let (literal, distances): (&[u8], &[u8]) = match &block.original_dynamic {
-        Some(dynamic) => (&dynamic.literal_lengths, &dynamic.distance_lengths),
+    let prices = match &block.original_dynamic {
+        Some(dynamic) => Prices::from_lengths(&dynamic.literal_lengths, &dynamic.distance_lengths),
         None if block.source_type == SourceBlockType::Fixed => {
-            (&FIXED_LITERAL_CODE_LENGTHS, &FIXED_DISTANCE_CODE_LENGTHS)
+            Prices::from_lengths(&FIXED_LITERAL_CODE_LENGTHS, &FIXED_DISTANCE_CODE_LENGTHS)
         }
         None => return None,
     };
-    let mut bounds = Vec::new();
-    bounds.try_reserve_exact(block.tokens.len() + 1).ok()?;
-    bounds.push(offset);
-    for token in block.tokens.iter() {
-        bounds.push(bounds.last()?.checked_add(token.decoded_len())?);
-    }
-    let block_end = offset.checked_add(block.plain.len())?;
-    if bounds.last().copied()? != block_end {
-        return None;
-    }
+    let intervals = certified_intervals(block, offset, certificates)?;
     let mut result = Vec::new();
     let mut copied = 0;
     let mut saving = 0_u64;
-    let first = certificates.partition_point(|cert| cert.end <= offset);
-    for cert in &certificates[first..] {
-        if cert.start >= block_end || budget.closed() {
+    for interval in intervals {
+        if budget.closed() {
             break;
         }
-        let start = cert.start.max(offset);
-        let end = cert.end.min(block_end);
-        if !(3..=MAX_INTERVAL_BYTES).contains(&(end - start)) {
+        let current = &block.tokens[interval.tokens.clone()];
+        if !current.iter().any(|t| matches!(t, Token::Literal(_))) {
             continue;
         }
-        let (Ok(a), Ok(b)) = (bounds.binary_search(&start), bounds.binary_search(&end)) else {
-            continue;
-        };
-        if !block.tokens[a..b]
-            .iter()
-            .any(|t| matches!(t, Token::Literal(_)))
-        {
-            continue;
-        }
-        let Some((replacement, bits)) = restore_interval(
-            &block.plain[start - offset..end - offset],
-            &block.tokens[a..b],
-            cert.seed,
-            literal,
-            distances,
+        let Some((replacement, bits)) = restore_priced_interval(
+            &block.plain[interval.plain],
+            current,
+            interval.seed,
+            &prices,
             budget,
         ) else {
             continue;
         };
-        result.try_reserve(a - copied + replacement.len()).ok()?;
-        result.extend_from_slice(&block.tokens[copied..a]);
+        result
+            .try_reserve(interval.tokens.start - copied + replacement.len())
+            .ok()?;
+        result.extend_from_slice(&block.tokens[copied..interval.tokens.start]);
         result.extend(replacement);
-        copied = b;
+        copied = interval.tokens.end;
         saving = saving.checked_add(bits)?;
     }
     if saving == 0 {
@@ -401,6 +561,50 @@ fn restore_block(
     result.try_reserve(block.tokens.len() - copied).ok()?;
     result.extend_from_slice(&block.tokens[copied..]);
     Some((result, saving))
+}
+
+/// R22's re-spelling: the block's tokens with each of `intervals` at its
+/// cheapest under `prices`, and every other token kept. An interval whose
+/// search finds nothing keeps its tokens. `None` when a kept token has no
+/// price, or the budget runs out.
+pub(crate) fn respell_certified_intervals(
+    block: &ParsedBlock,
+    intervals: &[CertifiedInterval],
+    prices: &Prices,
+    budget: &mut Budget<'_, '_>,
+) -> Option<Vec<Token>> {
+    let mut result = Vec::new();
+    result.try_reserve_exact(block.tokens.len()).ok()?;
+    let mut copied = 0;
+    let keep = |result: &mut Vec<Token>, tokens: &[Token]| -> Option<()> {
+        for &token in tokens {
+            prices.token(token)?;
+            result.try_reserve(1).ok()?;
+            result.push(token);
+        }
+        Some(())
+    };
+    for interval in intervals {
+        keep(&mut result, &block.tokens[copied..interval.tokens.start])?;
+        let current = &block.tokens[interval.tokens.clone()];
+        match cheapest_spelling(
+            &block.plain[interval.plain.clone()],
+            current,
+            interval.seed,
+            prices,
+            budget,
+        ) {
+            Some((tokens, _)) => {
+                result.try_reserve(tokens.len()).ok()?;
+                result.extend(tokens);
+            }
+            None if budget.closed() => return None,
+            None => keep(&mut result, current)?,
+        }
+        copied = interval.tokens.end;
+    }
+    keep(&mut result, &block.tokens[copied..])?;
+    Some(result)
 }
 
 /// Build an extra candidate from `selected` that restores matches proven by
