@@ -9,6 +9,7 @@ ehthumbs_vista.db
 ._*
 
 ### Project files ###
+docs/*.ods
 /target/
 /tests/fixtures/
 /work/
