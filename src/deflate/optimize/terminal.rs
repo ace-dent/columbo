@@ -1071,6 +1071,20 @@ fn plan_terminal_blocks(
     certificates: Option<Vec<Certificate>>,
     stop: &mut SearchStop<'_>,
 ) -> Option<Vec<PlannedBlock>> {
+    let parallel = matches!(
+        search,
+        TerminalHeaderSearch::DistanceBands
+            | TerminalHeaderSearch::SmoothedTrees
+            | TerminalHeaderSearch::TokenReplay
+            | TerminalHeaderSearch::EntropyCuts
+    ) && blocks.len() >= 2
+        && stop.share().is_some();
+    let mut speculated = if parallel {
+        speculate_blocks(search, blocks, options, stop)?
+    } else {
+        Vec::new()
+    };
+    let mut spec_alignment = 0_u64;
     let mut plans = Vec::new();
     plans.try_reserve_exact(blocks.len()).ok()?;
     let mut budget = TerminalSearchBudget::for_blocks(blocks);
@@ -1087,15 +1101,37 @@ fn plan_terminal_blocks(
             input.offset = offset;
         }
         offset = offset.checked_add(block.plain.len())?;
-        if let Some(proposed) = plan_remembering_empty_searches(
-            search,
-            block,
-            alignment,
-            options,
-            &mut budget,
-            memo,
-            stop,
-        ) {
+        // A block planned on a worker at its original alignment is kept when its alignment is unchanged or its planning met no choice
+        // that alignment could change.
+        // R15 shares one allowance across the blocks: a block planned with
+        // the whole allowance is kept only if it never ran short and what is
+        // left here strictly covers what it spent, which is then charged.
+        let proposed = match speculated.get_mut(block_index).and_then(Option::take) {
+            Some((result, sensitive, spent))
+                if (alignment == (spec_alignment % 8) as u8 || !sensitive)
+                    && spent.map_or(true, |(work, prices, ran_short)| {
+                        let (work_left, prices_left, _) = budget.entropy_cuts.state();
+                        !ran_short && work_left > work && prices_left > prices
+                    }) =>
+            {
+                if let Some((work, prices, _)) = spent {
+                    budget.entropy_cuts.charge(work, prices);
+                }
+                result
+            }
+            _ => plan_remembering_empty_searches(
+                search,
+                block,
+                alignment,
+                options,
+                &mut budget,
+                memo,
+                stop,
+            ),
+        };
+        spec_alignment =
+            spec_alignment.checked_add(block.original.map_or(0, |original| original.len))?;
+        if let Some(proposed) = proposed {
             // Reserve for the remaining blocks too, so later pushes never
             // allocate infallibly.
             let remaining = blocks.len() - block_index - 1;
@@ -1134,6 +1170,98 @@ fn plan_terminal_blocks(
     }
 
     changed.then_some(plans)
+}
+
+/// Plan every block on worker threads at the alignment the blocks' original
+/// bits give it, noting whether alignment could change it.
+#[allow(clippy::type_complexity)]
+fn speculate_blocks(
+    search: TerminalHeaderSearch,
+    blocks: &[ParsedBlock],
+    options: &Options,
+    stop: &SearchStop<'_>,
+) -> Option<
+    Vec<
+        Option<(
+            Option<Vec<PlannedBlock>>,
+            bool,
+            Option<(usize, usize, bool)>,
+        )>,
+    >,
+> {
+    let mut alignments = Vec::new();
+    let mut bits = 0_u64;
+    for block in blocks {
+        alignments.push((bits % 8) as u8);
+        bits = bits.checked_add(block.original.map_or(0, |original| original.len))?;
+    }
+    #[allow(clippy::type_complexity)]
+    let results: Vec<
+        std::sync::Mutex<
+            Option<(
+                Option<Vec<PlannedBlock>>,
+                bool,
+                Option<(usize, usize, bool)>,
+            )>,
+        >,
+    > = blocks.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    // The caller waits, so one worker would only do the in-order work again.
+    let workers =
+        crate::deflate::workers::workers(crate::deflate::workers::cores().min(blocks.len()).min(8));
+    if workers < 2 {
+        return Some(Vec::new());
+    }
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let Some(shared) = stop.share() else {
+                continue;
+            };
+            let (results, next, alignments) = (&results, &next, &alignments);
+            scope.spawn(move || {
+                let mut stop = shared.stop();
+                let mut budget = TerminalSearchBudget::for_blocks(blocks);
+                let allowance = budget.entropy_cuts.state().0;
+                loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if index >= blocks.len() {
+                        break;
+                    }
+                    crate::deflate::block::clear_alignment_sensitive();
+                    // Each block gets the whole allowance, as the first would.
+                    if search == TerminalHeaderSearch::EntropyCuts {
+                        budget.entropy_cuts.refill(allowance);
+                    }
+                    let before = budget.entropy_cuts.state();
+                    let result = search.plan(
+                        &blocks[index],
+                        alignments[index],
+                        options,
+                        &mut budget,
+                        &mut stop,
+                    );
+                    let sensitive = crate::deflate::block::alignment_sensitive();
+                    let spent = (search == TerminalHeaderSearch::EntropyCuts).then(|| {
+                        let after = budget.entropy_cuts.state();
+                        (
+                            before.0 - after.0,
+                            before.1 - after.1,
+                            after.2 > before.2 || after.1 == 0,
+                        )
+                    });
+                    if let Ok(mut slot) = results[index].lock() {
+                        *slot = Some((result, sensitive, spent));
+                    }
+                }
+            });
+        }
+    });
+    Some(
+        results
+            .into_iter()
+            .map(|slot| slot.into_inner().ok().flatten())
+            .collect(),
+    )
 }
 
 /// [`TerminalHeaderSearch::plan`] for one block. For R6–R11, R21 and R22, a search

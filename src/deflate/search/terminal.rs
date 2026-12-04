@@ -74,10 +74,7 @@ pub(crate) fn plan_terminal_token_replay(
 /// cheaper block layout can reach the deadline before its last blocks get
 /// optional feedback, so the selected blocks get this pass.
 pub(crate) fn tighten_terminal_plan(plan: &mut PlannedBlock, options: &Options) {
-    if plan.tokens.len() > MANDATORY_FLOOR_MAX_TOKENS
-        || plan.plain.len() > MANDATORY_FLOOR_MAX_PLAIN
-        || (plan.tokens.is_empty() && !plan.plain.is_empty())
-    {
+    if !terminal_tightens(plan) {
         return;
     }
     let block = ParsedBlock::from_tokens(
@@ -116,6 +113,14 @@ pub(crate) fn tighten_terminal_plan(plan: &mut PlannedBlock, options: &Options) 
     if !matches!(candidate.representation, Representation::Stored) && candidate.bits < plan.bits {
         *plan = candidate;
     }
+}
+
+/// Whether [`tighten_terminal_plan`] works on `plan`: a stored block, or one
+/// beyond the mandatory floor's size, is left as it is.
+pub(crate) fn terminal_tightens(plan: &PlannedBlock) -> bool {
+    plan.tokens.len() <= MANDATORY_FLOOR_MAX_TOKENS
+        && plan.plain.len() <= MANDATORY_FLOOR_MAX_PLAIN
+        && !(plan.tokens.is_empty() && !plan.plain.is_empty())
 }
 
 /// Replay the extended cheap floor once from an already-selected plan, with its

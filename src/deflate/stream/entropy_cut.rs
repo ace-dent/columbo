@@ -59,6 +59,25 @@ impl EntropyCutBudget {
             weighted_logs: Vec::new(),
         }
     }
+
+    /// Work and prices left, and charges refused so far.
+    pub(crate) fn state(&self) -> (usize, usize, usize) {
+        (
+            self.ranges.work_left,
+            self.ranges.prices_left,
+            self.ranges.failed_charges,
+        )
+    }
+
+    /// The whole allowance again, keeping the log table.
+    pub(crate) fn refill(&mut self, work: usize) {
+        self.ranges = WorkBudget::new(work, RANGE_PRICES);
+    }
+
+    /// Charge what a search planned elsewhere spent.
+    pub(crate) fn charge(&mut self, work: usize, prices: usize) {
+        self.ranges.charge_skipped(work, prices);
+    }
 }
 
 /// `log2(value)` with [`LOG_FRACTION_BITS`] fraction bits, for `value >= 1`,

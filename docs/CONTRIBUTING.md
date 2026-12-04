@@ -100,6 +100,20 @@ fixture bytes or absolute machine paths in new source, logs, or documentation.
 Use generated fixtures for portable regression tests. Before sharing changes,
 inspect the staged diff and `cargo package --list --allow-dirty`.
 
+### Worker threads
+
+Unit tests take every parallel planning step to worker threads whatever its
+size and check each worker result kept against the in-order work. To check a
+corpus the same way, build with the `verify-parallel` feature and look for
+`parallel mismatch at` on standard error:
+
+```sh
+cargo build --release --features verify-parallel
+```
+
+Its output must match an ordinary build's byte for byte. It is slower, and is
+not for distribution.
+
 ### Distribution executables
 
 `utils/build-distribution.sh <target-triple>` builds the release profile with

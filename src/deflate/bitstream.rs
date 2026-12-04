@@ -25,6 +25,25 @@ impl<'a> BitReader<'a> {
         }
     }
 
+    /// A reader positioned at bit `bit`, for a run of a parse on workers.
+    pub(crate) fn at(input: &'a [u8], bit: u64) -> Result<Self> {
+        let byte_pos = usize::try_from(bit / 8)
+            .ok()
+            .filter(|&byte| byte <= input.len())
+            .ok_or_else(|| Error::new("bit offset is beyond the stream"))?;
+        let mut reader = Self {
+            input,
+            byte_pos,
+            buffer: 0,
+            buffered_bits: 0,
+        };
+        let skip = (bit % 8) as u8;
+        if skip != 0 {
+            reader.read(skip)?;
+        }
+        Ok(reader)
+    }
+
     #[inline]
     fn fill(&mut self, bits: u8) -> Result<()> {
         if bits > 32 {
@@ -169,6 +188,23 @@ impl BitWriter {
             bit_pos: 0,
             bit_limit: Some(bits),
         })
+    }
+
+    /// A writer for `bits` bits that start `offset` bits into their first
+    /// byte, whose lower bits are zero, for a run of an emit on workers.
+    pub(crate) fn at_offset(offset: u8, bits: u64) -> Result<Self> {
+        if offset > 7 {
+            return Err(Error::internal(
+                "internal Deflate bit offset exceeds a byte",
+            ));
+        }
+        let mut writer = Self::with_capacity_bits(
+            bits.checked_add(u64::from(offset))
+                .ok_or_else(|| Error::new("Deflate output is too large"))?,
+        )?;
+        writer.buffered_bits = offset;
+        writer.bit_pos = u64::from(offset);
+        Ok(writer)
     }
 
     pub(crate) fn write(&mut self, value: u32, bits: u8) -> Result<()> {

@@ -3,7 +3,7 @@
 
 //! Planning and emission for one structural Deflate block.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use crate::{Error, Options, Result};
@@ -34,6 +34,56 @@ const MAX_CANONICAL_PLAN_CACHE_TOKEN_BYTES: usize = 16 * 1024 * 1024;
 /// Charged bytes of completed block plans each thread keeps across routes.
 const MAX_THREAD_BLOCK_PLAN_BYTES: usize = 8 << 20;
 
+/// Whether this thread's planning has met a choice that another alignment
+/// could change since the flag was last cleared: a worker's plan made at
+/// another alignment is kept only when it has not.
+pub(crate) fn alignment_sensitive() -> bool {
+    ALIGNMENT_SENSITIVE.with(Cell::get)
+}
+
+pub(crate) fn clear_alignment_sensitive() {
+    ALIGNMENT_SENSITIVE.with(|flag| flag.set(false));
+}
+
+/// Note a result that depends on alignment outright, such as a stored plan's
+/// padding.
+pub(crate) fn note_alignment_dependent() {
+    ALIGNMENT_SENSITIVE.with(|flag| flag.set(true));
+}
+
+/// Note a choice between a Huffman cost and a stored block: another alignment
+/// can change it only if stored, at its least padding, is within reach.
+pub(crate) fn note_stored_choice(
+    plain_len: usize,
+    huffman_bits: u64,
+    original: Option<OriginalBits>,
+) {
+    let chunks = plain_len.div_ceil(65_535).max(1) as u64;
+    let least_stored = chunks * 35 + 8 * plain_len as u64;
+    let stored_original = original.is_some_and(|o| o.block_type == SourceBlockType::Stored);
+    if least_stored <= huffman_bits || stored_original {
+        ALIGNMENT_SENSITIVE.with(|flag| flag.set(true));
+    }
+}
+
+thread_local! {
+    static ALIGNMENT_SENSITIVE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether a worker's plans and the in-order plans of the same block agree in
+/// bits, block type, tokens, bytes and representation kind, when verifying.
+pub(crate) fn same_plans(left: &[PlannedBlock], right: &[PlannedBlock]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(a, b)| {
+            a.bits == b.bits
+                && a.source_type == b.source_type
+                && *a.tokens == *b.tokens
+                && *a.plain == *b.plain
+                && std::mem::discriminant(&a.representation)
+                    == std::mem::discriminant(&b.representation)
+        })
+}
+
 /// Return the original block's bit range if it can be copied verbatim at
 /// `alignment` (validity only, not cost). A stored block's padding depends on
 /// its alignment.
@@ -45,6 +95,9 @@ pub(crate) fn reusable_original_bits(
     strict: bool,
 ) -> Option<OriginalBits> {
     let original = block.original?;
+    if original.block_type == SourceBlockType::Stored {
+        ALIGNMENT_SENSITIVE.with(|flag| flag.set(true));
+    }
     let alignment_is_usable =
         original.block_type != SourceBlockType::Stored || original.alignment == alignment;
     let huffman_alphabets_are_usable = !strict
@@ -116,6 +169,7 @@ impl ReusableBlockPlan {
         alignment: u8,
         original: Option<OriginalBits>,
     ) -> u64 {
+        note_stored_choice(plain_len, self.bits, original);
         let mut bits = stored_block_bits(alignment, plain_len).min(self.bits);
         if let Some(original) = original {
             bits = bits.min(original.len);
@@ -134,6 +188,7 @@ impl ReusableBlockPlan {
         alignment: u8,
         original: Option<OriginalBits>,
     ) -> (Representation, u64) {
+        note_stored_choice(plain_len, self.bits, original);
         let stored_bits = stored_block_bits(alignment, plain_len);
         let selected_bits = stored_bits.min(self.bits);
         if let Some(original) = original.filter(|original| original.len <= selected_bits) {
@@ -450,6 +505,47 @@ thread_local! {
     static BLOCK_PLAN_STORE: RefCell<BlockPlanStore> = RefCell::new(BlockPlanStore::default());
 }
 
+/// This thread's stored plan for `block`, as [`plan_reusable_block`] would
+/// find it, for a boundary program's range edge.
+pub(crate) fn stored_block_plan(
+    block: &ParsedBlock,
+    options: &Options,
+) -> Option<ReusableBlockPlan> {
+    let key = BlockPlanKey::new(block, options);
+    BLOCK_PLAN_STORE
+        .try_with(|store| store.try_borrow_mut().ok()?.get(&key, block))
+        .ok()
+        .flatten()
+}
+
+/// Plan `block` without this thread's plan store, so that, when verifying, a
+/// plan stored from another thread cannot answer for it.
+pub(crate) fn plan_reusable_block_unstored(
+    block: &ParsedBlock,
+    options: &Options,
+) -> ReusableBlockPlan {
+    plan_reusable_block_uncached(
+        block,
+        options,
+        &mut SearchStop::never(),
+        &mut HeaderPlanCache::new(),
+        block_extra_bits(block),
+    )
+}
+
+/// Keep a complete plan for `block` made on another thread in this thread's
+/// store, as [`plan_reusable_block`] would have.
+pub(crate) fn store_block_plan(block: &ParsedBlock, options: &Options, plan: &ReusableBlockPlan) {
+    let key = BlockPlanKey::new(block, options);
+    if let Some(entry) = StoredBlockPlan::pack(&key, block, plan) {
+        let _ = BLOCK_PLAN_STORE.try_with(|store| {
+            if let Ok(mut store) = store.try_borrow_mut() {
+                store.insert(key.fingerprint, entry);
+            }
+        });
+    }
+}
+
 /// Drop this thread's stored block plans. A top-level optimization calls this
 /// on return, so library callers keep no plans between inputs; worker threads
 /// free theirs when they exit.
@@ -750,6 +846,7 @@ fn select_aligned_representation(
     huffman_representation: Representation,
     huffman_bits: u64,
 ) -> (Representation, u64) {
+    note_stored_choice(plain_len, huffman_bits, original);
     let stored_bits = stored_block_bits(alignment, plain_len);
     // Tie order: stored, fixed, then dynamic (as in Columbo's C
     // implementation). A reusable original block wins any tie.

@@ -22,6 +22,7 @@ mod entropy_cut;
 mod entropy_scout;
 mod grouping;
 mod merge;
+mod pool;
 mod routes;
 mod selected_plan;
 mod sequential_walk;
@@ -52,7 +53,9 @@ use selected_plan::{
     plan_forced_split_boundary_escape, plan_selected_huffman_boundary_reseat,
     plan_selected_huffman_merge_floor,
 };
-use sequential_walk::sequential_plan_with_compact_policy;
+use sequential_walk::{sequential_plan_speculated, sequential_plan_with_compact_policy};
+
+pub(crate) use pool::with_pool;
 
 /// Smallest work budget for one R15 or R16 pass.
 const MIN_TERMINAL_LAYOUT_WORK: usize = 1 << 28;
@@ -95,9 +98,10 @@ use super::model::{
 use super::search::{
     improve_plan_with_floor, improve_plan_with_integrated_proven_floor,
     improve_plan_with_same_distance_floor, improve_plan_with_short_family_floor,
-    same_distance_opportunities, tighten_terminal_plan,
+    same_distance_opportunities, terminal_tightens, tighten_terminal_plan,
 };
 use super::stop::SearchStop;
+use super::workers;
 
 /// Default mode regroups source blocks only for encoded streams of
 /// `DEFAULT_LONG_MERGE_MIN..=DEFAULT_LONG_MERGE_MAX` bytes, the common
@@ -266,13 +270,43 @@ pub(crate) fn plan_stream_with_progress(
     if !floor_time_available && !options.strict {
         return stored_floor.map(|floor| finish_plan(floor, options));
     }
-    let source_bytes = encoded_source_bytes(blocks, stream_bytes);
+    let regroup_window = may_regroup(blocks, stream_bytes, options.exhaustive);
     let reuse_established_floor = comparison_floor_secured;
     let prepared = prepare_blocks(blocks);
     let blocks = prepared.as_deref().unwrap_or(blocks);
-    let allow_regroup = floor_time_available
-        && (options.exhaustive
-            || (DEFAULT_LONG_MERGE_MIN..=DEFAULT_LONG_MERGE_MAX).contains(&source_bytes));
+    // In Default, ask the route's workers, if any, for every block's
+    // token-floor plan and then its source-order plan.
+    let speculate = !options.exhaustive && blocks.len() >= 2;
+    if speculate {
+        pool::begin_call();
+    }
+    let mut floor_speculation = (speculate
+        && floor_time_available
+        && !reuse_established_floor
+        && blocks.len() <= MAX_GREEDY_SOURCE_BLOCKS)
+        .then(|| {
+            let (compose, extended) = floor_composition(blocks);
+            pool::speculate(
+                blocks,
+                start_alignment,
+                options,
+                pool::Job::Floor { compose, extended },
+            )
+        })
+        .flatten();
+    let mut source_speculation = speculate
+        .then(|| {
+            pool::speculate(
+                blocks,
+                start_alignment,
+                options,
+                pool::Job::Source {
+                    integrated_compact_proven,
+                },
+            )
+        })
+        .flatten();
+    let allow_regroup = floor_time_available && regroup_window;
     let default_long_run =
         !options.exhaustive && allow_regroup && blocks.len() > MAX_REGROUP_SOURCE_BLOCKS;
     let source_merge_floor = allow_regroup
@@ -354,10 +388,19 @@ pub(crate) fn plan_stream_with_progress(
     // searches, so every stream under a shared container deadline gets
     // structural optimization.
     let mut fallback = if floor_time_available && !reuse_established_floor && !stop.reached() {
-        mandatory_token_floor_plan(blocks, start_alignment, options, &mut plan_cache)?
+        mandatory_token_floor_plan_speculated(
+            blocks,
+            start_alignment,
+            options,
+            &mut plan_cache,
+            floor_speculation.as_mut(),
+        )?
     } else {
         direct_structural_plan(blocks, start_alignment, options, &mut plan_cache)?
     };
+    // Abandon any floor requests the floor did not take, so that the workers
+    // move on to the source-order walk's.
+    drop(floor_speculation);
     let mut fallback_bits = total_bits(&fallback);
     for floor in [
         stored_floor,
@@ -498,7 +541,7 @@ pub(crate) fn plan_stream_with_progress(
     );
     let mut source_search_selected = false;
     if !stop.reached() {
-        if let Some(candidate) = sequential_plan_with_compact_policy(
+        if let Some(candidate) = sequential_plan_speculated(
             blocks,
             start_alignment,
             options,
@@ -507,6 +550,7 @@ pub(crate) fn plan_stream_with_progress(
             &mut plan_cache,
             stop,
             detailed_progress,
+            source_speculation.as_mut(),
         ) {
             progress.advance(blocks.len());
             let candidate_bits = total_bits(&candidate);
@@ -622,8 +666,68 @@ fn finish_plan(mut plans: Vec<PlannedBlock>, options: &Options) -> Vec<PlannedBl
         .iter()
         .rposition(|plan| !plan_is_alignment_independent(plan))
         .map_or(0, |index| index + 1);
-    for plan in &mut plans[first_safe..] {
-        tighten_terminal_plan(plan, options);
+    let finished = plans.split_off(first_safe);
+    plans.extend(tighten_on_workers(finished, options));
+    plans
+}
+
+/// Tightened tokens per worker. Tightening costs about
+/// 9 ns per token (12 on `kzipmix`, 18 on `IMG_8555.png`), so 16,384 tokens are
+/// about 150 µs of work, six times a worker's start.
+const FINISH_TOKENS_PER_WORKER: usize = 1 << 14;
+
+/// [`tighten_terminal_plan`] on each of `plans`, on workers when there is
+/// enough work. A plan's tightening reads no other plan
+/// and no deadline, so the workers give the in-order plans.
+fn tighten_on_workers(plans: Vec<PlannedBlock>, options: &Options) -> Vec<PlannedBlock> {
+    let tokens = plans
+        .iter()
+        .filter(|plan| terminal_tightens(plan))
+        .map(|plan| plan.tokens.len())
+        .sum::<usize>();
+    let most_workers = workers::most_workers(tokens, FINISH_TOKENS_PER_WORKER);
+    let tightening = plans.iter().filter(|plan| terminal_tightens(plan)).count();
+    let original = if workers::VERIFY {
+        plans.clone()
+    } else {
+        Vec::new()
+    };
+    // Each worker tightens its plans in place.
+    let cells: Vec<std::sync::Mutex<PlannedBlock>> =
+        plans.into_iter().map(std::sync::Mutex::new).collect();
+    let done = if tightening >= 2 && most_workers >= 2 {
+        workers::on_workers(
+            cells.len(),
+            most_workers,
+            &SearchStop::never(),
+            |index, _| {
+                let mut plan = cells[index]
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                tighten_terminal_plan(&mut plan, options);
+                Some(())
+            },
+        )
+    } else {
+        Vec::new()
+    };
+    let mut plans: Vec<PlannedBlock> = cells
+        .into_iter()
+        .map(|cell| {
+            cell.into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        })
+        .collect();
+    for (index, plan) in plans.iter_mut().enumerate() {
+        if done.get(index).map_or(true, Option::is_none) {
+            tighten_terminal_plan(plan, options);
+        }
+    }
+    for (index, (plan, mut expected)) in plans.iter().zip(original).enumerate() {
+        tighten_terminal_plan(&mut expected, options);
+        if !super::block::same_plans(std::slice::from_ref(&expected), std::slice::from_ref(plan)) {
+            workers::mismatch(format_args!("finish plan {index}"));
+        }
     }
     plans
 }
@@ -661,39 +765,69 @@ fn mandatory_token_floor_plan(
     options: &Options,
     plan_cache: &mut CanonicalPlanCache,
 ) -> Option<Vec<PlannedBlock>> {
+    mandatory_token_floor_plan_speculated(blocks, start_alignment, options, plan_cache, None)
+}
+
+/// [`mandatory_token_floor_plan`] taking each block's plan from `speculation`
+/// where its rule allows (prototype).
+fn mandatory_token_floor_plan_speculated(
+    blocks: &[ParsedBlock],
+    start_alignment: u8,
+    options: &Options,
+    plan_cache: &mut CanonicalPlanCache,
+    mut speculation: Option<&mut pool::Speculation>,
+) -> Option<Vec<PlannedBlock>> {
     if blocks.len() > MAX_GREEDY_SOURCE_BLOCKS {
         return direct_structural_plan(blocks, start_alignment, options, plan_cache);
     }
     let mut plans = Vec::new();
     plans.try_reserve_exact(blocks.len()).ok()?;
     let mut output_bits = 0_u64;
-    let extended = blocks.len() <= MAX_REGROUP_SOURCE_BLOCKS;
+    let (compose, extended) = floor_composition(blocks);
+    for (index, block) in blocks.iter().enumerate() {
+        let alignment = alignment_after(start_alignment, output_bits);
+        let mut plan =
+            pool::speculated_or(speculation.as_deref_mut(), Some(index), alignment, || {
+                vec![floor_block_plan(
+                    block, alignment, options, compose, extended, plan_cache,
+                )]
+            });
+        append_output_plan(&mut plans, &mut output_bits, plan.pop()?, true)?;
+    }
+    Some(plans)
+}
+
+/// Whether the token floor composes proven resegmentation with same-distance
+/// repartition, and whether it uses the extended floor.
+fn floor_composition(blocks: &[ParsedBlock]) -> (bool, bool) {
     // A same-distance repartition changes the token boundaries that
     // proven-submatch resegmentation works on, so the floor composes the two.
     // Otherwise proven resegmentation stays in its own lineage.
-    let compose_repartition_proven = same_distance_opportunities(blocks).repartition_runs != 0;
+    (
+        same_distance_opportunities(blocks).repartition_runs != 0,
+        blocks.len() <= MAX_REGROUP_SOURCE_BLOCKS,
+    )
+}
+
+/// One block's token-floor plan at `alignment`.
+fn floor_block_plan(
+    block: &ParsedBlock,
+    alignment: u8,
+    options: &Options,
+    compose_repartition_proven: bool,
+    extended: bool,
+    plan_cache: &mut CanonicalPlanCache,
+) -> PlannedBlock {
     let floor_options = options.without_exhaustive();
-    for block in blocks {
-        let alignment = alignment_after(start_alignment, output_bits);
-        let base = plan_block_cached(block, alignment, &floor_options, plan_cache);
-        let mut plan = if compose_repartition_proven {
-            improve_plan_with_integrated_proven_floor(
-                block,
-                alignment,
-                &floor_options,
-                extended,
-                base,
-            )
-        } else {
-            improve_plan_with_floor(block, alignment, &floor_options, extended, base)
-        };
-        // Price the cumulative length-symbol bands (260..=264) before a
-        // deadline can steer optional splitting to a locally attractive
-        // two-block layout.
-        plan = improve_plan_with_short_family_floor(block, &floor_options, plan);
-        append_output_plan(&mut plans, &mut output_bits, plan, true)?;
-    }
-    Some(plans)
+    let base = plan_block_cached(block, alignment, &floor_options, plan_cache);
+    let plan = if compose_repartition_proven {
+        improve_plan_with_integrated_proven_floor(block, alignment, &floor_options, extended, base)
+    } else {
+        improve_plan_with_floor(block, alignment, &floor_options, extended, base)
+    };
+    // Price the cumulative length-symbol bands (260..=264) before a deadline
+    // can steer optional splitting to a locally attractive two-block layout.
+    improve_plan_with_short_family_floor(block, &floor_options, plan)
 }
 
 fn plan_block_with_floor_cached(
@@ -1771,6 +1905,14 @@ fn merged_source_type(left: SourceBlockType, right: SourceBlockType) -> SourceBl
         // joins stored and Huffman blocks, that means fixed/dynamic mixes.
         SourceBlockType::Dynamic
     }
+}
+
+/// Whether a route over `blocks` may regroup them: in Max, or in Default for
+/// encoded streams within the regroup window.
+pub(crate) fn may_regroup(blocks: &[ParsedBlock], stream_bytes: usize, exhaustive: bool) -> bool {
+    exhaustive
+        || (DEFAULT_LONG_MERGE_MIN..=DEFAULT_LONG_MERGE_MAX)
+            .contains(&encoded_source_bytes(blocks, stream_bytes))
 }
 
 /// The source bits of `blocks`, rounded up to bytes. Strict length-258

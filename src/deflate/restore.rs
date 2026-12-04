@@ -653,6 +653,7 @@ pub(crate) fn plan_original_match_restoration(
                 source_type: block.source_type,
             }
         } else if block.source_type == SourceBlockType::Stored {
+            super::block::note_alignment_dependent();
             PlannedBlock {
                 tokens: block.tokens.clone(),
                 plain: block.plain.clone(),

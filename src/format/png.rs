@@ -1396,6 +1396,7 @@ fn optimize_image_jobs_parallel(
             let worker = thread::Builder::new()
                 .name(format!("columbo-png-images-{worker_index}"))
                 .spawn_scoped(scope, move || {
+                    let _busy = crate::deflate::workers::busy();
                     crate::deflate::with_settled_streams(worker_settled, || {
                         optimize_image_job_slice(
                             worker_jobs,

@@ -148,6 +148,12 @@ pub(crate) fn crc32_update(crc: u32, bytes: &[u8]) -> u32 {
     crc32_update_one_lane(combined, tail)
 }
 
+/// The CRC-32 of `A || B` from the CRC-32s of `A` and `B`, each started from
+/// 0, and `B`'s length.
+pub(crate) fn crc32_combine(first: u32, second: u32, second_len: usize) -> u32 {
+    crc32_multiply(crc32_byte_shift(second_len), first) ^ second
+}
+
 /// [`crc32_update`] as one chain, for short buffers.
 // Out of line: one copy serves short buffers and the lanes' tail.
 #[inline(never)]
@@ -216,6 +222,21 @@ pub(crate) fn adler32_update(adler: u32, bytes: &[u8]) -> u32 {
         low %= MOD_ADLER;
         high %= MOD_ADLER;
     }
+    ((high as u32) << 16) | low as u32
+}
+
+/// The Adler-32 of `A || B` from the Adler-32s of `A` and `B`, each started
+/// from 1, and `B`'s length. `B`'s bytes add their sum, its Adler-32's low
+/// half less 1, to the low half, and its high half plus its length times `A`'s
+/// low half less 1 to the high half.
+pub(crate) fn adler32_combine(first: u32, second: u32, second_len: u64) -> u32 {
+    const MOD_ADLER: u64 = 65_521;
+    let (first_low, first_high) = (u64::from(first & 0xffff), u64::from(first >> 16));
+    let (second_low, second_high) = (u64::from(second & 0xffff), u64::from(second >> 16));
+    let length = second_len % MOD_ADLER;
+    let low = (first_low + second_low + MOD_ADLER - 1) % MOD_ADLER;
+    let high =
+        (first_high + second_high + length * ((first_low + MOD_ADLER - 1) % MOD_ADLER)) % MOD_ADLER;
     ((high as u32) << 16) | low as u32
 }
 

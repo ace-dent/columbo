@@ -154,3 +154,34 @@ fn adler32_lanes_match_reference_around_group_and_batch_boundaries() {
         adler32_reference(0xfff0_fff0, &ones)
     );
 }
+
+#[test]
+fn combined_checksums_match_one_pass() {
+    // Lengths past 65,521 exercise the Adler-32 length reduction; the 0xff
+    // run takes the low half to its modulus.
+    let mut bytes: Vec<u8> = (0..200_000_u32)
+        .map(|value| (value.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    bytes[70_000..80_000].fill(0xff);
+    for split in [0, 1, 7, 1_000, 65_521, 70_003, 131_072, 199_999, 200_000] {
+        let (first, second) = bytes.split_at(split);
+        assert_eq!(
+            crc32_combine(
+                crc32_update(0, first),
+                crc32_update(0, second),
+                second.len()
+            ),
+            crc32_update(0, &bytes),
+            "CRC-32 split at {split}"
+        );
+        assert_eq!(
+            adler32_combine(
+                adler32_update(1, first),
+                adler32_update(1, second),
+                second.len() as u64
+            ),
+            adler32_update(1, &bytes),
+            "Adler-32 split at {split}"
+        );
+    }
+}

@@ -264,11 +264,12 @@ fn parallel_bounded_range_prices(
     source_extra_bits: &[u64],
     min_distance_codes: bool,
 ) -> Option<Vec<BoundedRangePrices>> {
-    let worker_count = thread::available_parallelism()
-        .map(usize::from)
-        .unwrap_or(1)
-        .min(MAX_BOUNDED_GROUP_WORKERS)
-        .min(blocks.len());
+    // Only the cores that container workers leave.
+    let worker_count = crate::deflate::workers::workers(
+        crate::deflate::workers::cores()
+            .min(MAX_BOUNDED_GROUP_WORKERS)
+            .min(blocks.len()),
+    );
     if worker_count <= 1 {
         return bounded_range_prices(
             blocks,

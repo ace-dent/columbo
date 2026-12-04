@@ -17,7 +17,7 @@ use super::{
     CUMULATIVE_NO_SPLIT_MIN_SOURCE_BLOCKS, DEFAULT_RAW_REPLAY_LIMIT, MAX_RAW_REPLAY_LIMIT,
 };
 use crate::deflate::block::plan_block;
-use crate::deflate::model::{alignment_after, same_tokens, ParsedBlock};
+use crate::deflate::model::{alignment_after, same_tokens, ParsedBlock, PlannedBlock};
 use crate::deflate::search::{
     plan_block_with_seeded_narrow_search, plan_length_family_chain, plan_respell_from_literals,
 };
@@ -27,6 +27,7 @@ use crate::deflate::stream::{
     plan_source_individual_no_split_route, plan_source_no_split_route, plan_stream_with_progress,
     plan_terminal_merge_route,
 };
+use crate::deflate::workers;
 
 /// Run one original-source Max search, with progress heartbeats only when
 /// reports are enabled.
@@ -77,6 +78,8 @@ fn build_source_max_candidate_verbose(
         source.meaningful_bits,
         deadline.remaining(),
     );
+    // Workers check the stop itself; this thread also reports progress.
+    let shared = expired.share();
     let mut monitored_expired = || {
         details.heartbeat();
         if deadline.soft_expired() {
@@ -88,7 +91,7 @@ fn build_source_max_candidate_verbose(
         }
         should_stop
     };
-    let mut monitored_stop = SearchStop::callback(&mut monitored_expired);
+    let mut monitored_stop = SearchStop::monitored(&mut monitored_expired, shared);
     match build_candidate_with_progress(
         source,
         options,
@@ -146,26 +149,126 @@ pub(super) fn build_source_family_candidate(
     if plans.try_reserve_exact(source.blocks.len()).is_err() {
         return Ok(None);
     }
+    let mut speculated = speculate_source_family(source.blocks, options, stop);
     let mut alignment = 0_u8;
-    for block in source.blocks.iter().filter(|block| !block.plain.is_empty()) {
+    for (index, block) in source.blocks.iter().enumerate() {
+        if block.plain.is_empty() {
+            continue;
+        }
         if stop.reached() {
             return Ok(None);
         }
-        let ordinary = plan_block(block, alignment, options, &mut *stop);
-        let mut seed = plan_length_family_chain(block, alignment, options, ordinary.bits, stop)
-            .unwrap_or(ordinary);
-        if let Some(respelled) =
-            plan_respell_from_literals(block, alignment, options, seed.bits, stop)
-        {
-            seed = respelled;
-        }
-        let plan =
-            plan_block_with_seeded_narrow_search(block, alignment, options, false, seed, stop);
+        // A block planned on a worker is kept when its alignment is unchanged or its planning met no choice that alignment could
+        // change.
+        let plan = match speculated.get_mut(index).and_then(Option::take) {
+            Some((plan, planned_at, sensitive)) if alignment == planned_at || !sensitive => {
+                if workers::VERIFY {
+                    let moved = alignment != planned_at;
+                    let expected = plan_source_family_block(block, alignment, options, stop);
+                    if crate::deflate::block::same_plans(
+                        std::slice::from_ref(&expected),
+                        std::slice::from_ref(&plan),
+                    ) {
+                        workers::note(format_args!("kept D4 block, moved {moved}"));
+                    } else {
+                        workers::mismatch(format_args!(
+                            "D4 block {index}, alignment {alignment}, moved {moved}"
+                        ));
+                    }
+                }
+                plan
+            }
+            _ => plan_source_family_block(block, alignment, options, stop),
+        };
         alignment = alignment_after(alignment, plan.bits);
         plans.push(plan);
     }
     build_candidate_from_plans(source, plans, options, 0, ReplayPlanner::Full, stop)
         .map(|candidate| Some(candidate.named("source layout")))
+}
+
+/// D4's plan of one nonempty block at `alignment`.
+fn plan_source_family_block(
+    block: &ParsedBlock,
+    alignment: u8,
+    options: &Options,
+    stop: &mut SearchStop<'_>,
+) -> PlannedBlock {
+    let ordinary = plan_block(block, alignment, options, &mut *stop);
+    let mut seed = plan_length_family_chain(block, alignment, options, ordinary.bits, stop)
+        .unwrap_or(ordinary);
+    if let Some(respelled) = plan_respell_from_literals(block, alignment, options, seed.bits, stop)
+    {
+        seed = respelled;
+    }
+    plan_block_with_seeded_narrow_search(block, alignment, options, false, seed, stop)
+}
+
+/// D4's source tokens per worker. On the Default inputs, D4 cost
+/// at least about 215 ns per token in order, and starting a worker costs about
+/// 24 µs, so 1,024 tokens give a worker at least eight times its start-up cost
+/// in work.
+const SOURCE_FAMILY_TOKENS_PER_WORKER: usize = 1 << 10;
+
+/// Every nonempty block's D4 plan made on workers at the alignment the
+/// blocks' original bits give it, with that alignment and whether another
+/// could change the plan. Empty for fewer than two nonempty blocks or too
+/// little work, or when the stop cannot be shared; a block the stop reached
+/// first is left to the walk.
+#[allow(clippy::type_complexity)]
+fn speculate_source_family(
+    blocks: &[ParsedBlock],
+    options: &Options,
+    stop: &SearchStop<'_>,
+) -> Vec<Option<(PlannedBlock, u8, bool)>> {
+    let nonempty = blocks
+        .iter()
+        .filter(|block| !block.plain.is_empty())
+        .count();
+    if nonempty < 2 {
+        return Vec::new();
+    }
+    let tokens = blocks.iter().map(|block| block.tokens.len()).sum::<usize>();
+    let most_workers = workers::most_workers(tokens, SOURCE_FAMILY_TOKENS_PER_WORKER);
+    if most_workers < 2 {
+        return Vec::new();
+    }
+    let mut alignments = Vec::new();
+    if alignments.try_reserve_exact(blocks.len()).is_err() {
+        return Vec::new();
+    }
+    let mut bits = 0_u64;
+    for block in blocks {
+        alignments.push((bits % 8) as u8);
+        bits = bits.wrapping_add(block.original.map_or(0, |original| original.len));
+    }
+    plan_source_family_on_workers(blocks, &alignments, most_workers, options, stop)
+}
+
+/// Each nonempty block's D4 plan at its alignment in `alignments`,
+/// made on up to `most_workers` workers, with that alignment and whether
+/// another could change the plan.
+#[allow(clippy::type_complexity)]
+fn plan_source_family_on_workers(
+    blocks: &[ParsedBlock],
+    alignments: &[u8],
+    most_workers: usize,
+    options: &Options,
+    stop: &SearchStop<'_>,
+) -> Vec<Option<(PlannedBlock, u8, bool)>> {
+    workers::on_workers(blocks.len(), most_workers, stop, |index, stop| {
+        let (block, &alignment) = (blocks.get(index)?, alignments.get(index)?);
+        if block.plain.is_empty() || stop.reached() {
+            return None;
+        }
+        crate::deflate::block::clear_alignment_sensitive();
+        let plan = plan_source_family_block(block, alignment, options, stop);
+        Some((
+            plan,
+            alignment,
+            crate::deflate::block::alignment_sensitive(),
+        ))
+    })
 }
 
 /// Build the no-split source candidate (M2) with the pruning policy chosen by

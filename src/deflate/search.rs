@@ -58,7 +58,7 @@ pub(crate) use short_bands::{
 };
 pub(crate) use terminal::{
     parsed_block_from_plan, plan_terminal_token_replay, replay_extended_floor, replay_table_ladder,
-    tighten_terminal_plan,
+    terminal_tightens, tighten_terminal_plan,
 };
 
 /// Byte limit for one temporary token candidate: expanding one match can

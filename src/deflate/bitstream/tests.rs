@@ -233,3 +233,23 @@ fn preallocated_writer_enforces_its_planned_bit_limit() {
     assert!(aligned.write_aligned_bytes(&[0xbb]).is_err());
     assert_eq!(aligned.into_bytes(), [0xaa]);
 }
+
+#[test]
+fn a_writer_at_an_offset_leaves_the_bits_before_it_zero() {
+    let mut whole = BitWriter::with_capacity_bits(3 + 13).unwrap();
+    whole.write(0b101, 3).unwrap();
+    whole.write(0x1abc, 13).unwrap();
+
+    let mut head = BitWriter::with_capacity_bits(3).unwrap();
+    head.write(0b101, 3).unwrap();
+    let mut tail = BitWriter::at_offset(3, 13).unwrap();
+    tail.write(0x1abc, 13).unwrap();
+    assert_eq!(tail.bit_position(), 16);
+
+    let mut joined = head.into_bytes();
+    let tail = tail.into_bytes();
+    joined[0] |= tail[0];
+    joined.extend_from_slice(&tail[1..]);
+    assert_eq!(joined, whole.into_bytes());
+    assert!(BitWriter::at_offset(8, 1).is_err());
+}

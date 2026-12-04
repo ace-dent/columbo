@@ -26,6 +26,13 @@ include = [
     "/tests/test_build_distribution.py",
 ]
 
+[features]
+# Take every parallel step to workers whatever its size, repeat the in-order
+# work for each worker result kept, and report any difference, and each result
+# checked, on standard error. For checking a corpus; unit tests do the same and
+# panic on a difference.
+verify-parallel = []
+
 [profile.release]
 # Release builds favor runtime speed. Full LTO measured neutral to slightly
 # faster and removes unreachable code. The CLI has no panic recovery boundary,

@@ -719,7 +719,10 @@ fn optimize_member_lanes(
                 .name(format!("columbo-gzip-members-{lane}"))
                 .spawn_scoped(scope, {
                     let settled = settled.clone();
-                    move || crate::deflate::with_settled_streams(settled, run_lane)
+                    move || {
+                        let _busy = crate::deflate::workers::busy();
+                        crate::deflate::with_settled_streams(settled, run_lane)
+                    }
                 }) {
                 Ok(worker) => workers.push(worker),
                 Err(_) => completed.extend(run_lane()?),

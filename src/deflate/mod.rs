@@ -31,6 +31,7 @@ pub(crate) mod source_recode;
 mod stop;
 pub(crate) mod stream;
 mod symbol_set;
+pub(crate) mod workers;
 
 pub(crate) use block::release_thread_block_plans;
 pub(crate) use concat::{JoinPart, StreamJoiner};

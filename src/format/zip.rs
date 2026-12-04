@@ -1145,6 +1145,7 @@ fn build_entries_parallel(
             let worker = thread::Builder::new()
                 .name(format!("columbo-zip-members-{worker_index}"))
                 .spawn_scoped(scope, || {
+                    let _busy = crate::deflate::workers::busy();
                     crate::deflate::with_settled_streams(settled.clone(), || {
                         crate::progress::with_optional_route_lineage(route_lineage, || {
                             build_entry_batch(

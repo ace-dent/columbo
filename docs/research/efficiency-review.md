@@ -104,6 +104,7 @@ gains where established.
 | 23 Nov 2026 | [`62d62f8`](#62d62f8-23-november-2026) | Max greedy length-swap trials (`header.rs`, `header/plan_cache.rs`, `header/length_adjustments.rs`) | A trial the swap memo keeps is priced by its header cost alone: the planner leaves its best plan in the thread's buffers, marked stale for the next plan, instead of returning a copy, and the selected trial's plan is made again once the pass ends | Completing Max runs of three small PNGs 1.56%, 1.54% and 1.20% fewer instructions; 177 completing sprites and 52 Default inputs unchanged (+0.01%, +0.05%) | 3 long and 2 completing Max runs; 177 completing sprites; 52 Default inputs; 771 Rust tests in release and debug modes, 13 private-corpus tests |
 | 23 Nov 2026 | [`1793da2`](#1793da2-23-november-2026) | CRC-32 (`checksum.rs`) | Buffers of 1 KiB or more run as four interleaved slice-by-8 chains, joined by multiplying by x^(8n) modulo the polynomial; the slice-by-8 tables are built on first use instead of stored | CRC-32 4.0× from 64 KiB (1.6 → 6.3 GB/s), 1.9× at 1 KiB, unchanged below; 6 large Default inputs 2.1% less CPU (0.38% fewer instructions); 52 Default inputs 1.1% less CPU | 6 large Default inputs over two rounds; 52 Default inputs; 2 completing Max runs; 773 Rust tests in release and debug modes, 13 private-corpus tests |
 | 23 Nov 2026 | [`4639e4f`](#4639e4f-23-november-2026) | Adler-32 (`checksum.rs`) | Sixteen lanes keep byte sums and running sums of them in wrapping vector adds, which 64 KiB batches keep from wrapping, and each batch folds them into the two sums with one modulo | Adler-32 3.9× from 64 KiB (4.8 → 18.9 GB/s), 1.7–2.1× from 256 bytes; 6 large Default inputs 0.98% fewer instructions, 0.8% less CPU; 52 Default inputs 0.45% fewer instructions | 6 large Default inputs over two rounds; 52 Default inputs; 2 completing Max runs; 774 Rust tests in release and debug modes, 13 private-corpus tests |
+| 4 Dec 2026 | [`9940a90`](#9940a90-4-december-2026) | Planning steps on worker threads (`workers.rs`, `stream/pool.rs`, `parse/parallel.rs`, `optimize/parallel_emit.rs`, `slide.rs`, `optimize/terminal.rs`, `optimize/source_routes.rs`, `stream/boundary_graph.rs`, `stream.rs`) | R13–R15, R17, R1c, D4 and each planning call's finish on scoped workers; a Normal route pool plans blocks, range edges and source-aligned ranges ahead; each rewrite emitted and parsed in runs of blocks; pools limited to the cores container workers leave; a worker's result kept only where the in-order step would make it | Default wall time: 24 large rows −57% (user CPU +47%, peak memory +62%), 1,476 inputs −25% (+27%, +17%); Max `-t 10` on the large rows −7.2% (+27%, +9.1%) | 1,476 Default inputs and 836 completing Max rows with every worker result checked; 1,476 Default inputs and 24 Max rows at `-t 10` against main; 784 Rust tests in release and debug modes, 13 private-corpus tests |
 
 ## Entries
 
@@ -500,6 +501,76 @@ all-feature Clippy with warnings denied.
 
 Artifacts: `work/efficiency-review-header-plan-store/`,
 `target/efficiency-review-header-plan-store-baseline/`.
+
+### `9940a90`, 4 December 2026
+
+Baseline: main at `da1b896`, which changed only documentation after
+`9940a90`. The method, each step's measurements and the rejected variants are
+in [parallel Default finishing](parallel-default-finish.md).
+
+Max's wall time on large files was set by work that ignores the deadline:
+Default's floor, M16's re-plan and Default's fixed point, planning calls that
+took their steps in order on one core. Each step now takes its independent
+pieces to worker threads and keeps a worker's result only where the in-order
+step would make the same one, so output never depends on the workers.
+
+- **Per block.** R13, R14, R15 and R17, R1c's pair walks and re-plans, D4's
+  block searches and each planning call's finish run on up to eight scoped
+  workers. A block planned at its original alignment is kept when its
+  alignment is unchanged or its planning met no choice that alignment could
+  change; R15's shared allowance is charged what the worker spent.
+- **Normal route pool.** A pool that lives for the route plans the token
+  floor's and source-order walk's blocks ahead, each on the worker its content
+  selects, so that recurring blocks meet the plan stores that planned them.
+  The boundary program's range edges go to the least-loaded worker, and the
+  source-aligned floor's searches to a batch every worker takes from.
+- **Runs.** Each rewrite is emitted, and parsed again, in contiguous runs of
+  blocks, kept only where the runs join exactly, and the runs' checksums
+  combine.
+- **Limits.** A step starts workers only for enough work to repay their start;
+  a pool started inside ZIP, GZIP or PNG workers takes only the cores they
+  leave; a step whose stop cannot be shared runs in order. A callback stop
+  carries the deadline it checks, so Max under `-v` uses the workers too.
+
+| Measure | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| 24 large rows, Default wall, two passes | 27.7 s | 11.9, 11.8 s | −57% |
+| Same, user CPU | 27.2 s | 40.0 s | +47% |
+| Same, summed peak memory | 1.11 GB | 1.80 GB | +62% |
+| `kzipmix`, Default wall | 5.32 s | 2.04 s | −62% |
+| `IMG_8555.png`, Default wall | 3.66 s | 1.22 s | −67% |
+| 1,476 Default inputs, wall | 161.2 s | 120.9 s | −25% |
+| Same, user CPU | 144.9 s | 183.7 s | +27% |
+| Same, summed peak memory | 29.7 GB | 34.8 GB | +17% |
+| 24 large rows, Max `-t 10`, wall | 310.8 s | 288.4 s | −7.2% |
+| Same, user CPU | 662.2 s | 839.1 s | +27% |
+| Same, summed peak memory | 8.83 GB | 9.64 GB | +9.1% |
+
+Each input ran alone, the builds alternating per input, both distribution
+executables, at a load average of 2–4. Peak memory rose by 28 MB on the median
+large Default row and 43 MB at most (`IMG_8555.png`, 90 → 134 MB). Counting
+every thread against the cores, or leaving the waiting caller uncounted,
+slowed the Default work that ends a Max run and the large members of an
+archive; counting the pool's work after each planning call ended found none,
+so the workers need no further stop checks.
+
+Equivalence: a build with the new `verify-parallel` feature, which takes every
+step to workers whatever its size and repeats the in-order work for each worker
+result kept, gave the sequential output on all 1,476 Default inputs and 836
+completing deft4j Max rows at `-t 60`, with no difference among the
+boundary-program edges, source-aligned ranges, D4 blocks, reparses and emits
+checked. The release executable gave main's output on all 1,476 Default inputs
+and 22 of the 24 Max rows at `-t 10`; the other two are deadline basins, where
+the deadline cut Max's first pass elsewhere: `IMG_8555.png` +101 bytes, one of
+the sequential build's own basins, and `4.2.03.png` +4 bytes, equal at 20 and
+40 s. Unit tests take every step to workers and panic on a difference. Rust
+tests passed in release and debug modes (784 unit tests; 229 s in debug,
+against 235 s before), as did the 13 private-corpus tests, with formatting and
+all-feature Clippy. The executable grows from 1,090,320 to 1,172,896 bytes
+(+7.6%), `__text` from 1,018,944 to 1,090,396 bytes.
+
+Artifacts: `work/default-par-20261203/` to `work/merge-20261204/`, listed in
+the research note.
 
 ### `4639e4f`, 23 November 2026
 

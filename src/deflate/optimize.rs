@@ -25,7 +25,9 @@ use super::model::{
     alignment_after, ParsedBlock, ParsedStream, PlannedBlock, Representation, SourceBlockType,
     Token,
 };
-use super::parse::{parse_stream, parse_stream_sharing};
+use super::parse::{
+    parse_stream, parse_stream_sharing, parse_stream_sharing_parallel, same_parsed_stream, Parallel,
+};
 use super::search::{
     normalize_258_symbols, plan_block_with_integrated_proven_search,
     PROVEN_SUBMATCH_FULL_MATCH_LIMIT,
@@ -35,11 +37,13 @@ use super::stream::{
     plan_fragmented_replay, plan_integrated_proven_source_route, plan_proven_submatch_route,
     plan_stream, plan_stream_from_established_floor, plan_stream_with_progress,
 };
+use super::workers;
 
 mod bounded;
 mod compact_split;
 mod default_floor;
 mod gates;
+mod parallel_emit;
 mod proven_feedback;
 mod schedule;
 mod source_routes;
@@ -780,6 +784,22 @@ fn build_candidate(
     replay_limit: usize,
     expired: &mut SearchStop<'_>,
 ) -> Result<Candidate> {
+    // The route's planning calls share a pool of workers that plan source
+    // blocks ahead of the in-order walks.
+    let shared = expired.share();
+    let regroups =
+        super::stream::may_regroup(source.blocks, source.compressed.len(), options.exhaustive);
+    super::stream::with_pool(shared, source.blocks, regroups, || {
+        build_candidate_planned(source, options, replay_limit, expired)
+    })
+}
+
+fn build_candidate_planned(
+    source: CandidateInput<'_>,
+    options: &Options,
+    replay_limit: usize,
+    expired: &mut SearchStop<'_>,
+) -> Result<Candidate> {
     let Some(plans) = plan_stream(
         source.blocks,
         source.compressed.len(),
@@ -1165,7 +1185,7 @@ fn parse_validated_rewrite(
     }
     // Release a stale model before building its replacement.
     release_kept_validated_parse();
-    let stream = parse_stream_sharing(data, decoded_limit, plans)?;
+    let stream = parse_rewrite(data, decoded_limit, plans)?;
     validate_replayed_stream(&stream, data.len(), identity)?;
     let _ = KEPT_VALIDATED_PARSE.try_with(|kept| {
         let Ok(mut kept) = kept.try_borrow_mut() else {
@@ -1181,6 +1201,33 @@ fn parse_validated_rewrite(
             .map(|shared| (bytes, decoded_limit, shared));
     });
     Ok(stream)
+}
+
+/// Parse a rewrite emitted from `plans`, in runs of blocks on workers where
+/// there is enough work. When verifying, the in-order parse is also made and
+/// any difference reported.
+fn parse_rewrite(data: &[u8], decoded_limit: u64, plans: &[PlannedBlock]) -> Result<ParsedStream> {
+    match parse_stream_sharing_parallel(data, decoded_limit, plans) {
+        Parallel::Parsed(stream) => {
+            if workers::VERIFY {
+                let expected = parse_stream_sharing(data, decoded_limit, plans);
+                if expected
+                    .as_ref()
+                    .is_ok_and(|expected| same_parsed_stream(expected, &stream))
+                {
+                    workers::note(format_args!("kept reparse"));
+                } else {
+                    workers::mismatch(format_args!("reparse"));
+                }
+            }
+            Ok(stream)
+        }
+        Parallel::Failed => {
+            workers::note(format_args!("fallback reparse"));
+            parse_stream_sharing(data, decoded_limit, plans)
+        }
+        Parallel::Small => parse_stream_sharing(data, decoded_limit, plans),
+    }
 }
 
 thread_local! {
@@ -1235,6 +1282,27 @@ fn emit_plans(input: &[u8], plans: &[PlannedBlock], strict: bool) -> Result<(Vec
         ));
     }
 
+    match parallel_emit::emit_plans_in_runs(input, plans) {
+        parallel_emit::Emitted::Done(bytes, bits) => {
+            if workers::VERIFY {
+                let expected = emit_plans_in_order(input, plans);
+                if expected.as_ref().is_ok_and(|(expected, expected_bits)| {
+                    *expected == bytes && *expected_bits == bits
+                }) {
+                    workers::note(format_args!("kept emit"));
+                } else {
+                    workers::mismatch(format_args!("emit"));
+                }
+            }
+            return Ok((bytes, bits));
+        }
+        parallel_emit::Emitted::Failed => workers::note(format_args!("fallback emit")),
+        parallel_emit::Emitted::Small => {}
+    }
+    emit_plans_in_order(input, plans)
+}
+
+fn emit_plans_in_order(input: &[u8], plans: &[PlannedBlock]) -> Result<(Vec<u8>, u64)> {
     let planned_bits = plans
         .iter()
         .try_fold(0_u64, |total, plan| total.checked_add(plan.bits));

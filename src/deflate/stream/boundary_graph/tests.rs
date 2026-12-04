@@ -218,3 +218,116 @@ fn compact_max_cut_set_reaches_late_32_token_probes() {
         plain: 320,
     }));
 }
+
+/// A block of `byte` then `pairs` copies of it 258 bytes long, each spelled
+/// as two matches at the same distance: a long plain text in few tokens, with
+/// a cheaper spelling.
+fn split_match_block(byte: u8, pairs: usize) -> ParsedBlock {
+    let mut tokens = vec![Token::Literal(byte)];
+    for length in [100, 158].into_iter().cycle().take(2 * pairs) {
+        let (length_symbol, _, _) = canonical_length_encoding(length).unwrap();
+        tokens.push(Token::Match {
+            length,
+            distance: 1,
+            length_symbol,
+            distance_symbol: 0,
+        });
+    }
+    let (literal_frequencies, distance_frequencies) = count_frequencies(&tokens);
+    ParsedBlock {
+        tokens: tokens.into(),
+        plain: vec![byte; 1 + 258 * pairs].into(),
+        literal_frequencies,
+        distance_frequencies,
+        original_literal_lengths: None,
+        original_distance_lengths: None,
+        original_dynamic: None,
+        original: None,
+        source_splits: Vec::new(),
+        source_type: SourceBlockType::Dynamic,
+    }
+}
+
+#[test]
+fn the_pool_prices_source_aligned_ranges_as_the_floor_would() {
+    use crate::deflate::stop::SharedStop;
+    use crate::deflate::stream::pool::run_pool;
+    use crate::deflate::stream::test_support::assert_same_plan;
+
+    let text = b"Source-aligned ranges are priced ahead on the pool, 0123456789. ".repeat(24);
+    let blocks = [
+        literal_block(&text, SourceBlockType::Dynamic),
+        split_match_block(b'x', 200),
+        literal_block(&text[..600], SourceBlockType::Fixed),
+        split_match_block(b'y', 200),
+    ];
+    let options = Options::default().without_exhaustive();
+    let composite = Composite::new(&blocks).unwrap();
+    let alignment = 3;
+    assert!(
+        aligned_ranges_ahead(
+            &blocks,
+            &composite,
+            alignment,
+            &options,
+            &mut CanonicalPlanCache::new()
+        )
+        .is_none(),
+        "no pool, no ranges priced ahead"
+    );
+    let mut plan_cache = CanonicalPlanCache::new();
+    let ahead = run_pool(SharedStop::Never, 2, || {
+        aligned_ranges_ahead(&blocks, &composite, alignment, &options, &mut plan_cache)
+    })
+    .expect("a pool prices every range");
+
+    let mut plan_cache = CanonicalPlanCache::new();
+    let (mut ranges, mut recoded, mut large) = (0, 0, false);
+    for end_index in 1..=blocks.len() {
+        for start_index in 0..end_index {
+            let (start, end) = aligned_range(&composite, start_index, end_index).unwrap();
+            let base = aligned_base(
+                &blocks,
+                &composite,
+                (start_index, start),
+                (end_index, end),
+                alignment,
+                &options,
+                &mut plan_cache,
+            )
+            .unwrap();
+            let block = base.range.as_ref().unwrap_or(&blocks[start_index]);
+            large |= large_whole_stream(blocks.len(), (start_index, end_index), block);
+            let expected = aligned_recode(
+                blocks.len(),
+                (start_index, end_index),
+                block,
+                base.base,
+                base.template.bits,
+                alignment,
+                &options,
+            );
+            let (template, recode) = ahead[range_slot(start_index, end_index)]
+                .as_ref()
+                .and_then(Option::as_ref)
+                .expect("every range is priced ahead");
+            assert_same_plan(
+                &template.instantiate(&composite, start, end).unwrap(),
+                &base.template.instantiate(&composite, start, end).unwrap(),
+            );
+            match (recode, &expected) {
+                (Some(recode), Some(expected)) => {
+                    assert_same_plan(recode, expected);
+                    recoded += 1;
+                }
+                (None, None) => {}
+                _ => panic!("range {start_index}..{end_index} recodes differently"),
+            }
+            ranges += 1;
+        }
+    }
+    assert_eq!(ahead.len(), ranges);
+    assert_eq!(ranges, range_slot(0, blocks.len() + 1));
+    assert!(recoded > 0, "some range has a cheaper spelling");
+    assert!(large, "the whole stream is a large range, with replays");
+}

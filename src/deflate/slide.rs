@@ -22,6 +22,7 @@ use super::model::{
 };
 use super::restore::token_cost;
 use super::stop::SearchStop;
+use super::workers::{most_workers, on_workers};
 
 const MAX_SWEEPS: usize = 16;
 const MAX_ROUNDS: usize = 16;
@@ -647,6 +648,9 @@ fn sweep(
     let mut changed = false;
     'sweeps: for _ in 0..MAX_SWEEPS {
         let mut moved = false;
+        // Every unsettled pair walked on workers first; a result is kept
+        // while both blocks keep the generations it was walked at.
+        let mut speculated = speculate_moves(slots, settled, stop);
         for k in 0..slots.len() - 1 {
             if stop.reached() {
                 break 'sweeps;
@@ -655,32 +659,49 @@ fn sweep(
             if settled[k] == Some(generations) {
                 continue;
             }
-            let (Some(left_trees), Some(right_trees)) =
-                (slots[k].code.trees(), slots[k + 1].code.trees())
+            let found = match speculated
+                .get_mut(k)
+                .and_then(Option::take)
+                .filter(|(walked, _)| *walked == generations)
+            {
+                Some((_, found)) => found,
+                None => {
+                    let (Some(left_trees), Some(right_trees)) =
+                        (slots[k].code.trees(), slots[k + 1].code.trees())
+                    else {
+                        continue;
+                    };
+                    let pair = Pair {
+                        left: &slots[k].tokens,
+                        left_plain: &slots[k].plain,
+                        right: &slots[k + 1].tokens,
+                        right_plain: &slots[k + 1].plain,
+                        left_trees,
+                        right_trees,
+                    };
+                    match cheaper_cut(&pair, stop) {
+                        Some((cut, left_bits, right_bits)) => {
+                            Some(moved_pair(&pair, cut, left_bits, right_bits)?)
+                        }
+                        None => None,
+                    }
+                }
+            };
+            let Some(Move {
+                left_bits,
+                right_bits,
+                left_tokens,
+                right_tokens,
+                left_plain,
+                right_plain,
+            }) = found
             else {
-                continue;
-            };
-            let pair = Pair {
-                left: &slots[k].tokens,
-                left_plain: &slots[k].plain,
-                right: &slots[k + 1].tokens,
-                right_plain: &slots[k + 1].plain,
-                left_trees,
-                right_trees,
-            };
-            let Some((cut, left_bits, right_bits)) = cheaper_cut(&pair, stop) else {
                 // A stop can end the search early; only a complete one settles.
                 if !stop.reached() {
                     settled[k] = Some(generations);
                 }
                 continue;
             };
-            let (left_tokens, right_tokens) = pair.split(cut)?;
-            let left_plain_len = left_tokens.iter().try_fold(0_usize, |total, token| {
-                total.checked_add(token.decoded_len())
-            })?;
-            let (left_plain, right_plain) =
-                split_pair(pair.left_plain, pair.right_plain, left_plain_len)?;
             for (slot, tokens, plain, payload) in [
                 (k, left_tokens, left_plain, left_bits),
                 (k + 1, right_tokens, right_plain, right_bits),
@@ -702,6 +723,165 @@ fn sweep(
     Some(changed)
 }
 
+/// A boundary move: both blocks' payloads, tokens and decoded bytes.
+struct Move {
+    left_bits: u64,
+    right_bits: u64,
+    left_tokens: Vec<Token>,
+    right_tokens: Vec<Token>,
+    left_plain: Vec<u8>,
+    right_plain: Vec<u8>,
+}
+
+/// The pair rebuilt for `cut`.
+fn moved_pair(pair: &Pair<'_>, cut: usize, left_bits: u64, right_bits: u64) -> Option<Move> {
+    let (left_tokens, right_tokens) = pair.split(cut)?;
+    let left_plain_len = left_tokens.iter().try_fold(0_usize, |total, token| {
+        total.checked_add(token.decoded_len())
+    })?;
+    let (left_plain, right_plain) = split_pair(pair.left_plain, pair.right_plain, left_plain_len)?;
+    Some(Move {
+        left_bits,
+        right_bits,
+        left_tokens,
+        right_tokens,
+        left_plain,
+        right_plain,
+    })
+}
+
+/// Walked tokens per worker. Starting and joining a worker costs about 24 µs
+/// of CPU, and a walk about 9 ns per token, so a worker given 16,384 tokens
+/// does about 150 µs of work, at least four times its start.
+const WALK_TOKENS_PER_WORKER: usize = 1 << 14;
+/// Re-planned tokens per worker: about 14 ns per token, so 8,192 tokens are
+/// about 115 µs of work.
+const PLAN_TOKENS_PER_WORKER: usize = 1 << 13;
+
+/// Each unsettled pair of Huffman blocks walked on a worker, by boundary,
+/// with the generations it was walked at. A walk the stop ended is left out.
+#[allow(clippy::type_complexity)]
+fn speculate_moves(
+    slots: &[Slot<'_>],
+    settled: &[Option<(u32, u32)>],
+    stop: &SearchStop<'_>,
+) -> Vec<Option<((u32, u32), Option<Move>)>> {
+    let boundaries: Vec<usize> = (0..slots.len() - 1)
+        .filter(|&k| {
+            settled[k] != Some((slots[k].generation, slots[k + 1].generation))
+                && slots[k].code.trees().is_some()
+                && slots[k + 1].code.trees().is_some()
+        })
+        .collect();
+    let mut speculated: Vec<Option<((u32, u32), Option<Move>)>> =
+        (0..slots.len() - 1).map(|_| None).collect();
+    let tokens = boundaries
+        .iter()
+        .map(|&k| slots[k].tokens.len() + slots[k + 1].tokens.len())
+        .sum::<usize>();
+    let most_workers = most_workers(tokens, WALK_TOKENS_PER_WORKER);
+    if boundaries.len() < 2 || most_workers < 2 {
+        return speculated;
+    }
+    let walked = on_workers(boundaries.len(), most_workers, stop, |index, stop| {
+        let k = boundaries[index];
+        let (left, right) = (&slots[k], &slots[k + 1]);
+        let pair = Pair {
+            left: &left.tokens,
+            left_plain: &left.plain,
+            right: &right.tokens,
+            right_plain: &right.plain,
+            left_trees: left.code.trees()?,
+            right_trees: right.code.trees()?,
+        };
+        let found = cheaper_cut(&pair, stop);
+        if stop.reached() {
+            return None;
+        }
+        let found = match found {
+            Some((cut, left_bits, right_bits)) => {
+                Some(moved_pair(&pair, cut, left_bits, right_bits)?)
+            }
+            None => None,
+        };
+        Some(((left.generation, right.generation), found))
+    });
+    for (index, result) in walked.into_iter().enumerate() {
+        speculated[boundaries[index]] = result;
+    }
+    speculated
+}
+
+/// Each moved Huffman block re-planned on a worker, at the alignment the blocks give it if no re-plan is adopted, with whether its
+/// planning met a choice alignment could change.
+fn speculate_replans(
+    blocks: &[ParsedBlock],
+    slots: &[Slot<'_>],
+    options: &Options,
+    stop: &SearchStop<'_>,
+) -> Vec<Option<(u8, bool, PlannedBlock)>> {
+    let strict = options.strict;
+    let mut jobs = Vec::new();
+    let mut alignment = 0_u8;
+    for (index, (block, slot)) in blocks.iter().zip(slots).enumerate() {
+        let bits = if block.source_type == SourceBlockType::Stored {
+            match reusable_original_bits(block, alignment, strict) {
+                Some(original) => original.len,
+                None => stored_block_bits(alignment, block.plain.len()),
+            }
+        } else if Arc::ptr_eq(&slot.tokens, &block.tokens) {
+            match reusable_original_bits(block, alignment, strict) {
+                Some(original) => original.len,
+                None => return Vec::new(),
+            }
+        } else if matches!(slot.code, Code::Stored) {
+            stored_block_bits(alignment, slot.plain.len())
+        } else {
+            if slot.moved {
+                jobs.push((index, alignment));
+            }
+            match slot.overhead.checked_add(slot.payload) {
+                Some(bits) => bits,
+                None => return Vec::new(),
+            }
+        };
+        alignment = alignment_after(alignment, bits);
+    }
+    let mut speculated: Vec<Option<(u8, bool, PlannedBlock)>> =
+        (0..blocks.len()).map(|_| None).collect();
+    let tokens = jobs
+        .iter()
+        .map(|&(index, _)| slots[index].tokens.len())
+        .sum::<usize>();
+    let most_workers = most_workers(tokens, PLAN_TOKENS_PER_WORKER);
+    if jobs.len() < 2 || most_workers < 2 {
+        return speculated;
+    }
+    let planned = on_workers(jobs.len(), most_workers, stop, |job, stop| {
+        let (index, alignment) = jobs[job];
+        let slot = &slots[index];
+        let moved = ParsedBlock::from_tokens(
+            Arc::clone(&slot.tokens),
+            Arc::clone(&slot.plain),
+            Vec::new(),
+            blocks[index].source_type,
+        );
+        if stop.reached() {
+            return None;
+        }
+        super::block::clear_alignment_sensitive();
+        let plan = plan_block(&moved, alignment, options, stop);
+        if stop.reached() {
+            return None;
+        }
+        Some((alignment, super::block::alignment_sensitive(), plan))
+    });
+    for (job, result) in planned.into_iter().enumerate() {
+        speculated[jobs[job].0] = result;
+    }
+    speculated
+}
+
 /// Plan every block at its actual alignment. With `refit`, each block moved
 /// since it was last planned is re-planned and adopts a strictly cheaper plan;
 /// also returns whether any block did.
@@ -715,9 +895,14 @@ fn assemble(
     let strict = options.strict;
     let mut plans = Vec::new();
     plans.try_reserve_exact(blocks.len()).ok()?;
+    let mut speculated = if refit {
+        speculate_replans(blocks, slots, options, stop)
+    } else {
+        Vec::new()
+    };
     let mut alignment = 0_u8;
     let mut refitted = false;
-    for (block, slot) in blocks.iter().zip(slots.iter_mut()) {
+    for (index, (block, slot)) in blocks.iter().zip(slots.iter_mut()).enumerate() {
         let original = reusable_original_bits(block, alignment, strict);
         let (representation, bits) = if block.source_type == SourceBlockType::Stored {
             // Earlier savings can shift a stored block's padding.
@@ -734,7 +919,16 @@ fn assemble(
         } else {
             let current = slot.planned(block, alignment)?;
             let moved = std::mem::take(&mut slot.moved);
-            match (refit && moved).then(|| replan(block, slot, alignment, options, stop)) {
+            // A worker's re-plan is kept when planned at this alignment or
+            // when alignment could not change it.
+            let speculative = speculated.get_mut(index).and_then(Option::take);
+            let replanned = (refit && moved).then(|| match speculative {
+                Some((planned_at, sensitive, plan)) if planned_at == alignment || !sensitive => {
+                    (!stop.reached()).then_some(plan)
+                }
+                _ => replan(block, slot, alignment, options, stop),
+            });
+            match replanned {
                 Some(Some(replanned)) if replanned.bits < current.1 => {
                     slot.adopt(&replanned)?;
                     refitted = true;

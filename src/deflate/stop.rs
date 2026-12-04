@@ -169,6 +169,33 @@ impl<'a> RouteWindow<'a> {
     }
 }
 
+/// A [`SearchStop`] that worker threads can rebuild: every stop but a
+/// callback, whose closure stays on its own thread.
+#[derive(Clone, Copy)]
+pub(crate) enum SharedStop<'a> {
+    Deadline(&'a Deadline, bool),
+    Window(&'a Deadline, Option<Duration>),
+    Never,
+    Always,
+}
+
+impl<'a> SharedStop<'a> {
+    pub(crate) fn stop(self) -> SearchStop<'a> {
+        match self {
+            Self::Deadline(deadline, stop_at_soft_deadline) => SearchStop::Deadline {
+                deadline,
+                stop_at_soft_deadline,
+            },
+            Self::Window(deadline, stop_after) => SearchStop::Window {
+                deadline,
+                stop_after,
+            },
+            Self::Never => SearchStop::Never,
+            Self::Always => SearchStop::Always,
+        }
+    }
+}
+
 /// Stop policy passed through all planners: an enum rather than a generic
 /// closure, so each planner is compiled once and deadline checks stay direct
 /// calls.
@@ -183,7 +210,9 @@ pub(crate) enum SearchStop<'a> {
     },
     Never,
     Always,
-    Callback(&'a mut dyn FnMut() -> bool),
+    /// A closure checked on this thread, and the stop it checks, if any, for
+    /// workers to check without it.
+    Callback(&'a mut dyn FnMut() -> bool, Option<SharedStop<'a>>),
 }
 
 impl<'a> SearchStop<'a> {
@@ -191,12 +220,39 @@ impl<'a> SearchStop<'a> {
         Self::Never
     }
 
+    /// A description another thread can rebuild, unless the stop
+    /// is a callback.
+    pub(crate) fn share(&self) -> Option<SharedStop<'a>> {
+        match self {
+            Self::Deadline {
+                deadline,
+                stop_at_soft_deadline,
+            } => Some(SharedStop::Deadline(deadline, *stop_at_soft_deadline)),
+            Self::Window {
+                deadline,
+                stop_after,
+            } => Some(SharedStop::Window(deadline, *stop_after)),
+            Self::Never => Some(SharedStop::Never),
+            Self::Always => Some(SharedStop::Always),
+            Self::Callback(_, shared) => *shared,
+        }
+    }
+
     pub(crate) fn always() -> Self {
         Self::Always
     }
 
     pub(crate) fn callback(callback: &'a mut dyn FnMut() -> bool) -> Self {
-        Self::Callback(callback)
+        Self::Callback(callback, None)
+    }
+
+    /// A callback that reports progress and stops when `shared` does: workers
+    /// check `shared` without the reports.
+    pub(crate) fn monitored(
+        callback: &'a mut dyn FnMut() -> bool,
+        shared: Option<SharedStop<'a>>,
+    ) -> Self {
+        Self::Callback(callback, shared)
     }
 
     /// Whether a started route may use its stream's grace period for one small,
@@ -215,7 +271,7 @@ impl<'a> SearchStop<'a> {
                     && deadline.state.load(Ordering::Relaxed) & DEADLINE_ROUTES_CANCELED == 0
             }
             Self::Always => true,
-            Self::Deadline { .. } | Self::Window { .. } | Self::Never | Self::Callback(_) => false,
+            Self::Deadline { .. } | Self::Window { .. } | Self::Never | Self::Callback(..) => false,
         }
     }
 
@@ -243,7 +299,7 @@ impl<'a> SearchStop<'a> {
             }
             Self::Never => false,
             Self::Always => true,
-            Self::Callback(callback) => callback(),
+            Self::Callback(callback, _) => callback(),
         }
     }
 }

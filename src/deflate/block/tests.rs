@@ -506,3 +506,30 @@ fn reached_stops_neither_use_nor_fill_stored_block_plans() {
     );
     release_thread_block_plans();
 }
+
+#[test]
+fn a_plan_stored_from_another_thread_answers_for_its_block() {
+    // On a fresh thread, so no other test's plans are in its store.
+    std::thread::spawn(|| {
+        let block = literal_block(b"a plan made on a worker, stored on the caller");
+        let options = Options::default();
+        assert!(stored_block_plan(&block, &options).is_none());
+        let plan = plan_reusable_block_unstored(&block, &options);
+        store_block_plan(&block, &options, &plan);
+
+        let stored = stored_block_plan(&block, &options).expect("a stored plan");
+        assert_eq!(stored.bits, plan.bits);
+        assert_eq!(
+            std::mem::discriminant(&stored.representation),
+            std::mem::discriminant(&plan.representation)
+        );
+        let planned = plan_reusable_block(&block, &options, &mut SearchStop::never());
+        assert_eq!(planned.bits, plan.bits);
+        assert!(
+            stored_block_plan(&literal_block(b"another block"), &options).is_none(),
+            "a plan answers only for its own key"
+        );
+    })
+    .join()
+    .expect("the test thread");
+}

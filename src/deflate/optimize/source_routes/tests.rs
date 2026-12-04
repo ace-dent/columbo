@@ -108,3 +108,59 @@ fn no_split_replay_requires_a_new_parent_state() {
     candidate.data.copy_from_slice(&compressed);
     assert!(!candidate_exposes_new_parent(&candidate, source));
 }
+
+fn literal_source_block(bytes: &[u8], source_type: SourceBlockType) -> ParsedBlock {
+    let tokens: Vec<Token> = bytes.iter().copied().map(Token::Literal).collect();
+    let (literal_frequencies, distance_frequencies) =
+        crate::deflate::model::count_frequencies(&tokens);
+    ParsedBlock {
+        tokens: tokens.into(),
+        plain: bytes.to_vec().into(),
+        literal_frequencies,
+        distance_frequencies,
+        original_literal_lengths: None,
+        original_distance_lengths: None,
+        original_dynamic: None,
+        original: None,
+        source_splits: Vec::new(),
+        source_type,
+    }
+}
+
+#[test]
+fn source_family_workers_plan_blocks_as_the_walk_would() {
+    let text = b"the cat sat on the mat; the cat sat on the hat; the bat sat on the cat".repeat(4);
+    let distinct: Vec<u8> = (0..=255).collect();
+    let blocks = [
+        literal_source_block(&text, SourceBlockType::Dynamic),
+        literal_source_block(b"", SourceBlockType::Fixed),
+        literal_source_block(&distinct, SourceBlockType::Stored),
+        literal_source_block(&text[..90], SourceBlockType::Fixed),
+    ];
+    let alignments = [3, 0, 5, 1];
+    let options = Options::default();
+    let planned =
+        plan_source_family_on_workers(&blocks, &alignments, 2, &options, &SearchStop::never());
+
+    assert_eq!(planned.len(), blocks.len());
+    assert!(planned[1].is_none(), "an empty block is left to the walk");
+    for index in [0, 2, 3] {
+        let (plan, alignment, _) = planned[index].as_ref().expect("a worker plan");
+        assert_eq!(*alignment, alignments[index]);
+        let expected = plan_source_family_block(
+            &blocks[index],
+            alignments[index],
+            &options,
+            &mut SearchStop::never(),
+        );
+        assert!(crate::deflate::block::same_plans(
+            std::slice::from_ref(plan),
+            std::slice::from_ref(&expected),
+        ));
+    }
+    let (_, _, sensitive) = planned[2].as_ref().expect("a worker plan");
+    assert!(
+        *sensitive,
+        "distinct bytes are cheapest stored, whose padding depends on alignment"
+    );
+}

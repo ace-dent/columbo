@@ -28,6 +28,7 @@ use crate::deflate::stop::SearchStop;
 use crate::progress::RouteProgress;
 use crate::Options;
 
+use super::pool::{speculated_or, Speculation};
 use super::source_split::{plan_source_with_splits, DeferredSplits};
 use super::{
     append_output_plans, is_fixed_plan, total_bits, try_merge_parsed_blocks, AdjacentMergeSearch,
@@ -62,6 +63,57 @@ pub(super) fn sequential_plan_with_compact_policy(
     )
 }
 
+/// [`sequential_plan_with_compact_policy`] taking each source block's plans
+/// from `speculation` where its rule allows (prototype).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn sequential_plan_speculated(
+    blocks: &[ParsedBlock],
+    start_alignment: u8,
+    options: &Options,
+    merge_search: AdjacentMergeSearch,
+    integrated_compact_proven: bool,
+    plan_cache: &mut CanonicalPlanCache,
+    stop: &mut SearchStop<'_>,
+    progress: Option<&RouteProgress>,
+    speculation: Option<&mut Speculation>,
+) -> Option<Vec<PlannedBlock>> {
+    sequential_plan_with_source_search_speculated(
+        blocks,
+        start_alignment,
+        options,
+        merge_search,
+        SourceBlockSearch::Full {
+            integrated_compact_proven,
+        },
+        plan_cache,
+        stop,
+        progress,
+        speculation,
+    )
+}
+
+/// One block's full per-source search, as a Default walk makes it.
+pub(super) fn plan_source_full(
+    block: &ParsedBlock,
+    alignment: u8,
+    options: &Options,
+    integrated_compact_proven: bool,
+    plan_cache: &mut CanonicalPlanCache,
+    stop: &mut SearchStop<'_>,
+) -> Vec<PlannedBlock> {
+    plan_source_with_search(
+        block,
+        alignment,
+        options,
+        SourceBlockSearch::Full {
+            integrated_compact_proven,
+        },
+        plan_cache,
+        None,
+        stop,
+    )
+}
+
 /// Walk the blocks in order. A Max walk with full per-source search over two
 /// or more blocks walks twice: the first walk gives every block its
 /// whole-block search and its first split refinements, and the second resumes
@@ -79,13 +131,38 @@ pub(super) fn sequential_plan_with_source_search(
     stop: &mut SearchStop<'_>,
     progress: Option<&RouteProgress>,
 ) -> Option<Vec<PlannedBlock>> {
+    sequential_plan_with_source_search_speculated(
+        blocks,
+        start_alignment,
+        options,
+        merge_search,
+        source_search,
+        plan_cache,
+        stop,
+        progress,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sequential_plan_with_source_search_speculated(
+    blocks: &[ParsedBlock],
+    start_alignment: u8,
+    options: &Options,
+    merge_search: AdjacentMergeSearch,
+    source_search: SourceBlockSearch,
+    plan_cache: &mut CanonicalPlanCache,
+    stop: &mut SearchStop<'_>,
+    progress: Option<&RouteProgress>,
+    mut speculation: Option<&mut Speculation>,
+) -> Option<Vec<PlannedBlock>> {
     let defers = options.exhaustive
         && blocks.len() >= 2
         && matches!(source_search, SourceBlockSearch::Full { .. });
     let mut deferred = DeferredSplits::default();
     let mut best: Option<Vec<PlannedBlock>> = None;
     loop {
-        let walked = walk_source_blocks(
+        let walked = walk_source_blocks_speculated(
             blocks,
             start_alignment,
             options,
@@ -95,6 +172,7 @@ pub(super) fn sequential_plan_with_source_search(
             defers.then_some(&mut deferred),
             stop,
             progress,
+            speculation.take(),
         );
         let Some(first) = best.take() else {
             let first = walked?;
@@ -112,9 +190,36 @@ pub(super) fn sequential_plan_with_source_search(
     }
 }
 
-#[inline(never)]
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn walk_source_blocks(
+    blocks: &[ParsedBlock],
+    start_alignment: u8,
+    options: &Options,
+    merge_search: AdjacentMergeSearch,
+    source_search: SourceBlockSearch,
+    plan_cache: &mut CanonicalPlanCache,
+    deferred: Option<&mut DeferredSplits>,
+    stop: &mut SearchStop<'_>,
+    progress: Option<&RouteProgress>,
+) -> Option<Vec<PlannedBlock>> {
+    walk_source_blocks_speculated(
+        blocks,
+        start_alignment,
+        options,
+        merge_search,
+        source_search,
+        plan_cache,
+        deferred,
+        stop,
+        progress,
+        None,
+    )
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn walk_source_blocks_speculated(
     blocks: &[ParsedBlock],
     start_alignment: u8,
     options: &Options,
@@ -124,10 +229,14 @@ fn walk_source_blocks(
     mut deferred: Option<&mut DeferredSplits>,
     stop: &mut SearchStop<'_>,
     progress: Option<&RouteProgress>,
+    mut speculation: Option<&mut Speculation>,
 ) -> Option<Vec<PlannedBlock>> {
     let Some((first, rest)) = blocks.split_first() else {
         return Some(Vec::new());
     };
+    // The source index of the pending block while it is one, for the plans
+    // workers made ahead.
+    let mut pending_index = Some(0);
     let mut output = Vec::<PlannedBlock>::new();
     output.try_reserve_exact(blocks.len()).ok()?;
     let mut output_bits = 0_u64;
@@ -143,15 +252,17 @@ fn walk_source_blocks(
         }
         let pending_plans = match pending_cache.take() {
             Some((cached_alignment, plans)) if cached_alignment == alignment => plans,
-            _ => plan_source_with_search(
-                pending_block,
-                alignment,
-                options,
-                source_search,
-                plan_cache,
-                deferred.as_deref_mut(),
-                stop,
-            ),
+            _ => speculated_or(speculation.as_deref_mut(), pending_index, alignment, || {
+                plan_source_with_search(
+                    pending_block,
+                    alignment,
+                    options,
+                    source_search,
+                    plan_cache,
+                    deferred.as_deref_mut(),
+                    stop,
+                )
+            }),
         };
         let pending_bits = total_bits(&pending_plans);
         let current_alignment = alignment_after(alignment, pending_bits);
@@ -159,14 +270,21 @@ fn walk_source_blocks(
             progress.item(index + 2, current.tokens.len());
             progress.activity("Columbo token and split search");
         }
-        let current_plans = plan_source_with_search(
-            current,
+        let current_plans = speculated_or(
+            speculation.as_deref_mut(),
+            Some(index + 1),
             current_alignment,
-            options,
-            source_search,
-            plan_cache,
-            deferred.as_deref_mut(),
-            stop,
+            || {
+                plan_source_with_search(
+                    current,
+                    current_alignment,
+                    options,
+                    source_search,
+                    plan_cache,
+                    deferred.as_deref_mut(),
+                    stop,
+                )
+            },
         );
         let separate_bits = pending_bits + total_bits(&current_plans);
 
@@ -263,10 +381,12 @@ fn walk_source_blocks(
                 merged.replace_tokens(winner[0].tokens.clone());
             }
             pending = PendingBlock::Owned(merged);
+            pending_index = None;
             pending_cache = Some((alignment, winner));
         } else {
             append_output_plans(&mut output, &mut output_bits, pending_plans)?;
             pending = PendingBlock::Borrowed(current);
+            pending_index = Some(index + 1);
             pending_cache = Some((current_alignment, current_plans));
         }
     }
@@ -278,15 +398,17 @@ fn walk_source_blocks(
     }
     let pending_plans = match pending_cache {
         Some((cached_alignment, plans)) if cached_alignment == alignment => plans,
-        _ => plan_source_with_search(
-            pending.as_block(),
-            alignment,
-            options,
-            source_search,
-            plan_cache,
-            deferred,
-            stop,
-        ),
+        _ => speculated_or(speculation, pending_index, alignment, || {
+            plan_source_with_search(
+                pending.as_block(),
+                alignment,
+                options,
+                source_search,
+                plan_cache,
+                deferred,
+                stop,
+            )
+        }),
     };
     append_output_plans(&mut output, &mut output_bits, pending_plans)?;
     Some(output)

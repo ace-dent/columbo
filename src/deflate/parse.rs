@@ -24,6 +24,12 @@ use super::model::{
     RFC_DISTANCE_CODE_COUNT, TOKEN_CHARGE_BYTES, USABLE_DISTANCE_CODE_COUNT,
 };
 
+mod parallel;
+
+pub(crate) use parallel::{
+    limited_runs, parse_stream_sharing_parallel, same_parsed_stream, Parallel,
+};
+
 struct BlockPayload {
     tokens: Arc<Vec<Token>>,
     plain: Arc<Vec<u8>>,
@@ -73,6 +79,13 @@ impl ModelLimits {
     const STREAM: Self = Self {
         base: BASE_PARSED_MODEL_BYTES,
         scaled: MAX_PARSED_MODEL_BYTES,
+    };
+
+    /// No limit, for a run of a parse on workers, whose limit is replayed in
+    /// order afterwards.
+    const UNLIMITED: Self = Self {
+        base: usize::MAX,
+        scaled: usize::MAX,
     };
 
     /// Model bytes left for tokens and decoded data once `block_count`

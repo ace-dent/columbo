@@ -40,7 +40,7 @@ never skips validation or produces partial output.
 | Module | Responsibility |
 | --- | --- |
 | `bitstream` | Read and write least-significant-bit-first Deflate fields. |
-| `parse`, `model` | Validate the stream and retain decoded bytes, source symbols, and block metadata. |
+| `parse`, `model` | Validate the stream and retain decoded bytes, source symbols, and block metadata. `parse/parallel` validates a stream Columbo emitted in runs of blocks on worker threads. |
 | `huffman` | Construct length-limited code lengths, canonical codes, and decoding tables. |
 | `header` | Construct dynamic headers and count header and payload bits. The parent runs the header search; `plan_cache` reuses completed header plans per route and per thread, `code_length_tree` builds and caches code-length codes, `rle_seeds`, `rle_rewrite`, and `shortest_rle` seed, rewrite, and spell code-length runs, `payload_trees` and `length_adjustments` build and adjust data trees, `balanced_tree` finds D3 and M4 moves, `deft4j` builds M1's headers, and `terminal` holds R1b, R2, and R3. Max code-length searches are `tree` (R7), `rotate` (R8), `coupled` (R9), `response` (R10), and `response/exchange` (R11); `swap_costs` keeps the header costs of greedy length-swap trials per thread. |
 | `block` | Price and emit original, stored, fixed, or dynamic block representations, with a route-local plan cache and completed plans reused per thread. |
@@ -50,7 +50,7 @@ never skips validation or produces partial output.
 | `chained` | Chain the block and header plan caches' entries by fingerprint. |
 | `budget` | Hold the work and exact-price allowances that terminal searches share. |
 | `search` | Change token spelling within existing matches. The parent runs the per-block token search and block floor; `same_distance` normalizes same-distance match runs, `proven_submatch` resegments matches into proven submatches (D1, D2) with Max's compositions in `proven_submatch/composition`, `short_bands` prices cumulative short-length bands, `deft4j_prune` holds the deft4j tree floor and D4's length-family chain, `match_groups` holds Max's match groups, and `terminal` replays terminal tokens (R17). |
-| `stream` | Plan block merges, splits, and boundary changes. The parent holds the planner's entry points and shared floors; `grouping` builds greedy, bounded, and collected layouts, `sequential_walk` walks source blocks with adjacent merges, `source_split` and `adaptive_split` split source blocks, `entropy_scout` proposes entropy-state cuts, `boundary_graph` runs the source-aligned floor and the global boundary graph, `selected_plan` reseats and cleans up a selected plan, `compact_split` is the compact split floor (M10c, M10d), and `routes` holds the whole-stream routes (M2, D1, D2, M11, and the terminal merge). `alphabet` finds alphabet-support cuts (R6), `entropy_cut` cuts blocks where their symbol statistics change (R15), and `merge` merges neighbors after the finish (R16) and at the boundaries of joined streams. |
+| `stream` | Plan block merges, splits, and boundary changes. The parent holds the planner's entry points and shared floors; `grouping` builds greedy, bounded, and collected layouts, `sequential_walk` walks source blocks with adjacent merges, `source_split` and `adaptive_split` split source blocks, `entropy_scout` proposes entropy-state cuts, `boundary_graph` runs the source-aligned floor and the global boundary graph, `selected_plan` reseats and cleans up a selected plan, `compact_split` is the compact split floor (M10c, M10d), and `routes` holds the whole-stream routes (M2, D1, D2, M11, and the terminal merge). `alphabet` finds alphabet-support cuts (R6), `entropy_cut` cuts blocks where their symbol statistics change (R15), and `merge` merges neighbors after the finish (R16) and at the boundaries of joined streams. `pool` runs the Normal route's workers, which plan source blocks, boundary-graph edges, and source-aligned floor ranges ahead of the in-order walks. |
 | `source_recode` | Run the deft4j-derived source-order recoding and merge route. |
 | `restore` | Restore original match choices after other routes settle (R1), and the certified re-spelling under other prices that R22 uses. |
 | `joint` | Search payload code lengths and header run-length encoding together under one code-length code (R4), and under code-length codes proposed from the parent's run-length counts (R21). |
@@ -58,13 +58,26 @@ never skips validation or produces partial output.
 | `slide` | Slide block boundaries under the transmitted Huffman trees (R1c). |
 | `distance_band` | Collapse a block's distance alphabet to a kept set of distance symbols (R13). |
 | `stop` | Apply shared deadlines, grace periods, and cooperative cancellation. |
-| `optimize` | Build, schedule, and compare complete candidates, as described above. `schedule` runs the phases, `gates` holds the route gates, `default_floor` builds the complete Default floor, `bounded` runs the bounded phase, `source_routes` builds M1, M2, D4, and source max, `compact_split` holds M10c and M10d, `proven_feedback` holds D1, D2, and M3, `tree_floor` holds the terminal tree floors, and `terminal` runs the terminal sweep (R1 to R17), with `terminal/memo` keeping Max's record of the R6–R11, R21 and R22 block searches that found nothing, and `terminal/restoration` holding R22. |
+| `workers` | Run a planning call's independent pieces on scoped worker threads, start no more pool workers than the cores the ZIP, GZIP, and PNG workers leave, and check worker results in tests and `verify-parallel` builds. |
+| `optimize` | Build, schedule, and compare complete candidates, as described above. `schedule` runs the phases, `gates` holds the route gates, `default_floor` builds the complete Default floor, `bounded` runs the bounded phase, `source_routes` builds M1, M2, D4, and source max, `compact_split` holds M10c and M10d, `proven_feedback` holds D1, D2, and M3, `tree_floor` holds the terminal tree floors, `parallel_emit` emits a stream in runs of blocks on worker threads, and `terminal` runs the terminal sweep (R1 to R17), with `terminal/memo` keeping Max's record of the R6–R11, R21 and R22 block searches that found nothing, and `terminal/restoration` holding R22. |
 
 The engine never discovers new LZ77 matches. Keep source-proof checks, fallible
 allocation, work limits, exact candidate pricing, and tie order visible when
 changing a search. Similar routes can differ in these policies by design;
 [routes and methods](routes-and-methods.md) describes each route and its
 provenance.
+
+Worker threads never change the output. Where a planning call's steps take
+independent pieces, such as blocks, block pairs, or range edges, workers make
+them ahead, and the in-order step keeps a worker's result only where it would
+have made the same one: at the same alignment, or where no choice depended on
+alignment. Workers check a callback stop only through the stop it carries for
+them; without one, its steps run in order. Unit tests take every such step to
+workers whatever its size and repeat the in-order work for each result kept,
+panicking on a difference; a release build with `--features verify-parallel`
+does the same and reports each difference on standard error as
+`parallel mismatch at …`, for checking a corpus
+([parallel Default finishing](research/parallel-default-finish.md)).
 
 Each standard-library sort with a new element type or comparator compiles
 another 3–14 KB. Off the hot paths, sort through `src/sort.rs`:

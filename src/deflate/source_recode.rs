@@ -1164,6 +1164,7 @@ fn plan_source_block_once(
     };
 
     if block.source_type != SourceBlockType::Stored {
+        super::block::note_stored_choice(block.plain.len(), best.plan.bits, None);
         let bits = stored_block_bits(alignment, block.plain.len());
         if bits < best.plan.bits {
             best.plan = PlannedBlock {
@@ -1405,7 +1406,10 @@ fn representation_bits(
 ) -> Option<u64> {
     match representation {
         Representation::Original(original) => Some(original.len),
-        Representation::Stored => Some(stored_block_bits(alignment, block.plain.len())),
+        Representation::Stored => {
+            super::block::note_alignment_dependent();
+            Some(stored_block_bits(alignment, block.plain.len()))
+        }
         Representation::Fixed => fixed_block_bits(&block.tokens),
         Representation::Dynamic(dynamic) => Some(dynamic.bits),
     }

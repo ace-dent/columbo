@@ -32,10 +32,13 @@ fn encoded_price(
 ) -> Option<(Representation, u64)> {
     match reusable_original_bits(block, alignment, strict) {
         Some(original) => Some((Representation::Original(original), original.len)),
-        None if block.source_type == SourceBlockType::Stored => Some((
-            Representation::Stored,
-            stored_block_bits(alignment, block.plain.len()),
-        )),
+        None if block.source_type == SourceBlockType::Stored => {
+            super::super::block::note_alignment_dependent();
+            Some((
+                Representation::Stored,
+                stored_block_bits(alignment, block.plain.len()),
+            ))
+        }
         None => None,
     }
 }
@@ -199,6 +202,7 @@ fn plan_terminal_merges_with_work(
 fn group_bits(group: &Pending, alignment: u8, strict: bool) -> Option<u64> {
     match &group.plan {
         Some((Representation::Stored, _)) => {
+            super::super::block::note_alignment_dependent();
             Some(stored_block_bits(alignment, group.block.plain.len()))
         }
         _ => pending_bits(group, alignment, strict),
@@ -284,6 +288,7 @@ pub(crate) fn plan_boundary_merges(
     for (mut group, _) in groups {
         let alignment = (bits % 8) as u8;
         if let Some((Representation::Stored, stored_bits)) = &mut group.plan {
+            super::super::block::note_alignment_dependent();
             *stored_bits = stored_block_bits(alignment, group.block.plain.len());
         }
         let plan = finish(group, alignment, strict)?;
