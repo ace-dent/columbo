@@ -65,6 +65,5 @@ fn a_monitored_callback_shares_the_stop_it_checks() {
     let worker = monitored.share().expect("workers check the deadline");
     assert!(worker.stop().reached());
     assert!(monitored.reached());
-    drop(monitored);
     assert_eq!(checks, 1, "only this thread's checks report");
 }

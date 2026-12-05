@@ -51,6 +51,10 @@ pub(crate) fn run() -> std::result::Result<(), u8> {
             return Err(2);
         }
     };
+    // Set before any work starts: the limit holds for the whole process.
+    if let Some(threads) = command.threads {
+        crate::deflate::workers::limit_cores(threads);
+    }
 
     execute(command)
 }

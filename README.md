@@ -40,6 +40,7 @@ The format of each input is detected automatically, and several inputs are proce
 | `--strict <n>` | `1` (default) emits conservative Deflate streams that older decoders accept. `0` permits a few more compact encodings that [some decoders reject](docs/routes-and-methods.md#strict-and-relaxed-output); it also builds the strict result and keeps the smaller, so it takes up to twice as long. |
 | `--strip` | Remove metadata, credentials, signatures, and extraneous data such as trailing bytes, and merge concatenated GZIP members. |
 | `--raw` | Treat the input as a headerless RFC 1951 Deflate stream instead of detecting its format. |
+| `--threads <n>` | Use at most `n` CPU cores; by default Columbo uses them all. Fewer cores make Default slower but never change its output. Max still runs some searches side by side, and with fewer cores it gets less done before `--timeout`. |
 | `-v`, `--verbose` | Show a report for each stream: search timings, bit gains, and final block choices. |
 | `-h`, `--help` | Show command-line help. |
 

@@ -13,6 +13,14 @@ fn a_pool_takes_only_the_cores_container_workers_leave() {
 }
 
 #[test]
+fn the_thread_limit_caps_a_count_only_when_set() {
+    assert_eq!(capped(8, 0), 8, "no limit");
+    assert_eq!(capped(8, 2), 2);
+    assert_eq!(capped(2, 8), 2, "never more than the count");
+    assert_eq!(capped(8, 1), 1);
+}
+
+#[test]
 fn a_container_worker_is_counted_while_it_runs() {
     static COUNT: AtomicUsize = AtomicUsize::new(0);
     let first = busy_in(&COUNT);

@@ -220,7 +220,7 @@ pub(super) fn optimize_preflight(
 /// Whether the complete Default APNG pass may run beside Max. It holds its own
 /// stream models, so the parallel image-work limits apply.
 fn parallel_apng_file_floor_is_bounded(parsed: &ParsedPng<'_>) -> Result<bool> {
-    if thread::available_parallelism().map_or(true, |parallelism| parallelism.get() < 2) {
+    if crate::deflate::workers::cores() < 2 {
         return Ok(false);
     }
     let total_compressed = parsed
@@ -1009,8 +1009,7 @@ fn optimize_image_streams(
     let parallel_multi_image = !single_image
         && !budget.deadline.remaining().is_zero()
         && parallel_multi_image_is_bounded(total_weight, total_decoded_size)
-        && (options.exhaustive
-            || thread::available_parallelism().is_ok_and(|cpus| cpus.get() >= 2));
+        && (options.exhaustive || crate::deflate::workers::cores() >= 2);
     let mut results = if parallel_multi_image {
         // Default gives each job the serial schedule's size-weighted timeout,
         // so running in parallel does not change its search.
@@ -1368,11 +1367,9 @@ fn optimize_image_jobs_parallel(
     deadline: &SearchDeadline,
 ) -> Result<Vec<(ImageJob, zlib::StreamOptimization)>> {
     let worker_limit = if options.exhaustive {
-        PARALLEL_MAX_IMAGE_WORKERS
+        crate::deflate::workers::within_limit(PARALLEL_MAX_IMAGE_WORKERS)
     } else {
-        thread::available_parallelism()
-            .map_or(1, |cpus| cpus.get())
-            .min(PARALLEL_MAX_IMAGE_WORKERS)
+        crate::deflate::workers::cores().min(PARALLEL_MAX_IMAGE_WORKERS)
     };
     let worker_count = jobs.len().min(worker_limit);
     let jobs_per_worker = jobs.len() / worker_count;

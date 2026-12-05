@@ -12,7 +12,8 @@
 //!
 //! A ZIP or GZIP member worker and a PNG image worker count themselves for as
 //! long as they run ([`busy`]); a pool started inside them takes no more
-//! workers than the cores they leave ([`workers`]). Max's routes, Default's
+//! workers than the cores they leave ([`workers`]). `--threads` caps the cores
+//! counted ([`limit_cores`]) and the container workers ([`within_limit`]). Max's routes, Default's
 //! rerun and fixed point beside Max, and the pools' own workers are not
 //! counted: on one stream they keep few cores busy, and counting them, or
 //! holding a pool's cores while its workers waited, slowed the Default work
@@ -25,6 +26,7 @@
 //! that a corpus run can count them.
 
 use std::marker::PhantomData;
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -39,6 +41,29 @@ const MOST_WORKERS: usize = 8;
 
 /// Container workers at work.
 static BUSY: AtomicUsize = AtomicUsize::new(0);
+
+/// The most cores this process uses, from `--threads`; zero for all.
+static CORE_LIMIT: AtomicUsize = AtomicUsize::new(0);
+
+/// Use at most `limit` cores for the rest of the process (`--threads`).
+pub(crate) fn limit_cores(limit: NonZeroUsize) {
+    CORE_LIMIT.store(limit.get(), Ordering::Relaxed);
+}
+
+/// `count`, at most the `--threads` limit: the container workers that start
+/// their own count whatever the cores.
+pub(crate) fn within_limit(count: usize) -> usize {
+    capped(count, CORE_LIMIT.load(Ordering::Relaxed))
+}
+
+/// `count`, at most `limit` unless it is zero.
+fn capped(count: usize, limit: usize) -> usize {
+    if limit == 0 {
+        count
+    } else {
+        count.min(limit)
+    }
+}
 
 /// A container worker counted at work until dropped.
 #[must_use]
@@ -78,9 +103,10 @@ pub(crate) fn workers(wanted: usize) -> usize {
     grant(wanted, BUSY.load(Ordering::Relaxed), cores())
 }
 
-/// The cores this process may use.
+/// The cores this process may use: the system's, at most the `--threads`
+/// limit.
 pub(crate) fn cores() -> usize {
-    std::thread::available_parallelism().map_or(1, |n| n.get())
+    within_limit(std::thread::available_parallelism().map_or(1, |n| n.get()))
 }
 
 /// The workers granted for `wanted` with `busy` container workers at work.

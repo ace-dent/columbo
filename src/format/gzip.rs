@@ -668,8 +668,7 @@ fn default_member_lanes(
     if !decoded.is_some_and(|decoded| decoded <= PARALLEL_MEMBERS_DECODED) {
         return 1;
     }
-    thread::available_parallelism()
-        .map_or(1, |cpus| cpus.get())
+    crate::deflate::workers::cores()
         .min(PARALLEL_MEMBER_WORKERS)
         .min(members.len())
 }

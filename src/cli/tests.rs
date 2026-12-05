@@ -19,6 +19,7 @@ fn dry_run_optimizes_without_creating_an_output() {
         options: Options::default(),
         inputs: vec![input.clone()],
         stdin: false,
+        threads: None,
         destination: Destination::DryRun,
     })
     .unwrap();
@@ -47,6 +48,7 @@ fn batch_continues_sequentially_after_a_file_error() {
         options: Options::default(),
         inputs: vec![missing, valid.clone()],
         stdin: false,
+        threads: None,
         destination: Destination::InPlace,
     });
 
@@ -68,6 +70,7 @@ fn batch_dry_run_leaves_every_input_unchanged() {
         options: Options::default(),
         inputs: vec![first.clone(), second.clone()],
         stdin: false,
+        threads: None,
         destination: Destination::DryRun,
     })
     .unwrap();
@@ -93,6 +96,7 @@ fn no_gain_in_place_preserves_the_original_directory_entry() {
         options: Options::default(),
         inputs: vec![input.clone()],
         stdin: false,
+        threads: None,
         destination: Destination::InPlace,
     })
     .unwrap();
@@ -116,6 +120,7 @@ fn no_gain_preserves_an_existing_explicit_output() {
         options: Options::default(),
         inputs: vec![input],
         stdin: false,
+        threads: None,
         destination: Destination::Explicit(output.clone()),
     })
     .unwrap();
@@ -136,6 +141,7 @@ fn no_gain_creates_a_missing_explicit_output_from_the_original() {
         options: Options::default(),
         inputs: vec![input],
         stdin: false,
+        threads: None,
         destination: Destination::Explicit(output.clone()),
     })
     .unwrap();
@@ -160,6 +166,7 @@ fn no_gain_does_not_write_a_zlib_header_only_change() {
         options: Options::default(),
         inputs: vec![input],
         stdin: false,
+        threads: None,
         destination: Destination::Explicit(output.clone()),
     })
     .unwrap();
@@ -186,6 +193,7 @@ fn equal_byte_output_with_a_one_bit_gain_replaces_in_place() {
         options: Options::default(),
         inputs: vec![input.clone()],
         stdin: false,
+        threads: None,
         destination: Destination::InPlace,
     })
     .unwrap();
@@ -206,6 +214,7 @@ fn equal_byte_tiny_zip_normalization_replaces_in_place() {
         options: Options::default(),
         inputs: vec![input.clone()],
         stdin: false,
+        threads: None,
         destination: Destination::InPlace,
     })
     .unwrap();
@@ -238,6 +247,7 @@ fn padding_only_rewrite_without_a_meaningful_saving_does_not_replace_in_place() 
         options: Options::default(),
         inputs: vec![input.clone()],
         stdin: false,
+        threads: None,
         destination: Destination::InPlace,
     })
     .unwrap();
@@ -260,6 +270,7 @@ fn strip_writes_padding_cleanup_even_without_a_size_or_bit_saving() {
         },
         inputs: vec![input.clone()],
         stdin: false,
+        threads: None,
         destination: Destination::InPlace,
     })
     .unwrap();
@@ -307,6 +318,7 @@ fn strip_only_size_savings_write_in_place_and_explicit_outputs() {
                 options: options.clone(),
                 inputs: vec![input.clone()],
                 stdin: false,
+                threads: None,
                 destination: if in_place {
                     Destination::InPlace
                 } else {
@@ -358,6 +370,7 @@ fn repeat_writes_the_repeated_result_in_place_and_to_an_explicit_output() {
             options: options.clone(),
             inputs: vec![input.clone()],
             stdin: false,
+            threads: None,
             destination,
         })
         .unwrap();

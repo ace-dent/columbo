@@ -74,6 +74,43 @@ fn strict_mode_defaults_on_and_accepts_only_zero_or_one() {
 }
 
 #[test]
+fn threads_default_to_all_and_accept_only_positive_whole_numbers() {
+    assert_eq!(parsed_command(["in"]).threads, None);
+    assert_eq!(
+        parsed_command(["--threads", "4", "in"]).threads,
+        NonZeroUsize::new(4)
+    );
+    assert_eq!(
+        parsed_command(["--threads=1", "in"]).threads,
+        NonZeroUsize::new(1)
+    );
+    assert_eq!(
+        parsed_command(["--threads", "99999999999999999999999", "in"]).threads,
+        NonZeroUsize::new(usize::MAX),
+        "a count past usize means every core"
+    );
+
+    for arguments in [
+        vec!["--threads", "0", "in"],
+        vec!["--threads", "-1", "in"],
+        vec!["--threads", "+2", "in"],
+        vec!["--threads", "1.5", "in"],
+        vec!["--threads", " 2", "in"],
+        vec!["--threads=", "in"],
+        vec!["--threads"],
+    ] {
+        let error = match parse_args(arguments.into_iter().map(OsString::from)) {
+            Err(error) => error,
+            Ok(_) => panic!("invalid thread count should fail"),
+        };
+        assert_eq!(
+            error.message.as_deref(),
+            Some("--threads requires a positive whole number")
+        );
+    }
+}
+
+#[test]
 fn verbose_flags_enable_progress_reporting() {
     assert!(!parsed_options(["in"]).verbose);
     assert!(parsed_options(["-v", "in"]).verbose);

@@ -281,7 +281,7 @@ fn optimize_max_run(
 /// time, on a few cores; a file of many frames or members keeps every core
 /// busy, and runs its Default passes after Max instead.
 fn default_rerun_may_run_beside_max(input: &[u8], detected: Format, options: &Options) -> bool {
-    if thread::available_parallelism().map_or(true, |cpus| cpus.get() < 2) {
+    if crate::deflate::workers::cores() < 2 {
         return false;
     }
     match detected {

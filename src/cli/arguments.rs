@@ -5,6 +5,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -23,6 +24,8 @@ pub(super) struct Command {
     pub(super) inputs: Vec<PathBuf>,
     pub(super) stdin: bool,
     pub(super) destination: Destination,
+    /// The most cores to use (`--threads`); all when `None`.
+    pub(super) threads: Option<NonZeroUsize>,
 }
 
 pub(super) enum Destination {
@@ -90,6 +93,7 @@ pub(super) fn parse_args(
     let mut output = None;
     let mut stdin = false;
     let mut stdout = false;
+    let mut threads = None;
     let mut positional = Vec::new();
     let mut parse_options = true;
     let mut index = 0_usize;
@@ -140,6 +144,15 @@ pub(super) fn parse_args(
                     .and_then(|value| parse_timeout(value).ok_or_else(timeout_error))?;
                 options.timeout = value;
             }
+            "--threads" => {
+                index += 1;
+                threads = Some(
+                    arguments
+                        .get(index)
+                        .ok_or_else(threads_error)
+                        .and_then(|value| parse_threads(value).ok_or_else(threads_error))?,
+                );
+            }
             "--strict" => {
                 index += 1;
                 options.strict = arguments
@@ -150,6 +163,10 @@ pub(super) fn parse_args(
             _ if argument.starts_with("--timeout=") => {
                 options.timeout =
                     parse_timeout(OsStr::new(&argument[10..])).ok_or_else(timeout_error)?;
+            }
+            _ if argument.starts_with("--threads=") => {
+                threads =
+                    Some(parse_threads(OsStr::new(&argument[10..])).ok_or_else(threads_error)?);
             }
             _ if argument.starts_with("--strict=") => {
                 options.strict =
@@ -215,6 +232,7 @@ pub(super) fn parse_args(
         inputs,
         stdin,
         destination,
+        threads,
     }))
 }
 
@@ -302,6 +320,24 @@ fn parse_timeout(value: &OsStr) -> Option<Duration> {
     Some(Duration::from_secs(seconds))
 }
 
+/// A positive whole number of cores; a count past `usize` means all of them.
+fn parse_threads(value: &OsStr) -> Option<NonZeroUsize> {
+    let text = value.to_str()?.as_bytes();
+    if text.is_empty() {
+        return None;
+    }
+    let mut count = 0_usize;
+    for &byte in text {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        count = count
+            .saturating_mul(10)
+            .saturating_add(usize::from(byte - b'0'));
+    }
+    NonZeroUsize::new(count)
+}
+
 fn parse_strict(value: &OsStr) -> Option<bool> {
     match value.to_str()? {
         "0" => Some(false),
@@ -312,6 +348,10 @@ fn parse_strict(value: &OsStr) -> Option<bool> {
 
 fn timeout_error() -> CliError {
     CliError::message("--timeout requires a positive number of seconds", false)
+}
+
+fn threads_error() -> CliError {
+    CliError::message("--threads requires a positive whole number", false)
 }
 
 fn strict_error() -> CliError {
@@ -421,6 +461,14 @@ pub(super) fn print_usage(output: &mut dyn Write, color: bool) -> io::Result<()>
     writeln!(
         output,
         "      --raw              force input to be treated as raw Deflate"
+    )?;
+    writeln!(
+        output,
+        concat!(
+            "      --threads <n>      use at most n cores (default: all); Default output",
+            "\n                         does not depend on it, and Max still runs some",
+            "\n                         searches side by side"
+        )
     )?;
     writeln!(output)?;
     writeln!(
