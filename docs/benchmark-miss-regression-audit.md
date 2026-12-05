@@ -9,7 +9,7 @@ means Columbo is larger. A guard failure means only that the build did not
 reproduce an older Columbo result; its output can still be much smaller than
 DeflOpt's, Defluff's or deft4j's.
 
-The 2 December 2026 entry, the 24 November entry, the 23 November entry, the 20 November entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
+The 5 December 2026 entry, the 2 December entry, the 24 November entry, the 23 November entry, the 20 November entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
 their evidence; older ones are summarized under
 [Earlier refreshes](#earlier-refreshes), and their full text is in this file's
 Git history.
@@ -37,6 +37,122 @@ Conventions:
   floors for the latest 100 unique `(format, source)` identities; a recurring
   file is deduplicated on insertion.
 - Private machine-readable states live under `work/`, which Git ignores.
+
+<a id="deadline-rows-5-december"></a>
+
+## Deadline rows after parallel planning on 5 December 2026
+
+### Starting state
+
+The reports of 4 December come from `0b23eab1…` (`611116d`), which runs
+planning steps on worker threads after R22 (`9940a90`). Against the DeflOpt
+reports from `773dd264…` (`05bf9e1`) and the Defluff and deft4j reports from
+`01b1b0cc…` (`3973051`):
+
+| Benchmark | Result |
+| --- | --- |
+| Defluff, 66 rows | No misses; identical |
+| DeflOpt, 1,914 rows | 3 misses, the strict-policy floors. Default identical, in 152 seconds against 235. Max 39 smaller and 28 larger in bytes, 22 and 6 more in bits only; −24 bytes / −186 bits; time 8,008 → 8,020 seconds; Max never above Default |
+| Timed deft4j, 1,621 rows | 12 misses, the same rows. 52 smaller and 41 larger in bytes, 34 and 11 more in bits only; −901 bytes / −7,174 bits; time +0.1% |
+| Hundred-file guard | 86 of 100: `rgb_16_should_be_grayscale_8.png` +26 bytes, `interlaced_0_to_1_other_filter_mode.png` +23 and `Mittens.png` +6 from [23 November](#benchmark-regressions-23-november); the eight R21 rows of [2 December](#beside-fixed-points-2-december); and `RAW1.png` +23, `art.png` +5 and `icone_windows-fs8.png` +3 |
+
+The first deft4j stage shared the Mac with other work on a hot CPU, and its
+deadline losses did not repeat alone; the deft4j report comes from a second
+run of that stage alone, after a 15-minute cool-down. The first stage had also
+recorded its losses in the guard and pushed 12 older cases out. The guard was
+rebuilt from its copy before the run by recording only the regressions of the
+DeflOpt run and of the second deft4j run. That adds `RAW1.png` and `art.png`
+and drops the oldest two cases, `Symbols.playdate-pulp.zip` and `compose.png`.
+
+### Causes
+
+- **Reference misses.** Unchanged
+  [strict-policy floors](#reference-misses-30-september).
+- **Host heat.** The 69 Max rows larger in bytes than their reports, +755
+  bytes in the benchmark, were rerun alone after a 15-minute cool-down, 10
+  seconds apart, at their allowances, on three builds:
+
+| Build | Rows at or below their reports | Bytes against the reports |
+| --- | ---: | ---: |
+| `3973051` | 52 | +239 |
+| `9940a90`, R22 | 54 | +29 |
+| `611116d` | 47 | +67 |
+
+  Two rows carry most of the spread: `interlaced_palette_8_should_be_grayscale_8.png`,
+  169 bytes larger on `3973051` alone, and `IMG_8555.png`. Without them the
+  builds are +6, +6 and +37 bytes. The 10 Playdate ZIPs are at or below their
+  reports on every build.
+- **Deadlines.** The 22 rows still larger on `611116d` and the 11 guard rows
+  not yet passing were rerun with more time, each beside the build that set
+  its floor or report. At twice the allowance 21 reach it on `611116d`,
+  together −435 bytes / −3,446 bits. Bytes against the floor for the rest,
+  `611116d` / floor build:
+
+| Row | Floor build | 2× | 4× | 8× |
+| --- | --- | --- | --- | --- |
+| `rgb_16_should_be_grayscale_8.png` | `bf80a75` | +26 / +26 | 0 / 0, 2 bits larger | |
+| `interlaced_0_to_1_other_filter_mode.png` | `bf80a75` | +23 / +23 | −2 / −1 | |
+| `Mittens.png` | `08515bc` | +6 / +6 | −3 / +1 | |
+| `sample_64-fs8.png` | `08515bc` | +12 / +2 | +12 / 0 | −4 / 0 |
+| `sample_69-fs8.png` | `08515bc` | +12 / 0 | 0, 6 bits smaller / 0 | |
+| `sample_55-fs8.png` | `08515bc` | +11 / 0 | −13 / 0 | |
+| `parachute.png` | `08515bc` | +5 / 0 | −1 / 0 | |
+| `f03n0g08.png` | `08515bc` | +3 / 0 | 0, 3 bits smaller / 0 | |
+| `bomb.png` | `08515bc` | +6 / +6 | +3 / +3 | 0 / 0 |
+| `IMG_8555.png` | `05bf9e1` | +255 / −111 | −211 / −211 | |
+| `sample_59-fs8.png` | `05bf9e1` | +2 / +2 | −9 / −9 | |
+| `grayscale_alpha_8_should_be_grayscale_8.png` | `05bf9e1` | +2 / +2 | +2 / +2 | |
+| `sample_60.png` | `3973051` | 0 / +1 | −4 / +1 | |
+
+  The 23 November and R21 rows behave as those entries found: the faster
+  search lands elsewhere at 10 and 20 seconds, and more time returns to or
+  below the floor. Over the 13 rows at four times the allowance, `611116d`
+  ends 226 bytes below the floors and the floor builds 214.
+- **`bomb.png`, between 28 and 30 November.** The builds of 22, 24 and 28
+  November reach its 3,198-byte floor at 10 seconds; every build from 30
+  November (`978f67d0…`), when R21 and M16 landed, gives 3,204, which the
+  reports have carried since. At 80 seconds `611116d` completes its search in
+  54 seconds at the floor, where `08515bc` takes 74.
+- **Older builds overran the deadline on `IMG_8555.png`.** Every build runs
+  past the 10-second allowance on this 846 KB image, the older ones further:
+  in the reports 21.8 seconds on `05bf9e1` against 19.3 on `611116d`, and alone
+  22.4–22.6 seconds on `3973051` and `9940a90` against 16.3. At 20 seconds
+  `05bf9e1` ran 34.4 and `611116d` 24.9. With four times the allowance both
+  end at 845,803 bytes.
+- **`grayscale_alpha_8_should_be_grayscale_8.png`, a basin.** In six runs at
+  10 seconds `05bf9e1` gives its floor three times and 4–7 bytes more
+  otherwise, 3 bytes larger on average; `611116d` gives +3 every time. Both end
+  2 bytes above the floor at 20 and 40 seconds.
+
+### Benchmark change
+
+From the next run each benchmark rests before every Columbo run for as long
+as the previous run took, clamped to 1–5 seconds, and its report says so. A
+first run rests 5 seconds. A throttled CPU gets less done before a Max
+deadline, so runs back to back on a hot CPU land in basins of less work. The
+rest lies outside every measured time. From the 4 December states it adds
+about 6.9 hours across the five benchmarks, 3.4 of them in APNG Max, whose
+runs mostly exceed 5 seconds.
+
+### Measured and not adopted: every placement of R1b's completion
+
+[R1b](routes-and-methods.md#strict-distance-completion-r1b) completes a
+strict distance code with a uniform code of depth 1–4 over a run that ends at
+the used symbol. Pricing every run of each depth that covers the used symbol
+changed none of the 25 miss cases in Default and Max. On
+`sample-green-200x200.png` Columbo's block header is 118 bits against the
+reference's 116: completing the reference's one-symbol distance code takes
+one more code-length entry, and with Columbo's code-length code, already
+optimal for that sequence, the entry costs exactly those 2 bits.
+
+### Not changed
+
+- The reference misses, all strict-policy floors.
+- R21, R22 and parallel planning. Every row given more time reaches its
+  floor, or ends where the floor's own build ends, so no route became
+  unreachable. Against the reports before them, DeflOpt Max is 24 bytes
+  smaller and deft4j 901, in the same time.
+- Guard floors, which are not lowered.
 
 <a id="beside-fixed-points-2-december"></a>
 
