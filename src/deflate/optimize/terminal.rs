@@ -32,6 +32,7 @@ use crate::deflate::restore::{
 };
 use crate::deflate::search::plan_terminal_token_replay;
 use crate::deflate::stop::SearchStop;
+use crate::deflate::workers;
 use memo::{EmptySearch, SearchKey, SearchReads};
 pub(crate) use memo::{SplitRefinementKeys, TerminalSearchMemo};
 use restoration::RestorationInput;
@@ -43,6 +44,16 @@ mod restoration;
 const TERMINAL_HEADER_MAX_BYTES: usize = 128 * 1024;
 /// Full-header prices per R1b, R2 or R3 invocation, shared across blocks.
 const TERMINAL_HEADER_MAX_PRICES: usize = 1024;
+/// Searched blocks per worker for R5 planned ahead of its walk. In Default, it
+/// cost at least 141 µs a searched block in any call of two such blocks or
+/// more, about six times the 24 µs a worker takes to start. R4 stays in order:
+/// its two tables take up to 24 MiB a block, and workers would hold them for up
+/// to eight blocks at once.
+const SYMBOL_SET_BLOCKS_PER_WORKER: usize = 1;
+/// Searched blocks per worker for R2 and R20: in Default, each cost at least
+/// 88 µs a searched block in any call of four such blocks or more, so two give
+/// a worker about seven times its start-up cost.
+const PAYLOAD_SWAP_BLOCKS_PER_WORKER: usize = 2;
 
 /// R1: restore source-certified matches in a completed candidate. It stays out
 /// of the tree floors because its terminal spelling must not redirect the
@@ -266,6 +277,49 @@ impl TerminalSearchBudget {
         })
     }
 
+    /// What a block of `search` can still spend of the allowance the
+    /// invocation's blocks share (R2, R5, R15 and R20): work, prices and
+    /// refused charges. R2 and R20 count prices only.
+    fn shared(&self, search: TerminalHeaderSearch) -> Option<(usize, usize, usize)> {
+        match search {
+            TerminalHeaderSearch::EntropyCuts => Some(self.entropy_cuts.state()),
+            TerminalHeaderSearch::SymbolSets => Some((
+                self.symbols.work_left,
+                self.symbols.prices_left,
+                self.symbols.failed_charges,
+            )),
+            TerminalHeaderSearch::PayloadTradeoff | TerminalHeaderSearch::PayloadChain => {
+                Some((self.header_prices, self.header_prices, 0))
+            }
+            _ => None,
+        }
+    }
+
+    /// Set the shared allowance of `search` to `work` and `prices` left.
+    fn set_shared(&mut self, search: TerminalHeaderSearch, (work, prices): (usize, usize)) {
+        match search {
+            TerminalHeaderSearch::EntropyCuts => self.entropy_cuts.set_left(work, prices),
+            TerminalHeaderSearch::SymbolSets => self.symbols = WorkBudget::new(work, prices),
+            TerminalHeaderSearch::PayloadTradeoff | TerminalHeaderSearch::PayloadChain => {
+                self.header_prices = prices;
+            }
+            _ => {}
+        }
+    }
+
+    /// Charge the shared allowance of `search` for a block planned on a
+    /// worker, which the caller checked remains.
+    fn charge_shared(&mut self, search: TerminalHeaderSearch, (work, prices): (usize, usize)) {
+        match search {
+            TerminalHeaderSearch::EntropyCuts => self.entropy_cuts.charge(work, prices),
+            TerminalHeaderSearch::SymbolSets => self.symbols.charge_skipped(work, prices),
+            TerminalHeaderSearch::PayloadTradeoff | TerminalHeaderSearch::PayloadChain => {
+                self.header_prices = self.header_prices.saturating_sub(prices);
+            }
+            _ => {}
+        }
+    }
+
     /// Charge one of R6–R11's, R21's and R22's allowances for a search answered by
     /// the memo.
     fn charge_skipped_max_search(&mut self, search: TerminalHeaderSearch, spent: EmptySearch) {
@@ -421,6 +475,38 @@ impl TerminalHeaderSearch {
     /// ([`HeaderFit`]).
     fn fits_codes(self) -> bool {
         Self::HEADER_FIT.contains(&self)
+    }
+
+    /// For a block search that workers plan ahead of its walk: how many of
+    /// `blocks` it searches past its first checks, and how many of those give
+    /// a worker enough work. `None` for searches that stay in order.
+    fn speculation(self, blocks: &[ParsedBlock], strict: bool) -> Option<(usize, usize)> {
+        let dynamic = |strict: bool| {
+            blocks
+                .iter()
+                .filter(|block| {
+                    block.original_dynamic.as_ref().is_some_and(|parent| {
+                        !strict || parent.has_strictly_compatible_huffman_codes()
+                    })
+                })
+                .count()
+        };
+        Some(match self {
+            Self::DistanceBands | Self::SmoothedTrees | Self::TokenReplay | Self::EntropyCuts => {
+                (blocks.len(), 1)
+            }
+            Self::SymbolSets => (
+                blocks
+                    .iter()
+                    .filter(|block| crate::deflate::symbol_set::searches_block(block))
+                    .count(),
+                SYMBOL_SET_BLOCKS_PER_WORKER,
+            ),
+            Self::PayloadTradeoff | Self::PayloadChain => {
+                (dynamic(strict), PAYLOAD_SWAP_BLOCKS_PER_WORKER)
+            }
+            _ => return None,
+        })
     }
 
     /// R6–R11, R21 and R22.
@@ -1071,18 +1157,18 @@ fn plan_terminal_blocks(
     certificates: Option<Vec<Certificate>>,
     stop: &mut SearchStop<'_>,
 ) -> Option<Vec<PlannedBlock>> {
-    let parallel = matches!(
-        search,
-        TerminalHeaderSearch::DistanceBands
-            | TerminalHeaderSearch::SmoothedTrees
-            | TerminalHeaderSearch::TokenReplay
-            | TerminalHeaderSearch::EntropyCuts
-    ) && blocks.len() >= 2
-        && stop.share().is_some();
-    let mut speculated = if parallel {
-        speculate_blocks(search, blocks, options, stop)?
-    } else {
-        Vec::new()
+    let speculation = search
+        .speculation(blocks, options.strict)
+        .filter(|_| blocks.len() >= 2 && stop.share().is_some());
+    let mut speculated = match speculation {
+        Some((searched, per_worker)) => speculate_blocks(
+            search,
+            blocks,
+            options,
+            workers::most_workers(searched, per_worker),
+            stop,
+        )?,
+        None => Vec::new(),
     };
     let mut spec_alignment = 0_u64;
     let mut plans = Vec::new();
@@ -1101,21 +1187,31 @@ fn plan_terminal_blocks(
             input.offset = offset;
         }
         offset = offset.checked_add(block.plain.len())?;
-        // A block planned on a worker at its original alignment is kept when its alignment is unchanged or its planning met no choice
-        // that alignment could change.
-        // R15 shares one allowance across the blocks: a block planned with
-        // the whole allowance is kept only if it never ran short and what is
-        // left here strictly covers what it spent, which is then charged.
+        // A block planned on a worker at its original alignment is kept when
+        // its alignment is unchanged or its planning met no choice that
+        // alignment could change. R2, R5, R15 and R20 share one allowance
+        // across the blocks: a block planned with the whole allowance is kept
+        // only if it never ran short and what is left here strictly covers
+        // what it spent, so that each of its charges succeeds here too; what
+        // it spent is then charged.
         let proposed = match speculated.get_mut(block_index).and_then(Option::take) {
             Some((result, sensitive, spent))
                 if (alignment == (spec_alignment % 8) as u8 || !sensitive)
                     && spent.map_or(true, |(work, prices, ran_short)| {
-                        let (work_left, prices_left, _) = budget.entropy_cuts.state();
-                        !ran_short && work_left > work && prices_left > prices
+                        budget
+                            .shared(search)
+                            .is_some_and(|(work_left, prices_left, _)| {
+                                !ran_short && work_left > work && prices_left > prices
+                            })
                     }) =>
             {
+                if workers::VERIFY {
+                    verify_terminal_block(
+                        search, blocks, block, alignment, options, &budget, &result, spent,
+                    );
+                }
                 if let Some((work, prices, _)) = spent {
-                    budget.entropy_cuts.charge(work, prices);
+                    budget.charge_shared(search, (work, prices));
                 }
                 result
             }
@@ -1172,43 +1268,35 @@ fn plan_terminal_blocks(
     changed.then_some(plans)
 }
 
-/// Plan every block on worker threads at the alignment the blocks' original
-/// bits give it, noting whether alignment could change it.
-#[allow(clippy::type_complexity)]
+/// A block planned on a worker: its search's result, whether alignment could
+/// change it, and for R2, R5, R15 and R20 the work and prices it spent of the
+/// whole shared allowance and whether it ran short.
+type Speculated = (
+    Option<Vec<PlannedBlock>>,
+    bool,
+    Option<(usize, usize, bool)>,
+);
+
+/// Plan every block on up to `most_workers` workers at the alignment the
+/// blocks' original bits give it. A block the stop reached is left to the walk.
 fn speculate_blocks(
     search: TerminalHeaderSearch,
     blocks: &[ParsedBlock],
     options: &Options,
+    most_workers: usize,
     stop: &SearchStop<'_>,
-) -> Option<
-    Vec<
-        Option<(
-            Option<Vec<PlannedBlock>>,
-            bool,
-            Option<(usize, usize, bool)>,
-        )>,
-    >,
-> {
+) -> Option<Vec<Option<Speculated>>> {
     let mut alignments = Vec::new();
     let mut bits = 0_u64;
     for block in blocks {
         alignments.push((bits % 8) as u8);
         bits = bits.checked_add(block.original.map_or(0, |original| original.len))?;
     }
-    #[allow(clippy::type_complexity)]
-    let results: Vec<
-        std::sync::Mutex<
-            Option<(
-                Option<Vec<PlannedBlock>>,
-                bool,
-                Option<(usize, usize, bool)>,
-            )>,
-        >,
-    > = blocks.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    let results: Vec<std::sync::Mutex<Option<Speculated>>> =
+        blocks.iter().map(|_| std::sync::Mutex::new(None)).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
     // The caller waits, so one worker would only do the in-order work again.
-    let workers =
-        crate::deflate::workers::workers(crate::deflate::workers::cores().min(blocks.len()).min(8));
+    let workers = workers::workers(workers::cores().min(blocks.len()).min(most_workers));
     if workers < 2 {
         return Some(Vec::new());
     }
@@ -1221,18 +1309,18 @@ fn speculate_blocks(
             scope.spawn(move || {
                 let mut stop = shared.stop();
                 let mut budget = TerminalSearchBudget::for_blocks(blocks);
-                let allowance = budget.entropy_cuts.state().0;
+                let whole = budget.shared(search);
                 loop {
                     let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if index >= blocks.len() {
+                    if index >= blocks.len() || stop.reached() {
                         break;
                     }
                     crate::deflate::block::clear_alignment_sensitive();
                     // Each block gets the whole allowance, as the first would.
-                    if search == TerminalHeaderSearch::EntropyCuts {
-                        budget.entropy_cuts.refill(allowance);
+                    if let Some((work, prices, _)) = whole {
+                        budget.set_shared(search, (work, prices));
                     }
-                    let before = budget.entropy_cuts.state();
+                    let before = budget.shared(search);
                     let result = search.plan(
                         &blocks[index],
                         alignments[index],
@@ -1240,13 +1328,17 @@ fn speculate_blocks(
                         &mut budget,
                         &mut stop,
                     );
+                    // Stops only move forward: one not reached now left the
+                    // search whole.
+                    if stop.reached() {
+                        break;
+                    }
                     let sensitive = crate::deflate::block::alignment_sensitive();
-                    let spent = (search == TerminalHeaderSearch::EntropyCuts).then(|| {
-                        let after = budget.entropy_cuts.state();
+                    let spent = before.zip(budget.shared(search)).map(|(before, after)| {
                         (
-                            before.0 - after.0,
-                            before.1 - after.1,
-                            after.2 > before.2 || after.1 == 0,
+                            before.0.saturating_sub(after.0),
+                            before.1.saturating_sub(after.1),
+                            after.2 > before.2 || after.0 == 0 || after.1 == 0,
                         )
                     });
                     if let Ok(mut slot) = results[index].lock() {
@@ -1262,6 +1354,53 @@ fn speculate_blocks(
             .map(|slot| slot.into_inner().ok().flatten())
             .collect(),
     )
+}
+
+/// Plan a block kept from a worker again in order, without a stop, from the
+/// shared allowance `budget` has left, and report whether its plans or its
+/// spending differ.
+#[allow(clippy::too_many_arguments)]
+fn verify_terminal_block(
+    search: TerminalHeaderSearch,
+    blocks: &[ParsedBlock],
+    block: &ParsedBlock,
+    alignment: u8,
+    options: &Options,
+    budget: &TerminalSearchBudget,
+    kept: &Option<Vec<PlannedBlock>>,
+    spent: Option<(usize, usize, bool)>,
+) {
+    let mut again = TerminalSearchBudget::for_blocks(blocks);
+    let left = budget.shared(search);
+    if let Some((work, prices, _)) = left {
+        again.set_shared(search, (work, prices));
+    }
+    let expected = search.plan(
+        block,
+        alignment,
+        options,
+        &mut again,
+        &mut SearchStop::never(),
+    );
+    let spent_again = left.zip(again.shared(search)).map(|(before, after)| {
+        (
+            before.0.saturating_sub(after.0),
+            before.1.saturating_sub(after.1),
+        )
+    });
+    let same = match (&expected, kept) {
+        (None, None) => true,
+        (Some(expected), Some(kept)) => crate::deflate::block::same_plans(expected, kept),
+        _ => false,
+    };
+    if same && spent.map(|(work, prices, _)| (work, prices)) == spent_again {
+        workers::note(format_args!("kept terminal block, {}", search.name()));
+    } else {
+        workers::mismatch(format_args!(
+            "terminal block, {} at alignment {alignment}",
+            search.name()
+        ));
+    }
 }
 
 /// [`TerminalHeaderSearch::plan`] for one block. For R6–R11, R21 and R22, a search

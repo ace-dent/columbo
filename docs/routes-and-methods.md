@@ -10036,6 +10036,20 @@ the [terminal sweep order](#terminal-sweep-order).
 - **Budgets.** Each invocation builds fresh work and price budgets, shared by
   all of that invocation's blocks. A budget given "per stream" in a method entry
   is therefore per invocation, and each R12 sweep starts with full budgets.
+- **Workers.** R2, R5, R13–R15, R17 and R20 plan their blocks on workers ahead
+  of the walk, at most eight, each block at the alignment the original bits of
+  the blocks before it give: R13–R15 and R17 one worker per block, R5 one per
+  block it searches past its first checks, and R2 and R20 one per two such
+  blocks. The walk keeps a worker's block when that alignment was right or the
+  block's planning did not depend on it. R2, R5, R15 and R20 share an
+  allowance across the blocks, so a worker searches each block with the whole
+  allowance, and the walk keeps its result only if it ran to its end with no
+  refused charge and work and prices left, and strictly more remain in the walk
+  than it spent; the walk then charges what it spent, as for a search the memo
+  below skips, so every block sees the allowance it would have in order. A
+  block the stop reached on its worker is planned in the walk. R4 stays in
+  order, as its tables would be held for up to eight blocks at once
+  ([parallel Default finishing](research/parallel-default-finish.md#terminal-header-searches)).
 - **Repeated searches (R6–R11, R21, R22).** Max runs R6–R11, R21 and R22 on the
   same blocks many times: in each R12 sweep, on its Default endpoints, in each
   lineage's finish and on the candidates M14 closes. It keeps one memo per
@@ -11675,11 +11689,11 @@ The Speed column rates the work each site runs, in the classes of the
 - **Planning steps.** Steps that take independent blocks, block pairs or range
   edges make them on workers ahead of the in-order step, which keeps a
   worker's result only where it would have made the same one, so the output
-  never depends on them: R13–R15 and R17, R1c's sweeps and re-plans, the
-  Normal route's pool, D4, the boundary program's edges, the source-aligned
-  floor, each planning call's finish, the bounded-depth tree floor and its
-  rescue, R16's merged pairs, the endpoint-proven lineage's blocks, and the
-  validated reparse and emit of each rewrite
+  never depends on them: R2, R5, R13–R15, R17 and R20, R1c's sweeps and
+  re-plans, the Normal route's pool, D4, the boundary program's edges, the
+  source-aligned floor, each planning call's finish, the bounded-depth tree
+  floor and its rescue, R16's merged pairs, the endpoint-proven lineage's
+  blocks, and the validated reparse and emit of each rewrite
   ([parallel Default finishing](research/parallel-default-finish.md)). A step
   starts at most one worker per its minimum work, up to eight, and none beyond
   the cores the ZIP, GZIP and PNG lanes at work leave.

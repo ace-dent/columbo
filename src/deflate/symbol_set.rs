@@ -478,6 +478,17 @@ fn price_spelling(
     Some(best)
 }
 
+/// Whether R5 searches `block` past its first checks: a dynamic parent with
+/// strictly compatible codes, and a block within its size limits.
+pub(crate) fn searches_block(block: &ParsedBlock) -> bool {
+    block
+        .original_dynamic
+        .as_ref()
+        .is_some_and(|parent| parent.has_strictly_compatible_huffman_codes())
+        && block.tokens.len() <= MAX_BLOCK_TOKENS
+        && block.plain.len() <= 128 * 1024
+}
+
 pub(crate) fn plan_symbol_sets(
     block: &ParsedBlock,
     alignment: u8,
@@ -486,12 +497,7 @@ pub(crate) fn plan_symbol_sets(
     stop: &mut SearchStop<'_>,
 ) -> Option<PlannedBlock> {
     let parent = block.original_dynamic.as_ref()?;
-    if !parent.has_strictly_compatible_huffman_codes()
-        || block.tokens.len() > MAX_BLOCK_TOKENS
-        || block.plain.len() > 128 * 1024
-        || budget.prices_left == 0
-        || stop.reached()
-    {
+    if !searches_block(block) || budget.prices_left == 0 || stop.reached() {
         return None;
     }
     let matches = BlockMatches::new(block)?;

@@ -69,9 +69,10 @@ impl EntropyCutBudget {
         )
     }
 
-    /// The whole allowance again, keeping the log table.
-    pub(crate) fn refill(&mut self, work: usize) {
-        self.ranges = WorkBudget::new(work, RANGE_PRICES);
+    /// Work and prices left set to `work` and `prices`, with no charge
+    /// refused, keeping the log table.
+    pub(crate) fn set_left(&mut self, work: usize, prices: usize) {
+        self.ranges = WorkBudget::new(work, prices);
     }
 
     /// Charge what a search planned elsewhere spent.

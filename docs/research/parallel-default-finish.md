@@ -33,11 +33,12 @@ constant and replaced the verify switches with unit tests and the
 | `R_FINISH=1` | Each planning call's finish: the tightening of every plan after the last alignment-dependent one |
 | `R_FINISH_MIN=0` | The finish on workers for any number of tokens |
 
-The bounded-depth tree floor's trees, R16's merged pairs and the
-proven-submatch route's blocks followed on 6 December, after the merge, with no
-prototype switch ([Tree floors](#tree-floors),
+The bounded-depth tree floor's trees, R16's merged pairs, the proven-submatch
+route's blocks and the blocks of R2, R5 and R20 followed on 6 December,
+after the merge, with no prototype switch ([Tree floors](#tree-floors),
 [Terminal merges](#terminal-merges),
-[Proven-submatch route](#proven-submatch-route)).
+[Proven-submatch route](#proven-submatch-route),
+[Terminal header searches](#terminal-header-searches)).
 
 Measurements use one local macOS arm64 host with eight cores and Columbo's
 optimized release builds; timed runs are alone on an awake host unless noted.
@@ -113,8 +114,8 @@ one it was planned at, or its flag stayed clear, and plans it again otherwise.
 R15 shares one work and price allowance across a pass's blocks, so a block's
 search depends on what earlier blocks spent. Each worker plans a block with the
 whole allowance (keeping its log table between blocks) and records the work
-and prices spent and whether it ran short: a refused charge, or no prices
-left. The in-order loop keeps the result, under the alignment rule, only when
+and prices spent and whether it ran short: a refused charge, or no work or
+prices left. The in-order loop keeps the result, under the alignment rule, only when
 the worker never ran short and the work and prices left at that point strictly
 exceed what it spent; it then charges that spending. In order, the search
 would have made the same charges, each within its allowance, and found the
@@ -567,6 +568,68 @@ Each block's plan is looked up in the plan store, which is per thread, so a
 worker plans again a block the caller's store holds. In order on the large
 rows, 278 of the route's 1,981 lookups found a plan stored, and the workers do
 not send their plans back, as D4's and the tree floors' do not.
+
+### Terminal header searches
+
+Default's terminal header searches that walk the blocks in order, the
+payload/header tradeoff (R2), literal/length span (R3), joint tree and RLE
+(R4), symbol set removal (R5) and the payload/header chain (R20), run only on
+streams of at most 128 KiB and 128 blocks, so the large rows' profiles hardly
+show them. At `3020e20`, they took 75 of the main thread's 174 working samples
+on `5.1.11.png` and 137 of 304 on `mail-fs8.png`. Timed in order in an
+instrumented build over all 1,476 Default inputs, 118.6 s of wall time in all,
+R5 took 18.9 s, R4 11.0 s, R2 2.3 s, R20 2.0 s and R3 0.8 s: 10.6, 6.8, 1.5,
+1.0 and 0.3 s of it in calls with two or more blocks that the search searches
+past its first checks.
+
+Workers now plan R2's, R5's and R20's blocks ahead of the walk, as they do
+R13–R15's and R17's, counting only the blocks a search searches past its first
+checks: for R5 a block with a dynamic parent whose codes are strictly
+compatible, within 8,192 tokens and 128 KiB; for R2 and R20 a block with a
+dynamic parent, whose codes must be compatible in strict mode. R5 cost at
+least 141 µs a searched block in any call of two such blocks or more, so it
+starts one worker per searched block. R2 and R20 cost at least 88 µs a
+searched block in any call of four or more, but 12 µs in some calls of two or
+three, so they start one per two. R3 cost almost nothing on some blocks of
+every size, and stays in order with strict distance completion (R1b), 0.02 s
+in all.
+
+R4 cost at least 120 µs a searched block in such calls, but stays in order for
+memory. Its cost and trace tables, with the suffix bounds, take up to 24 MiB
+for one block, and up to eight workers would each hold a set. With R4 on
+workers too, the summed peak memory of all Default inputs grew 18%, from
+35.15 to 41.54 GB. On the 165 inputs whose peak grew, timed twice in one run
+of four builds:
+
+| Build | Wall | Summed peak memory |
+| --- | --- | --- |
+| `3020e20` | 36.60, 36.59 s | 9.89, 9.95 GB |
+| R4 on up to eight workers | 28.25, 28.21 s | 16.27, 16.22 GB |
+| R4 on up to two workers | 28.99, 28.96 s | 13.28, 13.30 GB |
+| R4 in order | 30.94, 30.97 s | 10.20, 10.18 GB |
+
+R4 on workers gave a further 2.7 s, against 6 GB more peak memory; in order,
+the rest gave 5.7 s for 0.3 GB. Smaller tables could move R4 to workers later.
+
+These searches share an allowance across a pass's blocks as R15 does: R5 work
+and prices, and R2 and R20 the pass's 1,024 header prices. The walk keeps a
+worker's block by R15's rule, applied to each allowance. Each of their checks
+either charges work it then does, or tests whether anything is left, so a
+search that never ran short with the whole allowance makes the same charges
+and finds the same plan from any allowance that strictly exceeds what it
+spent. Over all Default inputs, R5's allowance refused a charge in 2 of 2,401
+passes, and at least 458 of the 1,024 header prices remained, so the walk
+keeps nearly every block.
+
+A worker now takes no block once the stop is reached and leaves the walk a
+block the stop reached during its search, in R13–R15 and R17 too, as in the
+later steps; before, the walk kept a worker's search of R13–R15 or R17 that the
+stop had cut short. Unit tests and `verify-parallel` builds plan each kept
+block again in order, without a stop, from the allowance the walk has left,
+and report any difference in its plans or spending; the feature build notes
+each as `parallel kept terminal block`. R13–R15 and R17 had no such check
+before. A unit test also checks that a search given exactly one unit of work
+and one price more than it spent ends the same way.
 
 ## Results
 
@@ -1322,7 +1385,7 @@ checked: Default on 460 inputs, 484 of the blocks at a moved alignment, and Max
 on 127 rows, 30 moved. A unit test checks that the blocks workers plan are the
 in-order ones, in Default and in exhaustive mode.
 
-Main (`69013f4`) against the change, both distribution executables, each input
+Main (`33a2975`) against the change, both distribution executables, each input
 alone, the builds alternating per input, after a 15-minute rest; Default rested
 for the previous run's length, 1–5 s, before each run of the large rows, and
 Max 10 s:
@@ -1352,6 +1415,48 @@ Max 10 s:
 Executable size: 1,189,344 → 1,189,360 bytes, on the same pages; `__text`
 1,101,912 → 1,106,592 bytes (+4,680), leaving 10,943 bytes of room on the
 last page.
+
+### Terminal header search results
+
+A `verify-parallel` build gave the sequential build's output on all 1,476
+Default inputs and all 836 completing deft4j Max rows at `-t 60`, with no
+mismatch among 28,159 and 29,753 terminal blocks checked, on 484 inputs and
+138 rows: R5's 2,547 and 3,869, R2's 2,532 and 4,001, R20's 1,654 and 2,220,
+and the rest R13–R15's and R17's. A unit test checks that the blocks workers
+plan, with what they spend, are the in-order ones.
+
+Main (`3020e20`) against the change, both distribution executables, each input
+alone, the builds alternating per input, after a 15-minute rest; Default rested
+for the previous run's length, 1–5 s, before each run of the large rows, and
+Max 10 s:
+
+| Set | Wall | User CPU | Summed peak memory |
+| --- | --- | --- | --- |
+| 24 large rows, Default, two passes | 11.61 → 11.71 s, 11.87 → 12.02 s (+0.8%, +1.3%) | −0.0%, +0.5% | 1.82 → 1.85 GB, 1.84 → 1.84 GB |
+| 1,476 Default inputs, two passes | 122.11 → 115.99 s, 121.55 → 115.74 s (−5.0%, −4.8%) | +1.1%, +1.3% | 35.06 → 35.64 GB, 35.12 → 35.66 GB (+1.7%, +1.5%) |
+| 24 large rows, Max `-t 10` | 288.10 → 288.20 s (+0.0%) | +0.8% | 9.51 → 9.64 GB (+1.4%) |
+
+- Default gave main's output on every input. The small streams these searches
+  walk gained most, as means of the two passes: `drive-blue-usb-fs8.png`
+  0.34 → 0.22 s, `world-fs8.png` 0.39 → 0.28 s, `mail-fs8.png` 0.88 →
+  0.79 s.
+- The large rows' rise came from single runs: `5.1.11.png` 0.76 s once,
+  `kzipmix` 1.87 s once, `Apple512.png` and `sample-boat-400x300.png` 0.59
+  and 0.60 s once. Rerun alone after a 15-minute rest, five runs each with
+  10 s between, `5.1.11.png` took 0.54 → 0.50 s (medians) and the other three
+  main's time.
+- Peak memory varies from run to run on some inputs: `Blueball.png` took
+  103–131 MB on main and 119–147 MB on the change over four runs each.
+- Max: 19 of 24 rows identical, and `file06.png` the same size. Four ended
+  smaller: `Gifts.png` 60,932 → 60,925, `Mango512.png` 139,990 → 139,974,
+  `interlaced_grayscale_alpha_16_should_be_grayscale_alpha_8.png` 119,011 →
+  118,979 and `4.2.03.png` 748,424 → 748,422 bytes, all cut by the deadline.
+  In an earlier run with R4 on workers too, main gave 139,974 and 118,979 bytes
+  on the second and third, and that change 139,990 and 119,011: each build
+  reaches both values, so these are deadline basins.
+
+Executable size: unchanged at 1,189,360 bytes; `__text` 1,106,592 →
+1,108,204 bytes (+1,612), leaving 9,327 bytes of room on the last page.
 
 ## Remaining sequential time
 
@@ -1413,11 +1518,16 @@ tree floors' share of it now runs on workers ([Tree floors](#tree-floors)).
 Of the merge passes, R16's pricing of merged pairs (`merge_if_smaller`) took
 122 and 29; it now runs on workers too ([Terminal merges](#terminal-merges)).
 
-At `69013f4`, with those on workers, the main thread worked 819 of `kzipmix`'s
+At `33a2975`, with those on workers, the main thread worked 819 of `kzipmix`'s
 2,475 samples and 243 of `IMG_8555.png`'s 976. Proven-submatch resegmentation
 (`consider_proven_submatches`) took 175 and 61 of them; the endpoint-proven
 lineage's blocks now run on workers
 ([Proven-submatch route](#proven-submatch-route)).
+
+At `3020e20`, the terminal header searches took 75 of `5.1.11.png`'s 174
+working main-thread samples and 137 of `mail-fs8.png`'s 304; R2's, R5's and
+R20's blocks now run on workers, and R4 stays in order
+([Terminal header searches](#terminal-header-searches)).
 
 Artifacts: `work/default-par-20261203/`, `work/normal-par-20261203/`,
 `work/benchmark-build-parallel-20261203/`, `work/next-par-20261203/`,

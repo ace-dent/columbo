@@ -1571,3 +1571,111 @@ fn search_memo_reuses_only_searches_that_ran_to_their_end_with_more_left() {
     assert!(!allowance(900, 0, 2).ended_unbounded_from(before, true));
     assert!(allowance(900, 0, 2).ended_unbounded_from(before, false));
 }
+
+#[test]
+fn terminal_blocks_planned_ahead_are_the_blocks_planned_in_order() {
+    let mut joint_block = literal_span_test_block();
+    joint_block.original_dynamic =
+        Some(plan_literal_span(&joint_block, true, &mut 1024, &mut SearchStop::never()).unwrap());
+    let blocks = vec![
+        payload_tradeoff_test_block(),
+        joint_block,
+        symbol_set_test_block(),
+        header_tree_test_block(),
+        literal_span_test_block(),
+    ];
+    let mut alignments = Vec::new();
+    let mut bits = 0_u64;
+    for block in &blocks {
+        alignments.push((bits % 8) as u8);
+        bits += block.original.map_or(0, |original| original.len);
+    }
+    for search in [
+        TerminalHeaderSearch::PayloadTradeoff,
+        TerminalHeaderSearch::PayloadChain,
+        TerminalHeaderSearch::SymbolSets,
+        TerminalHeaderSearch::DistanceBands,
+        TerminalHeaderSearch::SmoothedTrees,
+        TerminalHeaderSearch::EntropyCuts,
+        TerminalHeaderSearch::TokenReplay,
+    ] {
+        let mut wins = 0;
+        for strict in [false, true] {
+            let options = Options {
+                strict,
+                ..Options::default()
+            };
+            let speculated =
+                speculate_blocks(search, &blocks, &options, 8, &SearchStop::never()).unwrap();
+            if workers::cores() < 2 {
+                assert!(speculated.is_empty());
+                continue;
+            }
+            assert_eq!(speculated.len(), blocks.len());
+            for (index, (block, speculated)) in blocks.iter().zip(&speculated).enumerate() {
+                let (result, _, spent) = speculated.as_ref().expect("every block planned ahead");
+                let mut budget = TerminalSearchBudget::for_blocks(&blocks);
+                let before = budget.shared(search);
+                let expected = search.plan(
+                    block,
+                    alignments[index],
+                    &options,
+                    &mut budget,
+                    &mut SearchStop::never(),
+                );
+                match (&expected, result) {
+                    (None, None) => {}
+                    (Some(expected), Some(result)) => {
+                        assert!(crate::deflate::block::same_plans(expected, result));
+                    }
+                    _ => panic!("{} differs on block {index}", search.name()),
+                }
+                let spent_in_order = before.zip(budget.shared(search)).map(|(before, after)| {
+                    (before.0 - after.0, before.1 - after.1, after.2 > before.2)
+                });
+                assert_eq!(*spent, spent_in_order);
+                wins += usize::from(expected.is_some());
+                // From an allowance that just covers what it spent, the
+                // search ends the same way, as the walk relies on.
+                if let Some((work, prices, _)) = *spent {
+                    let mut covered = TerminalSearchBudget::for_blocks(&blocks);
+                    covered.set_shared(search, (work + 1, prices + 1));
+                    let again = search.plan(
+                        block,
+                        alignments[index],
+                        &options,
+                        &mut covered,
+                        &mut SearchStop::never(),
+                    );
+                    assert_eq!(again.is_some(), expected.is_some());
+                    if let (Some(again), Some(expected)) = (&again, &expected) {
+                        assert!(crate::deflate::block::same_plans(again, expected));
+                    }
+                    let (left_work, left_prices, failed) = covered.shared(search).unwrap();
+                    assert_eq!((left_work, left_prices, failed), (1, 1, 0));
+                }
+            }
+            // The walk checks each block it keeps against the in-order plan.
+            let _ = plan_terminal_blocks(
+                search,
+                &blocks,
+                &options,
+                None,
+                None,
+                &mut SearchStop::never(),
+            );
+        }
+        // R2, R5 and R20 each improve some of these blocks.
+        let fits = matches!(
+            search,
+            TerminalHeaderSearch::PayloadTradeoff
+                | TerminalHeaderSearch::PayloadChain
+                | TerminalHeaderSearch::SymbolSets
+        );
+        assert!(
+            !fits || workers::cores() < 2 || wins > 0,
+            "{}",
+            search.name()
+        );
+    }
+}
