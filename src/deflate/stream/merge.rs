@@ -11,10 +11,25 @@
 //! left-to-right pass prices each pair merged, at its real bit alignment, and
 //! keeps the merged block, which may absorb its next neighbor too, only when
 //! it is strictly smaller than the pair as encoded.
+//!
+//! Workers merge and plan every pair of neighbors ahead of the pass. A merged
+//! block's plan reads only its tokens, and alignment chooses between it and a
+//! stored block in order, so the pass keeps each pair's plan from a worker
+//! while the pair's left block is unmerged, and plans a merged block's pairs
+//! itself.
 
-use super::super::block::{plan_reusable_block, stored_block_bits};
+use super::super::block::{
+    pack_block_plan, plan_reusable_block, plan_reusable_block_unstored, store_packed_block_plan,
+    stored_block_bits, PackedBlockPlan, ReusableBlockPlan,
+};
 use super::*;
 use crate::deflate::model::alignment_after;
+
+/// Merged tokens per worker for the pairs planned ahead. On the Default
+/// inputs, merging and planning pairs cost at least 5.8 ns per merged token in
+/// every pass large enough for two workers, and starting a worker costs about
+/// 24 µs, so 16,384 tokens give a worker about four times its start-up cost.
+const MERGE_TOKENS_PER_WORKER: usize = 1 << 14;
 
 /// A block of the pass and, once merged, its plan at the bit alignment where
 /// it starts, which no later merge changes.
@@ -61,6 +76,55 @@ fn merge(left: &ParsedBlock, right: &ParsedBlock) -> Option<ParsedBlock> {
     make_range(&composite, Cut { token: 0, plain: 0 }, end)
 }
 
+/// Whether `left` and `right` may merge: neither is stored.
+fn mergeable(left: &ParsedBlock, right: &ParsedBlock) -> bool {
+    left.source_type != SourceBlockType::Stored && right.source_type != SourceBlockType::Stored
+}
+
+/// A pair of neighbors merged and planned on a worker, with the plan packed
+/// for the pass's own plan store.
+struct PlannedPair {
+    reusable: ReusableBlockPlan,
+    packed: Option<PackedBlockPlan>,
+}
+
+/// Each pair of neighbors that may merge, merged and planned on workers, by
+/// its left block's index. Empty for fewer than two such pairs or too little
+/// work, or when the stop cannot be shared; a pair the stop reached is left
+/// to the pass.
+fn plan_pairs_ahead(
+    blocks: &[ParsedBlock],
+    bounded: &Options,
+    stop: &SearchStop<'_>,
+) -> Vec<Option<PlannedPair>> {
+    let pairs = || {
+        blocks
+            .windows(2)
+            .filter(|pair| mergeable(&pair[0], &pair[1]))
+    };
+    let tokens = pairs()
+        .map(|pair| pair[0].tokens.len() + pair[1].tokens.len())
+        .sum::<usize>();
+    let most_workers = workers::most_workers(tokens, MERGE_TOKENS_PER_WORKER);
+    if pairs().nth(1).is_none() || most_workers < 2 {
+        return Vec::new();
+    }
+    workers::on_workers(blocks.len() - 1, most_workers, stop, |index, stop| {
+        let (left, right) = (blocks.get(index)?, blocks.get(index + 1)?);
+        if !mergeable(left, right) || stop.reached() {
+            return None;
+        }
+        let block = merge(left, right)?;
+        let reusable = plan_reusable_block(&block, bounded, stop);
+        // Stops only move forward: one not reached now left the plan whole.
+        if stop.reached() {
+            return None;
+        }
+        let packed = pack_block_plan(&block, bounded, &reusable);
+        Some(PlannedPair { reusable, packed })
+    })
+}
+
 fn finish(pending: Pending, alignment: u8, strict: bool) -> Option<PlannedBlock> {
     let (representation, bits) = match pending.plan {
         Some(plan) => plan,
@@ -93,9 +157,11 @@ impl MergePass {
 
     /// Price `left` and `right` as one block at `alignment`, where `left`
     /// starts, when neither is stored and their planned volume fits the work
-    /// left, which pays for it. Gives the merged block and its plan when that
-    /// is strictly smaller than `left_bits` and `right_bits` at the right
-    /// block's alignment. The outer `None` is an arithmetic overflow.
+    /// left, which pays for it, using `planned` when a worker planned them.
+    /// Gives the merged block and its plan when that is strictly smaller than
+    /// `left_bits` and `right_bits` at the right block's alignment. The outer
+    /// `None` is an arithmetic overflow.
+    #[allow(clippy::too_many_arguments)]
     fn merge_if_smaller(
         &mut self,
         left: &Pending,
@@ -103,6 +169,7 @@ impl MergePass {
         alignment: u8,
         left_bits: u64,
         right_bits: fn(&Pending, u8, bool) -> Option<u64>,
+        planned: Option<PlannedPair>,
         stop: &mut SearchStop<'_>,
     ) -> Option<Option<(ParsedBlock, (Representation, u64))>> {
         let strict = self.bounded.strict;
@@ -124,6 +191,9 @@ impl MergePass {
         self.work_left -= pair_work;
         let right_alignment = alignment_after(alignment, left_bits);
         let right_bits = right_bits(right, right_alignment, strict)?;
+        if let Some(planned) = planned {
+            return self.keep_planned_pair(left, right, alignment, left_bits, right_bits, planned);
+        }
         let Some(block) = merge(&left.block, &right.block) else {
             return Some(None);
         };
@@ -134,6 +204,44 @@ impl MergePass {
         );
         let smaller = plan.1 < left_bits.checked_add(right_bits)?;
         Some(smaller.then_some((block, plan)))
+    }
+
+    /// [`Self::merge_if_smaller`] with the pair's plan from a worker. A merged
+    /// block has no original bits to reuse, so its plan at `alignment` needs
+    /// only its length, and the pair is merged again only when kept. The plan
+    /// goes to this thread's store, as planning it here would have put it.
+    fn keep_planned_pair(
+        &self,
+        left: &Pending,
+        right: &Pending,
+        alignment: u8,
+        left_bits: u64,
+        right_bits: u64,
+        planned: PlannedPair,
+    ) -> Option<Option<(ParsedBlock, (Representation, u64))>> {
+        let plain_len = left
+            .block
+            .plain
+            .len()
+            .checked_add(right.block.plain.len())?;
+        if workers::VERIFY {
+            let expected = merge(&left.block, &right.block)
+                .filter(|block| block.plain.len() == plain_len && block.original.is_none())
+                .map(|block| plan_reusable_block_unstored(&block, &self.bounded));
+            if expected.is_some_and(|expected| expected.same_as(&planned.reusable)) {
+                workers::note(format_args!("kept merged pair"));
+            } else {
+                workers::mismatch(format_args!("merged pair of {plain_len} bytes"));
+            }
+        }
+        let plan = planned.reusable.at_alignment(plain_len, alignment, None);
+        if let Some(packed) = planned.packed {
+            store_packed_block_plan(packed);
+        }
+        if plan.1 >= left_bits.checked_add(right_bits)? {
+            return Some(None);
+        }
+        Some(merge(&left.block, &right.block).map(|block| (block, plan)))
     }
 }
 
@@ -160,13 +268,14 @@ fn plan_terminal_merges_with_work(
     stop: &mut SearchStop<'_>,
 ) -> Option<Vec<PlannedBlock>> {
     let mut pass = MergePass::new(options, work);
+    let mut ahead = plan_pairs_ahead(blocks, &pass.bounded, stop);
     let strict = options.strict;
     let mut plans = Vec::new();
     plans.try_reserve_exact(blocks.len()).ok()?;
     let mut bits = 0_u64;
     let mut changed = false;
     let mut current: Option<Pending> = None;
-    for block in blocks {
+    for (index, block) in blocks.iter().enumerate() {
         let next = Pending {
             block: block.try_clone_shared()?,
             plan: None,
@@ -175,11 +284,22 @@ fn plan_terminal_merges_with_work(
             current = Some(next);
             continue;
         };
+        // A worker planned this pair only while its left block is unmerged.
+        let planned = match left.plan {
+            None => ahead.get_mut(index - 1).and_then(Option::take),
+            Some(_) => None,
+        };
         let alignment = (bits % 8) as u8;
         let left_bits = pending_bits(&left, alignment, strict)?;
-        if let Some((block, plan)) =
-            pass.merge_if_smaller(&left, &next, alignment, left_bits, pending_bits, stop)?
-        {
+        if let Some((block, plan)) = pass.merge_if_smaller(
+            &left,
+            &next,
+            alignment,
+            left_bits,
+            pending_bits,
+            planned,
+            stop,
+        )? {
             changed = true;
             current = Some(Pending {
                 block,
@@ -254,8 +374,8 @@ pub(crate) fn plan_boundary_merges(
             let left_bits = group_bits(&left, alignment, strict)?;
             let next = groups_left.next();
             if let Some((right, true)) = &next {
-                if let Some((block, plan)) =
-                    pass.merge_if_smaller(&left, right, alignment, left_bits, group_bits, stop)?
+                if let Some((block, plan)) = pass
+                    .merge_if_smaller(&left, right, alignment, left_bits, group_bits, None, stop)?
                 {
                     bits = bits.checked_add(plan.1)?;
                     let group = Pending {

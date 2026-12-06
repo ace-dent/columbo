@@ -33,8 +33,9 @@ constant and replaced the verify switches with unit tests and the
 | `R_FINISH=1` | Each planning call's finish: the tightening of every plan after the last alignment-dependent one |
 | `R_FINISH_MIN=0` | The finish on workers for any number of tokens |
 
-The bounded-depth tree floor's trees followed on 6 December, after the merge,
-with no prototype switch ([Tree floors](#tree-floors)).
+The bounded-depth tree floor's trees and R16's merged pairs followed on 6
+December, after the merge, with no prototype switch ([Tree floors](#tree-floors),
+[Terminal merges](#terminal-merges)).
 
 Measurements use one local macOS arm64 host with eight cores and Columbo's
 optimized release builds; timed runs are alone on an awake host unless noted.
@@ -489,6 +490,48 @@ not find them there. In order, a file's second floor call cost about as much a
 block as its first (`kzipmix` 413 and 316 µs, `IMG_8555.png` 352 and 338 µs),
 so the caller's store answered little of it, and the workers do not send their
 plans back.
+
+### Terminal merges
+
+R16's pass (`plan_terminal_merges`) walks a settled stream's blocks left to
+right with a pending block. It merges the pending block with its neighbor,
+plans the merged block with the bounded planner, takes the cheaper of that
+plan and stored padding at the pending block's alignment, and keeps the merge
+when it is strictly smaller than the pair as encoded; the merged block then
+stays pending and may absorb its next neighbor. Timed in order in an
+instrumented build, Default on the 24 large rows ran 39 passes that priced 984
+pairs in 373 ms, 234 ms of it planning: 136 ms of `kzipmix`'s 1.88 s (442
+pairs, 109 ms planning) and 33 ms of `IMG_8555.png`'s 1.21 s. They kept 139
+merges, and priced 134 pairs whose pending block was already merged. Over all
+1,476 Default inputs, 2,132 passes priced 3,663 pairs in 1.07 s; neither the
+work budget nor the stop ended a pass. Merging a pair copies both blocks'
+tokens and bytes, and took most of the rest: on `sample-clouds2-400x300.png`
+six pairs of 1.49 million tokens took 8.6 ms, 0.3 ms of it planning.
+
+Workers (`on_workers`) now merge and plan every pair of non-stored neighbors
+ahead of the walk, at most one worker per 16,384 merged tokens: every pass
+large enough for two workers cost at least 5.8 ns per merged token, so a worker
+gets about four times its start-up cost. A merged block's plan reads only its tokens and counts, and a merged
+block has no original bits to reuse, so alignment enters only where the walk
+chooses between the plan and stored padding, which it does itself, at the
+real alignment. The walk takes a pair's plan from its worker while the pair's
+left block is unmerged, after charging the pair's work and checking the stop
+as before, and merges the two blocks again only for a merge it keeps; it plans
+the pairs of a merged pending block itself. A worker that the stop reached
+leaves its pair to the walk. Unit tests and `verify-parallel` builds merge and
+plan each pair taken again in order, without the plan store, and report any
+difference; the feature build notes each as `parallel kept merged pair`.
+GZIP member merging's rounds at joined-stream boundaries stay in order; no
+Default input ran them.
+
+A block's plan from a worker would otherwise stay in the worker's store, and
+later steps plan merged blocks again: R15 re-cuts them after a win, and a
+later pass meets the pairs it priced before. Each worker therefore packs its
+plan for the store, and the walk stores each plan it takes, as planning it in
+order would have. A pair the caller's store already held is planned again on a
+worker: in order, 702 of the 3,663 pricings found their plan stored, mostly in
+small passes on ZIP members, but only 81 of 2,109 in passes of 16,384 merged
+tokens or more.
 
 ## Results
 
@@ -1199,6 +1242,42 @@ Max 10 s:
 Executable size: 1,172,912 bytes, unchanged; `__text` 1,092,104 → 1,096,504
 bytes, on the same pages.
 
+### Terminal merge results
+
+A `verify-parallel` build gave the sequential build's output on all 1,476
+Default inputs and all 836 completing deft4j Max rows at `-t 60`, with no
+mismatch among 2,754 and 684 merged pairs checked (Default on 331 inputs, Max
+on 22 rows). A unit test checks that the pairs workers plan are the in-order
+ones and that the pass stores them.
+
+Main (`a4ab3d5`) against the change, both distribution executables, each input
+alone, the builds alternating per input, after a 15-minute rest; Default rested
+for the previous run's length, 1–5 s, before each run of the large rows, and
+Max 10 s:
+
+| Set | Wall | User CPU | Summed peak memory |
+| --- | --- | --- | --- |
+| 24 large rows, Default, two passes | 12.70 → 12.45 s, 12.61 → 12.25 s (−2.0%, −2.9%) | +0.3%, +0.0% | 1.83 → 1.84 GB, 1.82 → 1.81 GB |
+| 1,476 Default inputs | 122.14 → 121.94 s (−0.2%) | −0.2% | 35.08 → 35.16 GB (+0.2%) |
+| 24 large rows, Max `-t 10` | 291.50 → 290.36 s (−0.4%) | −0.1% | 9.53 → 9.57 GB (+0.4%) |
+
+- Default gave main's output on every input: `kzipmix` 1.94 and 1.98 →
+  1.87 and 1.85 s (−5%), `IMG_8555.png` 1.26 and 1.28 → 1.23 and 1.21 s.
+- Max: 22 of 24 rows identical. The other two ended smaller:
+  `interlaced_grayscale_alpha_16_should_be_grayscale_alpha_8.png` 119,011 →
+  118,979 bytes and `4.2.03.png` 748,425 → 748,424, where the deadline cut
+  them.
+
+Executable size: 1,172,912 → 1,189,344 bytes, one 16 KiB page more; `__text`
+1,096,504 → 1,101,912 bytes (+5,408), about 750 bytes past the room left on
+main's last page. In unstripped builds, the pass as inlined into the terminal
+header search grew 2,824 bytes, the workers' job took 1,304, and the merge,
+now called from three places, 472 out of line. A variant that priced both
+paths in one place and stored a worker's plan only for a merge it kept, from
+the walk's own merge, grew `__text` by 4,588 bytes and stayed on main's pages
+with 63 bytes to spare; later steps would then plan a rejected pair again
+where planning it in order would have stored it.
+
 ## Remaining sequential time
 
 Before the Normal route pool, `kzipmix`'s largest remaining sequential costs in
@@ -1256,6 +1335,8 @@ in the tree floors. These overlap where one calls another. The boundary program
 took 52 and 94 on `5.1.11.png` and `mail-fs8.png`, the two of the six that run
 it. Pricing bounded-depth trees took 168 and 62, counting every caller; the
 tree floors' share of it now runs on workers ([Tree floors](#tree-floors)).
+Of the merge passes, R16's pricing of merged pairs (`merge_if_smaller`) took
+122 and 29; it now runs on workers too ([Terminal merges](#terminal-merges)).
 
 Artifacts: `work/default-par-20261203/`, `work/normal-par-20261203/`,
 `work/benchmark-build-parallel-20261203/`, `work/next-par-20261203/`,

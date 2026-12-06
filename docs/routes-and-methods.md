@@ -6533,6 +6533,16 @@ together.
    the pass continues; completed merges are kept. The pass returns plans only if
    some merge happened.
 
+**Workers.** With at least two pairs of non-stored neighbors whose merged
+blocks hold 32,768 tokens in all, workers merge and plan every such pair ahead
+of the walk, at most one worker per 16,384 of those tokens. A merged block's
+plan reads only its tokens and has no original bits, so the walk chooses
+between it and stored padding at the pending block's alignment itself, and
+takes a pair's plan from its worker while the pair's left block is unmerged. It
+plans the pairs of a merged pending block itself, and merges the two blocks
+again only for a merge it keeps
+([parallel Default finishing](research/parallel-default-finish.md#terminal-merges)).
+
 **Acceptance.** The rebuilt stream must be strictly smaller, in bytes and then
 meaningful bits.
 
@@ -11660,7 +11670,8 @@ The Speed column rates the work each site runs, in the classes of the
   never depends on them: R13–R15 and R17, R1c's sweeps and re-plans, the
   Normal route's pool, D4, the boundary program's edges, the source-aligned
   floor, each planning call's finish, the bounded-depth tree floor and its
-  rescue, and the validated reparse and emit of each rewrite
+  rescue, R16's merged pairs, and the validated reparse and emit of each
+  rewrite
   ([parallel Default finishing](research/parallel-default-finish.md)). A step
   starts at most one worker per its minimum work, up to eight, and none beyond
   the cores the ZIP, GZIP and PNG lanes at work leave.

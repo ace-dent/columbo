@@ -209,6 +209,17 @@ impl ReusableBlockPlan {
         }
     }
 
+    /// Whether `self` and `other` are the same plan, when verifying a plan
+    /// made on a worker.
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        self.bits == other.bits
+            && match (&self.representation, &other.representation) {
+                (Representation::Dynamic(left), Representation::Dynamic(right)) => left == right,
+                (Representation::Original(left), Representation::Original(right)) => left == right,
+                (left, right) => std::mem::discriminant(left) == std::mem::discriminant(right),
+            }
+    }
+
     fn into_alignment(
         self,
         block: &ParsedBlock,
@@ -536,14 +547,41 @@ pub(crate) fn plan_reusable_block_unstored(
 /// Keep a complete plan for `block` made on another thread in this thread's
 /// store, as [`plan_reusable_block`] would have.
 pub(crate) fn store_block_plan(block: &ParsedBlock, options: &Options, plan: &ReusableBlockPlan) {
-    let key = BlockPlanKey::new(block, options);
-    if let Some(entry) = StoredBlockPlan::pack(&key, block, plan) {
-        let _ = BLOCK_PLAN_STORE.try_with(|store| {
-            if let Ok(mut store) = store.try_borrow_mut() {
-                store.insert(key.fingerprint, entry);
-            }
-        });
+    if let Some(packed) = pack_block_plan(block, options, plan) {
+        store_packed_block_plan(packed);
     }
+}
+
+/// A complete plan for a block, packed on the thread that made it for
+/// another thread's store, so that thread need not keep the block.
+pub(crate) struct PackedBlockPlan {
+    fingerprint: u64,
+    entry: StoredBlockPlan,
+}
+
+/// Pack a complete plan for `block` for [`store_packed_block_plan`]; `None`
+/// when the store would not keep it.
+pub(crate) fn pack_block_plan(
+    block: &ParsedBlock,
+    options: &Options,
+    plan: &ReusableBlockPlan,
+) -> Option<PackedBlockPlan> {
+    let key = BlockPlanKey::new(block, options);
+    let entry = StoredBlockPlan::pack(&key, block, plan)?;
+    Some(PackedBlockPlan {
+        fingerprint: key.fingerprint,
+        entry,
+    })
+}
+
+/// Keep a plan packed on another thread in this thread's store, as
+/// [`plan_reusable_block`] would have kept it.
+pub(crate) fn store_packed_block_plan(packed: PackedBlockPlan) {
+    let _ = BLOCK_PLAN_STORE.try_with(|store| {
+        if let Ok(mut store) = store.try_borrow_mut() {
+            store.insert(packed.fingerprint, packed.entry);
+        }
+    });
 }
 
 /// Drop this thread's stored block plans. A top-level optimization calls this

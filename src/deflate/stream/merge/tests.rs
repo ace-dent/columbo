@@ -195,3 +195,51 @@ fn boundary_merges_keep_neighbors_whose_statistics_differ() {
             .is_none()
     );
 }
+
+#[test]
+fn pairs_planned_ahead_are_the_pairs_planned_in_order() {
+    let part = regime(0..8, 300);
+    let other = regime(160..176, 300);
+    let stored = regime(0..255, 64);
+    let blocks = parsed_blocks(
+        &[
+            (&part, false),
+            (&other, false),
+            (&stored, true),
+            (&part, false),
+            (&part, false),
+        ],
+        true,
+    );
+    assert_eq!(blocks.len(), 5);
+    let options = Options::default();
+    let bounded = options.without_exhaustive();
+    let ahead = plan_pairs_ahead(&blocks, &bounded, &SearchStop::never());
+    if workers::cores() < 2 {
+        assert!(ahead.is_empty());
+        return;
+    }
+    assert_eq!(ahead.len(), blocks.len() - 1);
+    for (index, planned) in ahead.iter().enumerate() {
+        let (left, right) = (&blocks[index], &blocks[index + 1]);
+        let Some(planned) = planned else {
+            assert!(!mergeable(left, right));
+            continue;
+        };
+        let block = merge(left, right).unwrap();
+        let expected = plan_reusable_block_unstored(&block, &bounded);
+        assert!(planned.reusable.same_as(&expected));
+        assert!(planned.packed.is_some());
+    }
+    // A single pair stays with the pass.
+    assert!(plan_pairs_ahead(&blocks[..2], &bounded, &SearchStop::never()).is_empty());
+
+    // The pass keeps each plan in this thread's store, as planning in order
+    // would.
+    let merged = merge(&blocks[3], &blocks[4]).unwrap();
+    assert!(crate::deflate::block::stored_block_plan(&merged, &bounded).is_none());
+    let plans = plan_terminal_merges(&blocks, &options, &mut SearchStop::never()).unwrap();
+    let lengths: Vec<_> = plans.iter().map(|plan| plan.plain.len()).collect();
+    assert_eq!(lengths, [300, 300, 64, 600]);
+    assert!(crate::deflate::block::stored_block_plan(&merged, &bounded).is_some());
+}
