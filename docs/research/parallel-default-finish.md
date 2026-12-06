@@ -33,6 +33,9 @@ constant and replaced the verify switches with unit tests and the
 | `R_FINISH=1` | Each planning call's finish: the tightening of every plan after the last alignment-dependent one |
 | `R_FINISH_MIN=0` | The finish on workers for any number of tokens |
 
+The bounded-depth tree floor's trees followed on 6 December, after the merge,
+with no prototype switch ([Tree floors](#tree-floors)).
+
 Measurements use one local macOS arm64 host with eight cores and Columbo's
 optimized release builds; timed runs are alone on an awake host unless noted.
 
@@ -453,6 +456,39 @@ work, six times a worker's start. The plans move into one lock each rather
 than being copied. Plans that no worker took, as when `R_CORES` grants fewer
 than two workers, are tightened in order. `R_VERIFY=2` tightens each plan
 again in order and reports any that differ.
+
+### Tree floors
+
+The bounded-depth tree floor (`refine_with_bounded_depth_tree_floor`) walks a
+completed stream's blocks in order and prices every feasible bounded-depth
+payload tree for each dynamic block, closing its search at the first block
+after the stop is reached; Max's rescue after the hard stop prices the same
+trees without a stop. A block's trees read only its own tokens and symbol
+counts: not its alignment, the other blocks, or the deadline, except to stop.
+Timed in order in an instrumented build, Default on the 24 large rows priced
+1,443 blocks in 61 calls in 631 ms, about 440 µs a block (280–670 µs per row):
+187 ms of `kzipmix`'s 2.04 s and 71 ms of `IMG_8555.png`'s 1.25 s. The parse
+before it took 1 ms in all, and the rebuild of an improved stream 115 ms,
+already in runs. Over all 1,476 Default inputs the pricing took 1.32 s, 1.14 s
+of it in calls with four or more dynamic blocks; the cheapest call averaged
+43 µs a block.
+
+Workers (`on_workers`) now price every dynamic block's trees ahead of the walk,
+at most one worker per two dynamic blocks, which gives a worker about four
+times its start-up cost in the cheapest case. A pricing the stop did not reach
+is the walk's own, so the walk takes each block's trees from the workers. Once
+the stop is reached, the walk closes its search at the first block no worker
+priced, so trees priced before the stop are kept. Unit tests and
+`verify-parallel` builds price each whole tree again in order, without a stop,
+and report any difference; the feature build notes each as
+`parallel kept bounded-depth tree`. The compact payload-tree floor, at most
+eight blocks and 4,096 tokens, stays in order.
+
+A worker's header plans stay in its own thread's store, so a later call does
+not find them there. In order, a file's second floor call cost about as much a
+block as its first (`kzipmix` 413 and 316 µs, `IMG_8555.png` 352 and 338 µs),
+so the caller's store answered little of it, and the workers do not send their
+plans back.
 
 ## Results
 
@@ -1130,6 +1166,39 @@ The merge was smaller at 11 and 16 s, larger at 10 and 14 s, and equal from
 Executable size: 1,172,896 bytes, as before the merge; `__text` 1,090,396
 bytes.
 
+### Tree floor results
+
+A `verify-parallel` build gave the sequential build's output on all 1,476
+Default inputs and all 836 completing deft4j Max rows at `-t 60`, with no
+mismatch among 3,524 and 1,991 trees checked (Default on 267 inputs, Max on 15
+rows). A unit test checks that the trees workers price are the in-order ones.
+
+Main (`3625589`) against the change, both distribution executables, each input
+alone, the builds alternating per input, after a 15-minute rest; Default rested
+for the previous run's length, 1–5 s, before each run of the large rows, and
+Max 10 s:
+
+| Set | Wall | User CPU | Summed peak memory |
+| --- | --- | --- | --- |
+| 24 large rows, Default, two passes | 13.00 → 12.44 s, 12.63 → 12.19 s (−4.4%, −3.5%) | +1.2%, +1.0% | 1.82 → 1.83 GB, 1.81 → 1.80 GB |
+| 1,476 Default inputs | 121.89 → 121.66 s (−0.2%) | +0.6% | 34.98 → 35.17 GB (+0.5%) |
+| 24 large rows, Max `-t 10` | 289.91 → 289.96 s (+0.0%) | +2.3% | 9.63 → 9.67 GB (+0.4%) |
+
+- Default gave main's output on every input: `kzipmix` 2.03 and 2.06 →
+  1.87 and 1.86 s (−9%), `IMG_8555.png` 1.29 and 1.24 → 1.23 and 1.21 s.
+- Max: 22 of 24 rows identical. `4.2.03.png` ended 1 byte smaller (748,426 →
+  748,425) and `IMG_8555.png` 72 bytes larger (846,044 → 846,116). Rerun
+  alone after a 15-minute rest, the builds alternating with 10 s between runs,
+  `IMG_8555.png` at 10 s gave 846,034–846,225 bytes on main in six runs
+  (846,059 in three) and 846,116, the switches-on basin above, in all six on
+  the change; both gave 846,269 twice at 20 s and 845,804 twice at 40 s. The
+  change's result lies within main's own range and equals it at twice and four
+  times the time: a deadline basin. Its runs at 10 s took 16.3 s on average
+  against 16.1 s.
+
+Executable size: 1,172,912 bytes, unchanged; `__text` 1,092,104 → 1,096,504
+bytes, on the same pages.
+
 ## Remaining sequential time
 
 Before the Normal route pool, `kzipmix`'s largest remaining sequential costs in
@@ -1185,7 +1254,8 @@ and 73, the validated reparse 127 and 67 (the caller's own run included), the
 slide rounds 108 and 29, and the Default floor's feedback 71 and 35, most of it
 in the tree floors. These overlap where one calls another. The boundary program
 took 52 and 94 on `5.1.11.png` and `mail-fs8.png`, the two of the six that run
-it.
+it. Pricing bounded-depth trees took 168 and 62, counting every caller; the
+tree floors' share of it now runs on workers ([Tree floors](#tree-floors)).
 
 Artifacts: `work/default-par-20261203/`, `work/normal-par-20261203/`,
 `work/benchmark-build-parallel-20261203/`, `work/next-par-20261203/`,

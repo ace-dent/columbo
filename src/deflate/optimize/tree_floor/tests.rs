@@ -4,7 +4,47 @@
 use super::super::emit_plans;
 use super::super::test_support::{corpus_file, png_raw_deflate};
 use super::*;
+use crate::deflate::header::test_support::{
+    header_tree_test_block, literal_span_test_block, payload_tradeoff_test_block,
+    rotation_test_block,
+};
 use crate::deflate::parse::parse_stream;
+
+#[test]
+fn trees_priced_ahead_are_the_trees_priced_in_order() {
+    let mut fixed = header_tree_test_block();
+    fixed.source_type = SourceBlockType::Fixed;
+    let blocks = [
+        literal_span_test_block(),
+        fixed,
+        header_tree_test_block(),
+        payload_tradeoff_test_block(),
+        rotation_test_block(&[1, 1]),
+    ];
+    for exhaustive in [false, true] {
+        let ahead =
+            price_bounded_depth_trees_ahead(&blocks, true, exhaustive, &SearchStop::never());
+        if workers::cores() < 2 {
+            assert!(ahead.is_empty());
+            continue;
+        }
+        assert_eq!(ahead.len(), blocks.len());
+        for (block, ahead) in blocks.iter().zip(ahead) {
+            if block.source_type != SourceBlockType::Dynamic {
+                assert!(ahead.is_none());
+                continue;
+            }
+            let (tree, whole) = ahead.expect("workers price every dynamic block");
+            assert!(whole);
+            let expected =
+                price_bounded_depth_tree(block, true, exhaustive, &mut SearchStop::never());
+            assert_eq!(tree, expected);
+        }
+    }
+    assert!(
+        price_bounded_depth_trees_ahead(&blocks[..2], true, false, &SearchStop::never()).is_empty()
+    );
+}
 
 #[test]
 #[ignore = "requires the private tests/fixtures corpus"]

@@ -2406,6 +2406,14 @@ Default skips it and Max runs a fixed rescue instead: the Max pass over every
 dynamic block, ignoring the stop. Ignoring the stop makes the result independent
 of when the deadline fired, and the size and block limits below bound the work.
 
+**Workers.** With four or more dynamic blocks, workers price steps 2–5 for
+every dynamic block ahead of the walk, at most one worker per two blocks, and
+the walk takes each block's best plan from them. A block's pricing reads only
+its own tokens and counts, so a worker gives the walk's plan. Once the stop is
+reached, the walk stops searching at the first block no worker priced; the
+blocks before it keep their workers' plans
+([parallel Default finishing](research/parallel-default-finish.md#tree-floors)).
+
 **Acceptance.** Per block, strictly fewer bits than as encoded; per stream,
 strictly fewer bits, then the usual strict comparison.
 
@@ -11452,11 +11460,12 @@ floor never sees a block above the floor's limits.
 
 ## Multithreading
 
-The CLI processes files one at a time; there is no persistent thread pool and no
-thread-count option. Parallelism comes from scoped worker threads at the fixed
-sites below, all inside one file's work; the CLI spinner is the only other
-thread. Each site has its own size bounds and joins every thread it started
-before the wrapper is rebuilt.
+The CLI processes files one at a time; there is no persistent thread pool.
+Parallelism comes from scoped worker threads at the fixed sites below, all
+inside one file's work; the CLI spinner is the only other thread. Each site has
+its own size bounds and joins every thread it started before the wrapper is
+rebuilt. `--threads <n>` caps the cores the planning steps count and the ZIP,
+GZIP and PNG lanes; Max's route workers are not capped.
 
 Some work never overlaps. A standalone raw or zlib stream uses the `Complete`
 floor policy, which has no bounded phase, so it starts no worker at all. GZIP
@@ -11485,6 +11494,7 @@ The Speed column rates the work each site runs, in the classes of the
 | [Floor-seeded continuation](#m7a-best-first-floor-continuation) | M7a; M5. | ≤2 workers beside the caller | slow |
 | [Bounded follow-up](#m10b-bounded-deft-refinement) | Max; bounded floor policy; G0; a worker route below is eligible. | ≤2 workers beside the caller | slow |
 | [Floor-seeded bounded grouping](#m7-floor-descendant) | M7 selects standalone grouping ([gates](#inner-stream-planner-gates)). | ≤4 workers, ≤ hardware threads and ≤ block count | medium |
+| [Planning steps](research/parallel-default-finish.md) | A step with independent pieces has enough work for two workers. | ≤8 workers per step, ≤ the cores the lanes leave | medium to slow |
 | CLI spinner | Standard error is an interactive terminal. | 1 presentation thread | fast |
 
 **Site details**
@@ -11644,6 +11654,16 @@ The Speed column rates the work each site runs, in the classes of the
   is chosen serially, so the result is deterministic. The ordinary planner
   prices the same table serially. A row block whose worker fails to spawn is
   priced on the caller.
+- **Planning steps.** Steps that take independent blocks, block pairs or range
+  edges make them on workers ahead of the in-order step, which keeps a
+  worker's result only where it would have made the same one, so the output
+  never depends on them: R13–R15 and R17, R1c's sweeps and re-plans, the
+  Normal route's pool, D4, the boundary program's edges, the source-aligned
+  floor, each planning call's finish, the bounded-depth tree floor and its
+  rescue, and the validated reparse and emit of each rewrite
+  ([parallel Default finishing](research/parallel-default-finish.md)). A step
+  starts at most one worker per its minimum work, up to eight, and none beyond
+  the cores the ZIP, GZIP and PNG lanes at work leave.
 - **CLI spinner.** In the default report mode the CLI starts it for each file.
   In verbose mode the report coordinator starts it once the format and stream
   count are known, pauses it while it prints reports and stops it before the
@@ -11652,7 +11672,8 @@ The Speed column rates the work each site runs, in the classes of the
   without escape-code support get ASCII frames. It only presents and changes no
   result.
 
-Thread counts have no global cap, and nested sites multiply. In the APNG Max
+Apart from the planning steps, thread counts have no global cap, and nested
+sites multiply. In the APNG Max
 race, for example, the Max side runs up to 8 image lanes whose streams can start
 route workers, beside the Default worker's own lanes; one such run used 17
 threads at about 700% CPU on eight cores

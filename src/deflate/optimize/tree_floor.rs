@@ -5,7 +5,8 @@
 //! candidate's blocks without changing tokens: the compact payload-tree floor
 //! and its balanced closure, the bounded-depth floor and its rescue after the
 //! hard stop, and the compact balanced-tree floor (D3, M4). R18 runs them
-//! again at the end of the finish.
+//! again at the end of the finish. The bounded-depth floor and its rescue
+//! price their blocks' trees on workers ahead of their in-order loops.
 
 use crate::progress::Progress;
 use crate::{Options, Result};
@@ -21,14 +22,22 @@ use crate::deflate::header::{
     plan_bounded_depth_tree_candidate, plan_columbo_balanced_tree_candidate,
     plan_for_explicit_lengths, plan_rle_smoothed_tree_candidate,
 };
-use crate::deflate::model::{alignment_after, PlannedBlock, Representation, SourceBlockType};
+use crate::deflate::model::{
+    alignment_after, DynamicPlan, ParsedBlock, PlannedBlock, Representation, SourceBlockType,
+};
 use crate::deflate::stop::SearchStop;
+use crate::deflate::workers;
 
 const RLE_SMOOTHED_TREE_FLOOR_MAX_BLOCKS: usize = 8;
 /// Limits for the bounded-depth tree rescue after the hard stop; its block
 /// limit is [`NARROW_SOURCE_LIST_MAX_BLOCKS`].
 const BOUNDED_DEPTH_RESCUE_MAX_COMPRESSED: usize = 1_024 * 1_024;
 const BOUNDED_DEPTH_RESCUE_MAX_DECODED: u64 = 1_024 * 1_024;
+/// Dynamic blocks per worker for the bounded-depth trees. In Default, pricing
+/// a block's trees took 440 µs on average over the large rows and 43 µs in the
+/// cheapest call on any input, and starting a worker costs about 24 µs, so two
+/// blocks give a worker about four times its start-up cost in work.
+const BOUNDED_DEPTH_BLOCKS_PER_WORKER: usize = 2;
 
 /// Apply the terminal tree floors to one complete candidate, keeping the
 /// candidates it replaced for Max's final close.
@@ -222,8 +231,10 @@ pub(super) fn refine_with_compact_balanced_tree_floor(
 }
 
 /// Price every feasible bounded-depth payload tree for each dynamic block of a
-/// completed stream. If the stop is reached during a block, that block keeps
-/// its best completed tree and later blocks keep their original codes.
+/// completed stream, on workers ahead of the walk where there are enough
+/// blocks. Once the stop is reached, the search closes at the first block no
+/// worker priced: a block whose pricing the stop cut short keeps its best
+/// completed tree, and later blocks keep their original codes.
 pub(super) fn refine_with_bounded_depth_tree_floor(
     candidate: &Candidate,
     options: &Options,
@@ -241,11 +252,20 @@ pub(super) fn refine_with_bounded_depth_tree_floor(
     if plans.try_reserve_exact(stream.blocks.len()).is_err() {
         return Ok(None);
     }
+    let mut ahead = price_bounded_depth_trees_ahead(
+        &stream.blocks,
+        options.strict,
+        options.exhaustive,
+        expired,
+    );
     let mut alignment = 0_u8;
     let mut improved = false;
     let mut search_open = true;
-    for block in &stream.blocks {
-        if search_open && expired.reached() {
+    for (index, block) in stream.blocks.iter().enumerate() {
+        let ahead = ahead.get_mut(index).and_then(Option::take);
+        // A tree priced ahead is kept even once the stop is reached: the
+        // search closes at the first block left to this loop after it.
+        if search_open && ahead.is_none() && expired.reached() {
             search_open = false;
         }
         let Some(original) = reusable_original_bits(block, alignment, options.strict) else {
@@ -253,12 +273,11 @@ pub(super) fn refine_with_bounded_depth_tree_floor(
         };
         let bounded = (search_open && block.source_type == SourceBlockType::Dynamic)
             .then(|| {
-                plan_bounded_depth_tree_candidate(
-                    &block.tokens,
-                    &block.literal_frequencies,
-                    &block.distance_frequencies,
+                bounded_depth_tree(
+                    ahead,
+                    block,
+                    index,
                     options.strict,
-                    options.exhaustive,
                     options.exhaustive,
                     expired,
                 )
@@ -324,18 +343,20 @@ fn refine_with_bounded_depth_tree_rescue(
     let mut alignment = 0_u8;
     let mut improved = false;
     let mut never_expires = SearchStop::never();
-    for block in &stream.blocks {
+    let mut ahead =
+        price_bounded_depth_trees_ahead(&stream.blocks, options.strict, true, &never_expires);
+    for (index, block) in stream.blocks.iter().enumerate() {
         let Some(original) = reusable_original_bits(block, alignment, options.strict) else {
             return Ok(None);
         };
+        let ahead = ahead.get_mut(index).and_then(Option::take);
         let bounded = (block.source_type == SourceBlockType::Dynamic)
             .then(|| {
-                plan_bounded_depth_tree_candidate(
-                    &block.tokens,
-                    &block.literal_frequencies,
-                    &block.distance_frequencies,
+                bounded_depth_tree(
+                    ahead,
+                    block,
+                    index,
                     options.strict,
-                    true,
                     true,
                     &mut never_expires,
                 )
@@ -371,6 +392,80 @@ fn refine_with_bounded_depth_tree_rescue(
         &mut never_expires,
     )?;
     Ok((rebuilt.bits < candidate.bits).then(|| rebuilt.named("Bounded-depth tree rescue")))
+}
+
+/// Each dynamic block's bounded-depth tree, priced on workers ahead of the
+/// in-order loop, and whether the stop left its pricing whole. Empty for too
+/// few dynamic blocks, or when the stop cannot be shared; a block the stop
+/// reached before a worker started it is left to the loop. Pricing reads only
+/// the block's own tokens and counts, so a whole pricing gives the loop's tree.
+fn price_bounded_depth_trees_ahead(
+    blocks: &[ParsedBlock],
+    strict: bool,
+    exhaustive: bool,
+    stop: &SearchStop<'_>,
+) -> Vec<Option<(Option<DynamicPlan>, bool)>> {
+    let dynamic = blocks
+        .iter()
+        .filter(|block| block.source_type == SourceBlockType::Dynamic)
+        .count();
+    let most_workers = workers::most_workers(dynamic, BOUNDED_DEPTH_BLOCKS_PER_WORKER);
+    if dynamic < 2 || most_workers < 2 {
+        return Vec::new();
+    }
+    workers::on_workers(blocks.len(), most_workers, stop, |index, stop| {
+        let block = blocks.get(index)?;
+        if block.source_type != SourceBlockType::Dynamic || stop.reached() {
+            return None;
+        }
+        let tree = price_bounded_depth_tree(block, strict, exhaustive, stop);
+        Some((tree, !stop.reached()))
+    })
+}
+
+/// A dynamic block's bounded-depth tree: the one priced ahead, if any, or one
+/// priced here. When verifying, a whole pricing ahead is checked against the
+/// pricing here without a stop.
+fn bounded_depth_tree(
+    ahead: Option<(Option<DynamicPlan>, bool)>,
+    block: &ParsedBlock,
+    index: usize,
+    strict: bool,
+    exhaustive: bool,
+    stop: &mut SearchStop<'_>,
+) -> Option<DynamicPlan> {
+    let Some((tree, whole)) = ahead else {
+        return price_bounded_depth_tree(block, strict, exhaustive, stop);
+    };
+    if workers::VERIFY && whole {
+        let expected =
+            price_bounded_depth_tree(block, strict, exhaustive, &mut SearchStop::never());
+        if expected == tree {
+            workers::note(format_args!("kept bounded-depth tree"));
+        } else {
+            workers::mismatch(format_args!("bounded-depth tree of block {index}"));
+        }
+    }
+    tree
+}
+
+/// [`plan_bounded_depth_tree_candidate`] for one block, with the header search
+/// and independent depths both set by `exhaustive`.
+fn price_bounded_depth_tree(
+    block: &ParsedBlock,
+    strict: bool,
+    exhaustive: bool,
+    stop: &mut SearchStop<'_>,
+) -> Option<DynamicPlan> {
+    plan_bounded_depth_tree_candidate(
+        &block.tokens,
+        &block.literal_frequencies,
+        &block.distance_frequencies,
+        strict,
+        exhaustive,
+        exhaustive,
+        stop,
+    )
 }
 
 fn bounded_depth_rescue_sizes_are_bounded(compressed_bytes: usize, decoded_bytes: u64) -> bool {
