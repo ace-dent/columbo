@@ -152,7 +152,9 @@ concurrent-edit, force-kill, and sync-failure tests deterministic.
 
 `tests/public_api.rs` exercises the library as an external consumer.
 `tests/cli_output.rs` runs the CLI executable to check report streams,
-`--out` validation, and the stdin and stdout pipes. `tests/local_corpus.rs` holds opt-in public-API regressions
+`--out` validation, and the stdin and stdout pipes. `tests/threads.rs` runs it
+with and without `--threads` on generated files and checks that the output
+does not change. `tests/local_corpus.rs` holds opt-in public-API regressions
 backed by local files. `tests/test_check_binary_paths.py` checks the
 distribution path audit, and `tests/test_build_distribution.py` checks
 concurrent packaging and failure cleanup with synthetic executables and a fake

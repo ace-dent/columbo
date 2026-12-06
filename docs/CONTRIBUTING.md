@@ -72,8 +72,10 @@ and read their fixtures at runtime. With the corpus available locally, run all
 checks, including those regressions, with:
 
 ```sh
-cargo test --all-targets -- --include-ignored
+cargo test --all-targets -- --include-ignored --skip max_output_does_not_depend
 ```
+
+The `--skip` leaves out a slow test; see the next paragraphs.
 
 `tests/local_corpus.rs` contains the public-API corpus regressions; four additional
 raw-optimizer regressions live in the unit tests under `src/deflate/optimize/`. A corpus
@@ -81,8 +83,10 @@ test run with `--ignored` or `--include-ignored` fails if its fixture is missing
 rather than passing silently. The relative fixture names in these tests describe
 the expected local layout under `tests/fixtures/`.
 
-One generated regression is also ignored, because it is slow rather than
-private: `optimizes_a_zip_like_the_reported_one_beyond_the_base_model_limit` in
+Two generated tests are also ignored, because they are slow rather than
+private. The Max test in `tests/threads.rs` would take hours on a debug build;
+it is described under [Worker threads](#worker-threads).
+`optimizes_a_zip_like_the_reported_one_beyond_the_base_model_limit` in
 `src/format/zip/tests.rs` builds a ZIP like one from a bug report, whose 68.9 MB
 member has a parsed model over the 256 MiB base limit, and optimizes it. A
 release build runs it in about 12 seconds and 2.4 GB; a debug build, as under
@@ -113,6 +117,19 @@ cargo build --release --features verify-parallel
 
 Its output must match an ordinary build's byte for byte. It is slower, and is
 not for distribution.
+
+`tests/threads.rs` runs the executable without a limit and with `--threads 1`,
+`4` and `8` on a generated PNG, APNG, GZIP and ZIP, which take the image and
+member workers, and checks that the output never changes. A limit at or above
+the machine's cores runs as no limit. The Default test runs with the other
+tests. The Max test uses the longest timeout, 4,000 seconds, since a search its
+timeout cuts short may end elsewhere. It is ignored because a debug build would
+take hours: its first run alone takes over four minutes. A release build runs
+it in about 7 minutes:
+
+```sh
+cargo test --release --test threads -- --ignored
+```
 
 ### Distribution executables
 
