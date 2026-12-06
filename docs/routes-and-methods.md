@@ -4577,6 +4577,14 @@ keeps each order as an independent candidate:
   [S0](#s0-source-max-state-order), are listed under
   [Per-block token search](#per-block-token-search).
 
+**Workers.** With four or more blocks, workers plan and re-spell every block
+of the endpoint-proven lineage ahead of its walk, at most one worker per two
+blocks, each at the alignment that the original bits of the blocks before it
+give. The walk keeps a worker's block when that alignment was right or the
+block's planning did not depend on it, and plans any other block itself; once
+the stop cuts a block short, it plans every later block itself
+([parallel Default finishing](research/parallel-default-finish.md#proven-submatch-route)).
+
 **D1: match-preserving Default feedback.** For a one-block source, D1 builds two
 seeds and settles each through both replay orders:
 
@@ -11670,8 +11678,8 @@ The Speed column rates the work each site runs, in the classes of the
   never depends on them: R13–R15 and R17, R1c's sweeps and re-plans, the
   Normal route's pool, D4, the boundary program's edges, the source-aligned
   floor, each planning call's finish, the bounded-depth tree floor and its
-  rescue, R16's merged pairs, and the validated reparse and emit of each
-  rewrite
+  rescue, R16's merged pairs, the endpoint-proven lineage's blocks, and the
+  validated reparse and emit of each rewrite
   ([parallel Default finishing](research/parallel-default-finish.md)). A step
   starts at most one worker per its minimum work, up to eight, and none beyond
   the cores the ZIP, GZIP and PNG lanes at work leave.

@@ -2,7 +2,10 @@
 // SPDX-FileCopyrightText: 2026 Andrew C.E. Dent <https://github.com/ace-dent>
 
 use super::*;
-use crate::deflate::model::OriginalBits;
+use crate::deflate::model::{OriginalBits, Token};
+use crate::deflate::search::test_support::{
+    aba_match, aba_tokens_with_dearer_matches, parsed_aba_block,
+};
 use crate::deflate::stream::test_support::literal_block;
 
 #[test]
@@ -141,4 +144,71 @@ fn terminal_merge_returns_only_a_strict_complete_stream_win() {
     assert_eq!(merged[0].plain.as_slice(), &[b'a'; 1_600]);
 
     assert!(plan_terminal_merge_route(&blocks, 0, &options, &mut SearchStop::always()).is_none());
+}
+
+#[test]
+fn proven_submatch_blocks_planned_ahead_are_the_blocks_planned_in_order() {
+    let mut mostly_matches = Vec::new();
+    for _ in 0..120 {
+        mostly_matches.extend([Token::Literal(b'a'), Token::Literal(b'b'), aba_match()]);
+    }
+    let blocks = vec![
+        parsed_aba_block(aba_tokens_with_dearer_matches()),
+        literal_block(b"literals alone", SourceBlockType::Dynamic),
+        parsed_aba_block(mostly_matches),
+        parsed_aba_block(aba_tokens_with_dearer_matches()),
+    ];
+    for exhaustive in [false, true] {
+        let options = Options {
+            exhaustive,
+            ..Options::default()
+        };
+        let floor_options = options.without_exhaustive();
+        let ahead = plan_proven_submatch_blocks_ahead(
+            &blocks,
+            3,
+            &options,
+            &floor_options,
+            &SearchStop::never(),
+        );
+        if workers::cores() < 2 {
+            assert!(ahead.is_empty());
+            continue;
+        }
+        assert_eq!(ahead.len(), blocks.len());
+        // The exhaustive search improves the first and last blocks.
+        assert_eq!(
+            ahead.iter().flatten().any(|planned| planned.changed),
+            exhaustive
+        );
+        let mut bits = 0_u64;
+        for (block, planned) in blocks.iter().zip(&ahead) {
+            let planned = planned.as_ref().expect("every block planned ahead");
+            assert_eq!(planned.alignment, alignment_after(3, bits));
+            let (expected, changed) = plan_proven_submatch_block(
+                block,
+                planned.alignment,
+                &options,
+                &floor_options,
+                &mut SearchStop::never(),
+            );
+            assert_eq!(planned.changed, changed);
+            assert!(same_plans(
+                std::slice::from_ref(&expected),
+                std::slice::from_ref(&planned.plan)
+            ));
+            bits += block.original.map_or(0, |original| original.len);
+        }
+        // The walk checks each plan it keeps against the in-order plan.
+        let _ = plan_proven_submatch_route(&blocks, 3, &options, &mut SearchStop::never());
+    }
+    // A single block stays with the walk.
+    assert!(plan_proven_submatch_blocks_ahead(
+        &blocks[..1],
+        0,
+        &Options::default(),
+        &Options::default(),
+        &SearchStop::never(),
+    )
+    .is_empty());
 }

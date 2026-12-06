@@ -10,8 +10,14 @@
 //! from displacing a lineage whose replay ends better. The terminal merge route
 //! merges a selected seed's neighbors with deterministic floors, and the
 //! fragmented collection and replay (M11) serve highly fragmented streams.
+//!
+//! Workers plan the proven-submatch route's blocks ahead of its walk, and the
+//! walk keeps a worker's plan under the alignment rule.
 
-use crate::deflate::block::{plan_block, plan_block_cached, CanonicalPlanCache};
+use crate::deflate::block::{
+    alignment_sensitive, clear_alignment_sensitive, note_alignment_dependent, plan_block,
+    plan_block_cached, same_plans, CanonicalPlanCache,
+};
 use crate::deflate::model::{alignment_after, ParsedBlock, PlannedBlock, SourceBlockType};
 use crate::deflate::search::{
     improve_plan_with_integrated_proven_floor, improve_plan_with_proven_submatches,
@@ -19,6 +25,7 @@ use crate::deflate::search::{
     proven_submatch_route_eligible,
 };
 use crate::deflate::stop::SearchStop;
+use crate::deflate::workers;
 use crate::Options;
 
 use super::boundary_graph::source_aligned_huffman_floor_with_limit;
@@ -107,30 +114,170 @@ pub(crate) fn plan_proven_submatch_route(
     let mut output_bits = 0_u64;
     let mut changed = false;
     let floor_options = options.without_exhaustive();
+    let mut ahead =
+        plan_proven_submatch_blocks_ahead(blocks, start_alignment, options, &floor_options, stop);
+    // Once the stop cuts a block's search short in the walk, every later block
+    // is cut short too, as in order, so the walk keeps no later worker plan.
+    let mut keep_ahead = true;
 
-    for block in blocks {
+    for (index, block) in blocks.iter().enumerate() {
         let alignment = alignment_after(start_alignment, output_bits);
-        // The caller reparses the completed ordinary route first, so this cheap
-        // plan branches from the selected table without repeating the ordinary
-        // floor.
-        let base = plan_block(block, alignment, &floor_options, &mut *stop);
-        if !proven_submatch_route_eligible(&base.tokens, block.plain.len(), options.exhaustive) {
-            append_output_plan(&mut plans, &mut output_bits, base, true)?;
-            continue;
-        }
-        let base_bits = base.bits;
-        let plan = improve_plan_with_proven_submatches(block, alignment, options, stop, base);
-        let block_changed = plan.bits < base_bits;
-        changed |= block_changed;
-        let plan = if block_changed {
-            improve_plan_with_short_family_floor(block, &floor_options, plan)
-        } else {
-            plan
+        // A worker's plan is kept when its alignment is unchanged or its
+        // planning met no choice that alignment could change.
+        let planned = ahead
+            .get_mut(index)
+            .and_then(Option::take)
+            .filter(|planned| keep_ahead && (planned.alignment == alignment || !planned.sensitive));
+        let (plan, block_changed) = match planned {
+            Some(planned) => {
+                if workers::VERIFY {
+                    verify_proven_submatch_block(
+                        block,
+                        alignment,
+                        options,
+                        &floor_options,
+                        &planned,
+                    );
+                }
+                // Note on this thread what planning the block here would have.
+                if planned.sensitive {
+                    note_alignment_dependent();
+                }
+                (planned.plan, planned.changed)
+            }
+            None => {
+                let planned =
+                    plan_proven_submatch_block(block, alignment, options, &floor_options, stop);
+                keep_ahead &= !stop.reached();
+                planned
+            }
         };
+        changed |= block_changed;
         append_output_plan(&mut plans, &mut output_bits, plan, true)?;
     }
 
     changed.then(|| finish_plan(plans, options))
+}
+
+/// The proven-submatch route's plan of one block at `alignment`, and whether
+/// the proven search made it smaller than the block's plain plan.
+fn plan_proven_submatch_block(
+    block: &ParsedBlock,
+    alignment: u8,
+    options: &Options,
+    floor_options: &Options,
+    stop: &mut SearchStop<'_>,
+) -> (PlannedBlock, bool) {
+    // The caller reparses the completed ordinary route first, so this cheap
+    // plan branches from the selected table without repeating the ordinary
+    // floor.
+    let base = plan_block(block, alignment, floor_options, &mut *stop);
+    if !proven_submatch_route_eligible(&base.tokens, block.plain.len(), options.exhaustive) {
+        return (base, false);
+    }
+    let base_bits = base.bits;
+    let plan = improve_plan_with_proven_submatches(block, alignment, options, stop, base);
+    if plan.bits < base_bits {
+        (
+            improve_plan_with_short_family_floor(block, floor_options, plan),
+            true,
+        )
+    } else {
+        (plan, false)
+    }
+}
+
+/// A block of the proven-submatch route planned on a worker.
+struct ProvenSubmatchBlock {
+    plan: PlannedBlock,
+    /// Whether the proven search made the block smaller.
+    changed: bool,
+    /// The alignment it was planned at.
+    alignment: u8,
+    /// Whether its planning met a choice that another alignment could change.
+    sensitive: bool,
+}
+
+/// Blocks per worker for the proven-submatch route. In Default, the route
+/// cost at least 87 µs a block in any call of four blocks or more, the fewest
+/// that get two workers, and a median 551 µs; starting a worker costs about
+/// 24 µs, so two blocks give a worker at least about seven times its start-up
+/// cost in work.
+const PROVEN_SUBMATCH_BLOCKS_PER_WORKER: usize = 2;
+
+/// Every block's route plan made on workers at the alignment the blocks'
+/// original bits give it. Empty for too few blocks or when the stop cannot be
+/// shared; a block the stop reached first is left to the walk.
+fn plan_proven_submatch_blocks_ahead(
+    blocks: &[ParsedBlock],
+    start_alignment: u8,
+    options: &Options,
+    floor_options: &Options,
+    stop: &SearchStop<'_>,
+) -> Vec<Option<ProvenSubmatchBlock>> {
+    let most_workers = workers::most_workers(blocks.len(), PROVEN_SUBMATCH_BLOCKS_PER_WORKER);
+    if most_workers < 2 {
+        return Vec::new();
+    }
+    let mut alignments = Vec::new();
+    if alignments.try_reserve_exact(blocks.len()).is_err() {
+        return Vec::new();
+    }
+    let mut bits = 0_u64;
+    for block in blocks {
+        alignments.push(alignment_after(start_alignment, bits));
+        bits = bits.wrapping_add(block.original.map_or(0, |original| original.len));
+    }
+    workers::on_workers(blocks.len(), most_workers, stop, |index, stop| {
+        let (block, &alignment) = (blocks.get(index)?, alignments.get(index)?);
+        if stop.reached() {
+            return None;
+        }
+        clear_alignment_sensitive();
+        let (plan, changed) =
+            plan_proven_submatch_block(block, alignment, options, floor_options, stop);
+        // Stops only move forward: one not reached now left the search whole.
+        if stop.reached() {
+            return None;
+        }
+        Some(ProvenSubmatchBlock {
+            plan,
+            changed,
+            alignment,
+            sensitive: alignment_sensitive(),
+        })
+    })
+}
+
+/// Plan a block kept from a worker again in order, without a stop, and report
+/// whether the plans differ.
+fn verify_proven_submatch_block(
+    block: &ParsedBlock,
+    alignment: u8,
+    options: &Options,
+    floor_options: &Options,
+    planned: &ProvenSubmatchBlock,
+) {
+    let moved = alignment != planned.alignment;
+    let (expected, changed) = plan_proven_submatch_block(
+        block,
+        alignment,
+        options,
+        floor_options,
+        &mut SearchStop::never(),
+    );
+    if changed == planned.changed
+        && same_plans(
+            std::slice::from_ref(&expected),
+            std::slice::from_ref(&planned.plan),
+        )
+    {
+        workers::note(format_args!("kept proven-submatch block, moved {moved}"));
+    } else {
+        workers::mismatch(format_args!(
+            "proven-submatch block at alignment {alignment}, moved {moved}"
+        ));
+    }
 }
 
 /// Build the proven-before-feedback floor as a separate route, so its locally

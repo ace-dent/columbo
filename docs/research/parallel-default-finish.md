@@ -33,9 +33,11 @@ constant and replaced the verify switches with unit tests and the
 | `R_FINISH=1` | Each planning call's finish: the tightening of every plan after the last alignment-dependent one |
 | `R_FINISH_MIN=0` | The finish on workers for any number of tokens |
 
-The bounded-depth tree floor's trees and R16's merged pairs followed on 6
-December, after the merge, with no prototype switch ([Tree floors](#tree-floors),
-[Terminal merges](#terminal-merges)).
+The bounded-depth tree floor's trees, R16's merged pairs and the
+proven-submatch route's blocks followed on 6 December, after the merge, with no
+prototype switch ([Tree floors](#tree-floors),
+[Terminal merges](#terminal-merges),
+[Proven-submatch route](#proven-submatch-route)).
 
 Measurements use one local macOS arm64 host with eight cores and Columbo's
 optimized release builds; timed runs are alone on an awake host unless noted.
@@ -532,6 +534,39 @@ order would have. A pair the caller's store already held is planned again on a
 worker: in order, 702 of the 3,663 pricings found their plan stored, mostly in
 small passes on ZIP members, but only 81 of 2,109 in passes of 16,384 merged
 tokens or more.
+
+### Proven-submatch route
+
+The endpoint-proven lineage (`plan_proven_submatch_route`) walks a finished
+endpoint's blocks in order, at the alignment the blocks before it leave. It
+plans each block, and on an eligible block runs proven-submatch resegmentation
+and, when that is smaller, the short-family floor. Timed in order in an
+instrumented build, Default on the 24 large rows ran 31 calls over 609 blocks
+in 0.63 s, 5% of the rows' 11.8 s: 172 ms of `kzipmix`'s 1.85 s (174 blocks)
+and 116 ms of `IMG_8555.png`'s 1.35 s (104 blocks). Resegmentation took
+0.49 s of it, the blocks' plans 0.10 s and the short-family floor 0.04 s. Over
+all 1,476 Default inputs, 1,966 calls planned 4,290 blocks in 2.21 s, 1.13 s of
+it in the 200 calls of four blocks or more, one on each of 200 inputs.
+
+Workers (`on_workers`) now plan every block of a call ahead of the walk, each
+at the alignment the original bits of the blocks before it give, at most one
+worker per two blocks, so from four blocks: in Default the route cost at least
+87 µs a block in any call of four blocks or more, and a median 551 µs, so a
+worker gets at least about seven times the 24 µs it takes to start. The walk keeps a worker's block under the alignment
+rule ([Alignment](#alignment)) and plans any other block in order. The guessed
+alignment was wrong for 315 of the large rows' 609 blocks, but the planning of
+only one block depended on alignment (2 of the 4,290 blocks over all inputs),
+so the walk keeps nearly every block. Once the stop cuts a block short in the
+walk, every later block would be cut short in order too, so the walk keeps no
+later worker block; a worker that the stop reached leaves its block to the
+walk. Unit tests and `verify-parallel` builds plan each kept block again in
+order, without a stop, and report any difference; the feature build notes
+each as `parallel kept proven-submatch block`.
+
+Each block's plan is looked up in the plan store, which is per thread, so a
+worker plans again a block the caller's store holds. In order on the large
+rows, 278 of the route's 1,981 lookups found a plan stored, and the workers do
+not send their plans back, as D4's and the tree floors' do not.
 
 ## Results
 
@@ -1278,6 +1313,46 @@ the walk's own merge, grew `__text` by 4,588 bytes and stayed on main's pages
 with 63 bytes to spare; later steps would then plan a rejected pair again
 where planning it in order would have stored it.
 
+### Proven-submatch route results
+
+A `verify-parallel` build, which starts workers from two blocks, gave the
+sequential build's output on all 1,476 Default inputs and all 836 completing
+deft4j Max rows at `-t 60`, with no mismatch among 2,366 and 2,699 blocks
+checked: Default on 460 inputs, 484 of the blocks at a moved alignment, and Max
+on 127 rows, 30 moved. A unit test checks that the blocks workers plan are the
+in-order ones, in Default and in exhaustive mode.
+
+Main (`69013f4`) against the change, both distribution executables, each input
+alone, the builds alternating per input, after a 15-minute rest; Default rested
+for the previous run's length, 1–5 s, before each run of the large rows, and
+Max 10 s:
+
+| Set | Wall | User CPU | Summed peak memory |
+| --- | --- | --- | --- |
+| 24 large rows, Default, two passes | 12.39 → 11.94 s, 12.09 → 11.66 s (−3.6%, −3.6%) | +0.9%, +0.9% | 1.81 → 1.82 GB, 1.84 → 1.83 GB |
+| 1,476 Default inputs | 120.55 → 120.50 s (−0.0%) | +0.7% | 35.18 → 34.99 GB (−0.5%) |
+| 24 large rows, Max `-t 10` | 291.38 → 289.04 s (−0.8%) | +0.9% | 9.53 → 9.62 GB (+0.9%) |
+
+- Default gave main's output on every input: `kzipmix` 1.81 and 1.83 →
+  1.70 and 1.65 s (−6%, −10%), `IMG_8555.png` 1.21 and 1.19 → 1.15 and
+  1.09 s (−5%, −8%).
+- Max: 21 of 24 rows identical. `4.2.03.png` ended 2 bytes smaller (748,424 →
+  748,422), and `Mango512.png` 16 bytes larger (139,974 → 139,990) and
+  `IMG_8555.png` 22 bytes larger (846,110 → 846,132), all three cut by the
+  deadline. Rerun alone after a 15-minute rest, the builds alternating with
+  10 s between runs, `Mango512.png` at 10 s gave 139,990 once in six runs on
+  main and twice on the change, and 139,974 otherwise; both gave 139,974 twice
+  at 20 s and twice at 40 s. `IMG_8555.png` at 10 s gave 846,059–846,225 bytes
+  on main (846,059 in four runs) and 846,116–846,273 on the change (846,273 in
+  four), whose runs took 14.4 s on average against 15.7 s; both gave 846,269
+  twice at 20 s and 845,803 twice at 40 s. The change's usual result at 10 s
+  is about what both builds reach at twice the time, and they agree at four
+  times: deadline basins.
+
+Executable size: 1,189,344 → 1,189,360 bytes, on the same pages; `__text`
+1,101,912 → 1,106,592 bytes (+4,680), leaving 10,943 bytes of room on the
+last page.
+
 ## Remaining sequential time
 
 Before the Normal route pool, `kzipmix`'s largest remaining sequential costs in
@@ -1337,6 +1412,12 @@ it. Pricing bounded-depth trees took 168 and 62, counting every caller; the
 tree floors' share of it now runs on workers ([Tree floors](#tree-floors)).
 Of the merge passes, R16's pricing of merged pairs (`merge_if_smaller`) took
 122 and 29; it now runs on workers too ([Terminal merges](#terminal-merges)).
+
+At `69013f4`, with those on workers, the main thread worked 819 of `kzipmix`'s
+2,475 samples and 243 of `IMG_8555.png`'s 976. Proven-submatch resegmentation
+(`consider_proven_submatches`) took 175 and 61 of them; the endpoint-proven
+lineage's blocks now run on workers
+([Proven-submatch route](#proven-submatch-route)).
 
 Artifacts: `work/default-par-20261203/`, `work/normal-par-20261203/`,
 `work/benchmark-build-parallel-20261203/`, `work/next-par-20261203/`,
