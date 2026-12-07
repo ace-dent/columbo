@@ -40,8 +40,13 @@ followed on 6 December, after the merge, with no prototype switch
 [Proven-submatch route](#proven-submatch-route),
 [Terminal header searches](#terminal-header-searches),
 [R4 tables](#r4-tables)). On 7 December, the ordinary planner's bounded
-grouping and Default's pricing of source split cuts followed
-([Fragmented streams](#fragmented-streams)).
+grouping, Default's pricing of source split cuts beside the whole-block search,
+and the nested split's ranges followed
+([Fragmented streams](#fragmented-streams),
+[Split base search beside the cuts](#split-base-search-beside-the-cuts),
+[Nested split ranges](#nested-split-ranges)).
+[Remaining sequential time](#remaining-sequential-time) records what was left
+and why it stays.
 
 Measurements use one local macOS arm64 host with eight cores and Columbo's
 optimized release builds; timed runs are alone on an awake host unless noted.
@@ -742,6 +747,27 @@ reached during the whole-block search drops the batch, and its workers stop
 taking from it. Timed in an instrumented build over all 1,476 Default inputs at
 `8b8c23f`, the whole-block searches of the split searches on the main thread
 took 1.35 s, beside 7.22 s of in-order cut pricing.
+
+### Nested split ranges
+
+When the runner-up cut is within 64 bits of the best, Default splits the
+runner-up's larger side again at its midpoint, and on small blocks at the exact
+midpoint inside a match too, and prices each as three ranges. The cut pricing
+holds the third range, but the calling thread planned the two new ranges of
+each inner cut in order, so up to four range searches ran one after another
+after the cut batch. At `1658adc`, in `sample` profiles at 1 ms, this pricing
+took 273 of `ss1.png`'s 1,103 working main-thread samples (25%), and 33 of
+`y2rc2_large.png`'s 1,382, while the pool's eight threads waited in 6,805 and
+7,980 samples.
+
+The cut pricing ahead now takes any candidate's boundaries, so the nested
+candidates go through it too: this thread looks up each range in its plan cache
+and store, the pool's workers and this thread plan the rest as one batch, and
+the in-order pricing then takes each candidate's plans, storing a worker's in
+this thread's store as planning them here would have, and makes the ranges
+again only for a candidate that beats the best so far. A candidate whose range
+no thread priced is priced in order as before. Unit tests and `verify-parallel`
+builds compare each worker's range plan with the in-order one, as for the cuts.
 
 ## Results
 
@@ -1733,6 +1759,34 @@ Executable size: 1,189,376 → 1,205,792 bytes (+16,416, one page); `__text`
 1,116,932 → 1,118,348 bytes (+1,416), leaving 15,567 bytes of room on the last
 page.
 
+### Nested split range results
+
+A `verify-parallel` build gave the sequential build's output on all 1,476
+Default inputs and all 836 completing deft4j Max rows at `-t 60`, with no
+mismatch among 66,400 and 20,777 split ranges checked.
+
+Main (`1658adc`) against the change, both distribution executables, after a
+15-minute rest, as before:
+
+| Set | Wall | User CPU | Summed peak memory |
+| --- | --- | --- | --- |
+| `ss1.png`, Default | 1.69 → 1.61 s (−5%) | 6.09 → 6.27 s (+3%) | 127 → 124 MB |
+| `y2rc2_large.png`, Default | 1.85 → 1.84 s | 6.29 → 6.29 s | 101 → 102 MB |
+| 24 large rows, Default, two passes | 11.33 → 11.30 s, 11.30 → 11.28 s (−0.3%, −0.1%) | −0.2%, +0.2% | 1.85 → 1.83 GB, 1.84 → 1.85 GB |
+| 1,476 Default inputs, two passes | 104.13 → 103.73 s, 104.57 → 104.18 s (−0.4%, −0.4%) | +0.2%, +0.0% | 31.03 → 31.04 GB, 31.04 → 31.01 GB |
+| 24 large rows, Max `-t 10` | 289.47 → 288.30 s (−0.4%) | −0.9% | 9.74 → 9.58 GB |
+
+- Default gave main's output on every input.
+- Max: 23 of 24 rows identical. `IMG_8555.png` ended 158 bytes larger,
+  846,115 → 846,273, cut by the deadline. Rerun alone after a 15-minute rest,
+  the builds alternating with 10 s between runs, at 10 s main gave 846,115
+  twice and 846,273 four times, and the change 846,115 once, 846,116 twice and
+  846,273 three times; both gave 846,269 twice at 20 s and 845,803 twice at
+  40 s: a deadline basin.
+
+Executable size: unchanged at 1,205,792 bytes; `__text` 1,118,348 → 1,119,244
+bytes (+896), leaving 14,671 bytes of room on the last page.
+
 ## Remaining sequential time
 
 Before the Normal route pool, `kzipmix`'s largest remaining sequential costs in
@@ -1811,9 +1865,67 @@ the main thread's working samples; the split search's cut pricing now runs on
 the Normal route's pool, and the grouping's range pricing on workers
 ([Fragmented streams](#fragmented-streams)).
 
+At `1658adc`, the nested split's in-order range pricing took 273 of `ss1.png`'s
+1,103 working main-thread samples; its new ranges now run on the Normal route's
+pool ([Nested split ranges](#nested-split-ranges)).
+
+After that step, most of the main thread's remaining waits are bounded by the
+work on the workers rather than by its order. On this host, four of whose eight
+cores are efficiency cores, three trials at `9a375e0` found no further step
+worth taking:
+
+- Terminal header searches. In the profiles at `1658adc`, the main thread waited
+  for the terminal steps' workers in 545 of `kzipmix`'s 1,514 samples, 91 of
+  `sample-boat-400x300.png`'s 235 and 167 of `IMG_8555.png`'s 798. The workers'
+  load is even: in R15's call on `kzipmix`'s first 175 blocks, the longest block
+  took 27.5 ms, against 88 ms of blocks per worker. Over all of `kzipmix`'s
+  calls, the walk rejected 5 of R15's 1,009 worker blocks, and none of the other
+  searches'. Planned in order, the searches retired 4.9 G fewer instructions on
+  `kzipmix` (7% of the run), but one fresh worker in place of eight already
+  retired 4.1 G of them, so the extra cost is not the number of threads. It is
+  what the calling thread keeps between calls: each call's fresh workers price
+  again the range edges for R15 that the calling thread had stored from earlier
+  calls on mostly the same blocks, 250 more samples of `EdgeCache::get` when one
+  worker planned them. A pool kept across the terminal steps, sending each block
+  to the worker that planned it before, might recover about 2% of `kzipmix`'s
+  wall time.
+- Speculated source blocks. The Normal route pool sends each block to the
+  worker its content selects, which leaves the queues uneven: in
+  `IMG_8555.png`'s first planning call, one worker planned for 70.8 ms of the
+  call's 72 ms and another for 8.2 ms, and perfectly balanced queues would
+  shorten its seven calls from 551 to 344 ms. The main thread's waits were
+  nearly all for a block a worker had started, 442 of 448 ms on `IMG_8555.png`,
+  so taking a queued block on the waiting thread would not help. A prototype in
+  which an idle worker took the last plan request of the busiest queue gave
+  identical output and shortened `IMG_8555.png`'s calls by 20%, but over two
+  runs each, wall time changed by −5% on `IMG_8555.png`, −3% on
+  `Lemon512.png` and −1% on `sample-boat-400x300.png`, and within noise on
+  `kzipmix` (1.80 and 1.64 s against 1.69 and 1.68 s), for 3–12% more user CPU
+  and 1–7% more instructions. A source block taken from another queue planned
+  at 740 ns a token, against 454 for the blocks planned on their own worker,
+  and the cores the uneven queues left idle were running the other routes.
+- Fragmented streams. The source-order walk's merge trials, each planning the
+  pending block merged with the next, took 921 of `ss1.png`'s 1,102 working
+  main-thread samples and 829 of `y2rc2_large.png`'s 1,382. Each trial depends
+  on the last: a merged block that wins as one block keeps the tokens its
+  search chose, so the next trial's block is known only after that search. In
+  `ss1.png`, 730 of 744 trials won, and after 649 of them the next block was
+  known in advance, the winner having kept the tokens or won split; in
+  `y2rc2_large.png`, only 286 of 615 single-block winners kept them. Trials
+  planned ahead on workers would also lose the pool's help with their cuts, so
+  each would cost several times the calling thread's. Starting the cut batch's
+  longest ranges first changed `ss1.png`'s wall time by 0 to +14% and
+  `y2rc2_large.png`'s by −3% to +5% over three runs each: a range's cost does
+  not follow its length.
+
+Further gains in Default's wall time on this host would come from less work
+rather than more threads.
+
 Artifacts: `work/default-par-20261203/`, `work/normal-par-20261203/`,
 `work/benchmark-build-parallel-20261203/`, `work/next-par-20261203/`,
 `work/d4-par-20261203/`, `work/emit-par-20261203/`, `work/next2-par-20261203/`,
 `work/dp-par-20261203/`, `work/saf-par-20261204/`, `work/wait-par-20261204/`,
 `work/benchmark-parallel-20261204/`, `work/cores-par-20261204/`,
-`work/stop-par-20261204/`, `work/img8555-20261204/`, `work/merge-20261204/`.
+`work/stop-par-20261204/`, `work/img8555-20261204/`, `work/merge-20261204/`,
+`work/profile5-20261207/`, `work/term-20261207/`, `work/steal-20261207/`,
+`work/chain-20261207/`, `work/lpt-20261207/`.

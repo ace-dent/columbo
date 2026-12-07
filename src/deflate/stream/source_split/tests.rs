@@ -171,3 +171,49 @@ fn cuts_priced_ahead_match_the_in_order_pricing() {
         }
     }
 }
+
+#[test]
+fn nested_candidates_priced_ahead_match_the_in_order_pricing() {
+    // A small alphabet at both ends, mirrored, around a large one: the cuts
+    // near 3/8 and 5/8 tie, and the runner-up's larger side splits again at its
+    // midpoint, whose ranges the pool plans.
+    let mut seed = 7_u32;
+    let mut bytes: Vec<u8> = (0..13_500)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            ((seed >> 16) as u8) % 5
+        })
+        .collect();
+    let end: Vec<u8> = bytes.iter().rev().copied().collect();
+    bytes.extend((0..9_000).map(|_| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        200 + ((seed >> 16) as u8) % 37
+    }));
+    bytes.extend(end);
+    let block = literal_block(&bytes, SourceBlockType::Dynamic);
+    let options = Options::default();
+    let split = || {
+        plan_source_with_splits(
+            &block,
+            3,
+            &options,
+            false,
+            &mut CanonicalPlanCache::new(),
+            None,
+            &mut SearchStop::never(),
+        )
+    };
+    let in_order = std::thread::scope(|scope| scope.spawn(split).join().unwrap());
+    assert_eq!(
+        in_order.len(),
+        3,
+        "the runner-up's larger side splits again"
+    );
+    let (ahead, stored) = run_pool(SharedStop::Never, 2, || (split(), split()));
+    for plans in [&ahead, &stored] {
+        assert_eq!(plans.len(), in_order.len());
+        for (plan, expected) in plans.iter().zip(&in_order) {
+            assert_same_plan(plan, expected);
+        }
+    }
+}

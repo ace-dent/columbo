@@ -206,8 +206,22 @@ pub(super) fn plan_source_with_splits(
     // block: the cuts do not depend on it.
     let early = (!options.exhaustive).then(|| {
         let prepared = source_cuts(block, options);
-        let ahead = prepared.as_ref().map(|(composite, cuts)| {
-            start_cuts_ahead(composite, start, end, cuts, options, plan_cache, stop)
+        let ahead = prepared.as_ref().and_then(|(composite, cuts)| {
+            let mut boundaries = Vec::new();
+            boundaries
+                .try_reserve_exact(cuts.len().checked_mul(3)?)
+                .ok()?;
+            for &cut in cuts {
+                boundaries.extend_from_slice(&[start, cut, end]);
+            }
+            Some(start_ranges_ahead(
+                composite,
+                &boundaries,
+                3,
+                options,
+                plan_cache,
+                stop,
+            ))
         });
         (prepared, ahead)
     });
@@ -245,7 +259,7 @@ pub(super) fn plan_source_with_splits(
     if ranked_splits.try_reserve_exact(cuts.len()).is_err() {
         return best;
     }
-    let mut ahead = ahead.map_or_else(Vec::new, CutsAhead::finish);
+    let mut ahead = ahead.map_or_else(Vec::new, RangesAhead::finish);
     for (index, &split) in cuts.iter().enumerate() {
         if stop.reached() {
             break;
@@ -381,30 +395,48 @@ pub(super) fn plan_source_with_splits(
             }
             // Default tries the inside-match midpoint only on small sources;
             // pricing both cuts on larger ones could use up the deadline.
+            let inner_cuts = if include_inside_match_cuts(false, block.tokens.len()) {
+                2
+            } else {
+                1
+            };
+            let mut nested = Vec::new();
+            if nested.try_reserve_exact(inner_cuts * 4).is_err() {
+                return best;
+            }
             for inner in midpoint_cuts(&composite, child_start, child_end)
                 .into_iter()
-                .take(if include_inside_match_cuts(false, block.tokens.len()) {
-                    2
-                } else {
-                    1
-                })
+                .take(inner_cuts)
                 .flatten()
             {
-                if stop.reached() {
-                    return best;
-                }
-                let boundaries = if inner.plain < outer.plain {
+                nested.extend_from_slice(&if inner.plain < outer.plain {
                     [start, inner, outer, end]
                 } else {
                     [start, outer, inner, end]
-                };
+                });
+            }
+            // The pool plans the candidates' new ranges together.
+            let mut ahead =
+                start_ranges_ahead(&composite, &nested, 4, options, plan_cache, stop).finish();
+            for (index, boundaries) in nested.chunks_exact(4).enumerate() {
+                if stop.reached() {
+                    return best;
+                }
+                if let Some((candidate_bits, candidate)) = ahead
+                    .get_mut(index)
+                    .and_then(Option::take)
+                    .and_then(|priced| {
+                        priced.keep(&composite, boundaries, alignment, options, best_bits)
+                    })
+                {
+                    if let Some(candidate) = candidate {
+                        best_bits = candidate_bits;
+                        best = candidate;
+                    }
+                    continue;
+                }
                 let Some(candidate) = plan_structural_ranges(
-                    &composite,
-                    &boundaries,
-                    alignment,
-                    options,
-                    plan_cache,
-                    stop,
+                    &composite, boundaries, alignment, options, plan_cache, stop,
                 ) else {
                     return best;
                 };
@@ -494,91 +526,98 @@ fn source_cuts(block: &ParsedBlock, options: &Options) -> Option<(Arc<Composite>
     Some((composite, cuts))
 }
 
-/// A cut's two ranges priced ahead of the in-order pricing: each one's decoded
+/// One range of a candidate priced ahead of the in-order pricing: its decoded
 /// length and reusable plan, a worker's packed for this thread's store.
-struct PricedCut {
-    plain: [usize; 2],
-    plans: [Option<ReusableBlockPlan>; 2],
-    packed: [Option<PackedBlockPlan>; 2],
-    on_worker: [bool; 2],
+struct PricedRange {
+    plain: usize,
+    plan: Option<ReusableBlockPlan>,
+    packed: Option<PackedBlockPlan>,
+    on_worker: bool,
 }
 
-impl PricedCut {
-    /// The cut's bits at `alignment` and, when strictly below `best_bits`, its
-    /// plans, as [`plan_structural_ranges`] gives them over `boundaries`. A
-    /// worker's plans go to this thread's store, as planning them here would
-    /// have put them. `None` leaves the cut to the in-order pricing.
+/// A candidate's ranges, between each pair of its boundaries, priced ahead of
+/// the in-order pricing.
+struct PricedRanges(Vec<PricedRange>);
+
+impl PricedRanges {
+    /// The candidate's bits at `alignment` and, when strictly below
+    /// `best_bits`, its plans, as [`plan_structural_ranges`] gives them over
+    /// `boundaries`. A worker's plans go to this thread's store, as planning
+    /// them here would have put them. `None` leaves the candidate to the
+    /// in-order pricing.
     fn keep(
-        self,
+        mut self,
         composite: &Composite,
-        boundaries: &[Cut; 3],
+        boundaries: &[Cut],
         alignment: u8,
         options: &Options,
         best_bits: u64,
     ) -> Option<(u64, Option<Vec<PlannedBlock>>)> {
-        let [Some(left), Some(right)] = self.plans else {
+        if self.0.iter().any(|range| range.plan.is_none()) {
             return None;
-        };
+        }
         if workers::VERIFY {
-            for (side, plan) in [&left, &right].into_iter().enumerate() {
-                if !self.on_worker[side] {
+            for (range, bounds) in self.0.iter().zip(boundaries.windows(2)) {
+                let Some(plan) = range.plan.as_ref().filter(|_| range.on_worker) else {
                     continue;
-                }
-                let expected = make_range(composite, boundaries[side], boundaries[side + 1])
+                };
+                let expected = make_range(composite, bounds[0], bounds[1])
                     .map(|range| plan_reusable_block_unstored(&range, options));
                 if expected.is_some_and(|expected| expected.same_as(plan)) {
                     workers::note(format_args!("kept cut range"));
                 } else {
-                    workers::mismatch(format_args!("cut range of {} bytes", self.plain[side]));
+                    workers::mismatch(format_args!("cut range of {} bytes", range.plain));
                 }
             }
         }
-        for packed in self.packed.into_iter().flatten() {
+        for packed in self.0.iter_mut().filter_map(|range| range.packed.take()) {
             store_packed_block_plan(packed);
         }
         // A range has no original bits to reuse.
-        let left_bits = left.bits_at_alignment(self.plain[0], alignment, None);
-        let right_alignment = alignment_after(alignment, left_bits);
-        let right_bits = right.bits_at_alignment(self.plain[1], right_alignment, None);
-        let bits = left_bits.checked_add(right_bits)?;
+        let mut bits = 0_u64;
+        let mut range_alignment = alignment;
+        for range in &self.0 {
+            let range_bits =
+                range
+                    .plan
+                    .as_ref()?
+                    .bits_at_alignment(range.plain, range_alignment, None);
+            range_alignment = alignment_after(range_alignment, range_bits);
+            bits = bits.checked_add(range_bits)?;
+        }
         if bits >= best_bits {
             return Some((bits, None));
         }
-        // Only a cut that improves on the best is made again, so the ranges of
-        // every cut are never held at once.
+        // Only a candidate that improves on the best is made again, so the
+        // ranges of every candidate are never held at once.
         let mut plans = Vec::new();
-        plans.try_reserve_exact(2).ok()?;
-        let range = make_range(composite, boundaries[0], boundaries[1])?;
-        plans.push(plan_block_from_reusable(
-            &range,
-            alignment,
-            options.strict,
-            left,
-        ));
-        let range = make_range(composite, boundaries[1], boundaries[2])?;
-        plans.push(plan_block_from_reusable(
-            &range,
-            right_alignment,
-            options.strict,
-            right,
-        ));
+        plans.try_reserve_exact(self.0.len()).ok()?;
+        let mut range_alignment = alignment;
+        for (range, bounds) in self.0.into_iter().zip(boundaries.windows(2)) {
+            let block = make_range(composite, bounds[0], bounds[1])?;
+            let plan =
+                plan_block_from_reusable(&block, range_alignment, options.strict, range.plan?);
+            range_alignment = alignment_after(range_alignment, plan.bits);
+            plans.push(plan);
+        }
         Some((bits, Some(plans)))
     }
 }
 
-/// Default's cuts priced ahead of the in-order pricing, by cut, while the
-/// pool's workers plan the ranges that this thread did not find.
-struct CutsAhead {
-    priced: Vec<Option<PricedCut>>,
-    /// Each range the pool plans: its cut's index and side, and its bounds.
+/// Default's candidates priced ahead of the in-order pricing, by candidate,
+/// while the pool's workers plan the ranges that this thread did not find.
+struct RangesAhead {
+    priced: Vec<Option<PricedRanges>>,
+    /// Each range the pool plans: its candidate's index, its place among the
+    /// candidate's ranges, and its bounds.
     pending: Vec<(usize, usize, Cut, Cut)>,
     started: Option<Started>,
 }
 
-impl CutsAhead {
-    /// The cuts priced ahead, taking the pool's remaining searches with its
-    /// workers first.
-    fn finish(self) -> Vec<Option<PricedCut>> {
+impl RangesAhead {
+    /// The candidates priced ahead, taking the pool's remaining searches with
+    /// its workers first.
+    fn finish(self) -> Vec<Option<PricedRanges>> {
         let Self {
             mut priced,
             pending,
@@ -591,11 +630,14 @@ impl CutsAhead {
             let Some(slot) = priced.get_mut(index) else {
                 continue;
             };
-            match (searched.take_range(search), slot.as_mut()) {
-                (Some((plan, packed)), Some(cut)) => {
-                    cut.plans[side] = Some(plan);
-                    cut.packed[side] = packed;
-                    cut.on_worker[side] = true;
+            match (
+                searched.take_range(search),
+                slot.as_mut().and_then(|ranges| ranges.0.get_mut(side)),
+            ) {
+                (Some((plan, packed)), Some(range)) => {
+                    range.plan = Some(plan);
+                    range.packed = packed;
+                    range.on_worker = true;
                 }
                 _ => *slot = None,
             }
@@ -604,74 +646,75 @@ impl CutsAhead {
     }
 }
 
-/// Start pricing each Default cut between `start` and `end` ahead of the
-/// in-order pricing: the ranges this thread's plan cache or store holds, as
-/// that pricing would find them, here, and every other range on the Normal
-/// route pool, whose workers keep their stores between calls. Fresh workers
-/// planned a range at 2.5 times this thread's cost, and pricing every range on
-/// them replanned the 44% that this thread had stored. Empty in Max, without a
-/// pool or with a stop that cannot be shared; a cut whose range could not be
-/// made, or that no thread priced, is left to the in-order pricing.
-fn start_cuts_ahead(
+/// Start pricing Default's candidates ahead of the in-order pricing, each
+/// `width` consecutive entries of `boundaries`: the ranges this thread's plan cache or store
+/// holds, as that pricing would find them, here, and every other range on the
+/// Normal route pool, whose workers keep their stores between calls. Fresh
+/// workers planned a range at 2.5 times this thread's cost, and pricing every
+/// range on them replanned the 44% that this thread had stored. Empty in Max,
+/// without a pool or with a stop that cannot be shared; a candidate whose range
+/// could not be made, or that no thread priced, is left to the in-order
+/// pricing.
+fn start_ranges_ahead(
     composite: &Arc<Composite>,
-    start: Cut,
-    end: Cut,
-    cuts: &[Cut],
+    boundaries: &[Cut],
+    width: usize,
     options: &Options,
     plan_cache: &mut CanonicalPlanCache,
     stop: &mut SearchStop<'_>,
-) -> CutsAhead {
-    let none = || CutsAhead {
+) -> RangesAhead {
+    let none = || RangesAhead {
         priced: Vec::new(),
         pending: Vec::new(),
         started: None,
     };
-    if options.exhaustive || cuts.len() < 2 || stop.share().is_none() || !super::pool::active() {
+    if options.exhaustive || stop.share().is_none() || !super::pool::active() {
         return none();
     }
+    let candidates = boundaries.chunks_exact(width);
     let mut priced = Vec::new();
     let mut pending = Vec::new();
-    if priced.try_reserve_exact(cuts.len()).is_err()
+    if priced.try_reserve_exact(candidates.len()).is_err()
         || pending
-            .try_reserve_exact(cuts.len().saturating_mul(2))
+            .try_reserve_exact(candidates.len().saturating_mul(width.saturating_sub(1)))
             .is_err()
     {
         return none();
     }
-    for (index, &cut) in cuts.iter().enumerate() {
+    for (index, candidate) in candidates.enumerate() {
         if stop.reached() {
             break;
         }
-        let mut cut_plain = [0; 2];
-        let mut plans = [None, None];
-        let mut made = true;
-        for (side, (from, to)) in [(start, cut), (cut, end)].into_iter().enumerate() {
-            let Some(range) = make_range(composite, from, to) else {
-                made = false;
+        let mut ranges = Vec::new();
+        if ranges.try_reserve_exact(width.saturating_sub(1)).is_err() {
+            return none();
+        }
+        for (side, bounds) in candidate.windows(2).enumerate() {
+            let Some(range) = make_range(composite, bounds[0], bounds[1]) else {
                 break;
             };
-            cut_plain[side] = range.plain.len();
-            plans[side] = plan_cache
+            let plan = plan_cache
                 .lookup_reusable(&range, options)
                 .or_else(|| stored_block_plan(&range, options));
-            if plans[side].is_none() {
-                pending.push((index, side, from, to));
+            if plan.is_none() {
+                pending.push((index, side, bounds[0], bounds[1]));
             }
+            ranges.push(PricedRange {
+                plain: range.plain.len(),
+                plan,
+                packed: None,
+                on_worker: false,
+            });
         }
-        if !made {
+        if ranges.len() + 1 < candidate.len() {
             pending.retain(|&(pending_index, ..)| pending_index != index);
             priced.push(None);
             continue;
         }
-        priced.push(Some(PricedCut {
-            plain: cut_plain,
-            plans,
-            packed: [None, None],
-            on_worker: [false; 2],
-        }));
+        priced.push(Some(PricedRanges(ranges)));
     }
     if pending.is_empty() {
-        return CutsAhead {
+        return RangesAhead {
             priced,
             pending,
             started: None,
@@ -698,7 +741,7 @@ fn start_cuts_ahead(
     let Some(started) = start_batch(searches) else {
         return none();
     };
-    CutsAhead {
+    RangesAhead {
         priced,
         pending,
         started: Some(started),

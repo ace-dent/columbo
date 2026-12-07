@@ -5800,7 +5800,11 @@ at or before the midpoint and strictly inside the child. It also tries the exact
 midpoint when that falls inside a match and the block has tokens × 7 ≤ 32,768.
 Each inner cut is priced structurally as a three-block layout and kept if
 strictly smaller than the best. Only near ties justify the extra work, since one
-added header rarely recovers a wider gap.
+added header rarely recovers a wider gap. With the Normal route's pool, the
+pool's workers and the calling thread plan the inner cuts' ranges that the
+caller's plan cache and store do not hold together, before the in-order
+pricing, which takes their plans as it would have made them
+([Multithreading](#multithreading)).
 
 **Adaptive split probe.** 🟡 Max · `adaptive_histogram_split_search` · provenance
 search shape from **Turtledeflate**, **Columbo** implementation
@@ -11704,8 +11708,8 @@ The Speed column rates the work each site runs, in the classes of the
   worker's result only where it would have made the same one, so the output
   never depends on them: R2, R4, R5, R13–R15, R17 and R20, R1c's sweeps and
   re-plans, the Normal route's pool, D4, the boundary program's edges, the
-  source-aligned floor, Default's source split cut ranges, each planning
-  call's finish, the bounded-depth tree
+  source-aligned floor, Default's source split cut and nested split ranges,
+  each planning call's finish, the bounded-depth tree
   floor and its rescue, R16's merged pairs, the endpoint-proven lineage's
   blocks, and the validated reparse and emit of each rewrite
   ([parallel Default finishing](research/parallel-default-finish.md)). A step
