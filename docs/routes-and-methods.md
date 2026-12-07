@@ -3316,9 +3316,11 @@ including two previously unused positions that receive codes.
 5. The target is the parent block's bits minus the fixed part: 17 + 3 × HCLEN
    header bits plus the tokens' extra bits. Admissible suffix bounds, with
    payload and header computed separately, prune states that cannot beat it.
-6. Trace back the lengths and spelling. Re-price the winner once with the full
-   header planner, which keeps HLIT and HDIST but may choose another code-length
-   code, and keep the cheaper.
+6. Trace back the lengths and spelling. Each state records only the kind of
+   edge that reached it, its predecessor's previous length and the run's count;
+   the predecessor's capacity follows from the edge. Re-price the winner once
+   with the full header planner, which keeps HLIT and HDIST but may choose
+   another code-length code, and keep the cheaper.
 
 **Acceptance.** The block must beat the parent's bits, and the whole stream must
 be strictly smaller.
@@ -3334,7 +3336,10 @@ be strictly smaller.
   for a length above 9, because a repeat cannot introduce a nonzero length for
   the first time.
 - Time and memory are significant on containers with many small streams, and
-  concurrent container workers can each run a solver.
+  concurrent container workers and up to eight terminal workers can each run a
+  solver. Until 6 December the tables held 64-bit costs and 32-bit cell
+  indices as traces; halving them cut the summed peak memory of all Default
+  inputs by 22%.
 - Running R4 again late, only on blocks that R15 and R16 create, saved 3,884
   bytes on 120 PNGs for 13.8% more CPU and was rejected.
 
@@ -3353,9 +3358,10 @@ units, below 2^27.
   limits as R2.
 - **Bounds:** depth ≤9; 2^27 work units per invocation, shared across blocks,
   charging preparation, dense scans and every candidate edge, legal or not; stop
-  and budget checked every 32 capacity rows; scratch below 24 MiB per solver at
-  depth 9 (the largest table has 1,800,117 cells at 318 entries); ≤1 full header
-  re-price per successful block, not charged.
+  and budget checked every 32 capacity rows; scratch below 12 MiB per solver at
+  depth 9, with 32-bit costs and 16-bit traces (the largest table has 1,800,117
+  cells at 318 entries); ≤1 full header re-price per successful block, not
+  charged.
 - **Work:** only a code 16 edge depends on the previous length. An explicit
   length or zero run costs the same from every previous length at a position
   and capacity, and among that position and capacity's edges only the code 16
@@ -10036,19 +10042,18 @@ the [terminal sweep order](#terminal-sweep-order).
 - **Budgets.** Each invocation builds fresh work and price budgets, shared by
   all of that invocation's blocks. A budget given "per stream" in a method entry
   is therefore per invocation, and each R12 sweep starts with full budgets.
-- **Workers.** R2, R5, R13–R15, R17 and R20 plan their blocks on workers ahead
-  of the walk, at most eight, each block at the alignment the original bits of
-  the blocks before it give: R13–R15 and R17 one worker per block, R5 one per
-  block it searches past its first checks, and R2 and R20 one per two such
-  blocks. The walk keeps a worker's block when that alignment was right or the
-  block's planning did not depend on it. R2, R5, R15 and R20 share an
-  allowance across the blocks, so a worker searches each block with the whole
-  allowance, and the walk keeps its result only if it ran to its end with no
-  refused charge and work and prices left, and strictly more remain in the walk
-  than it spent; the walk then charges what it spent, as for a search the memo
-  below skips, so every block sees the allowance it would have in order. A
-  block the stop reached on its worker is planned in the walk. R4 stays in
-  order, as its tables would be held for up to eight blocks at once
+- **Workers.** R2, R4, R5, R13–R15, R17 and R20 plan their blocks on workers
+  ahead of the walk, at most eight, each block at the alignment the original
+  bits of the blocks before it give: R13–R15 and R17 one worker per block, R4
+  and R5 one per block they search past their first checks, and R2 and R20 one
+  per two such blocks. The walk keeps a worker's block when that alignment was
+  right or the block's planning did not depend on it. R2, R4, R5, R15 and R20
+  share an allowance across the blocks, so a worker searches each block with
+  the whole allowance, and the walk keeps its result only if it ran to its end
+  with no refused charge and work and prices left, and strictly more remain in
+  the walk than it spent; the walk then charges what it spent, as for a search
+  the memo below skips, so every block sees the allowance it would have in
+  order. A block the stop reached on its worker is planned in the walk
   ([parallel Default finishing](research/parallel-default-finish.md#terminal-header-searches)).
 - **Repeated searches (R6–R11, R21, R22).** Max runs R6–R11, R21 and R22 on the
   same blocks many times: in each R12 sweep, on its Default endpoints, in each
@@ -11689,7 +11694,7 @@ The Speed column rates the work each site runs, in the classes of the
 - **Planning steps.** Steps that take independent blocks, block pairs or range
   edges make them on workers ahead of the in-order step, which keeps a
   worker's result only where it would have made the same one, so the output
-  never depends on them: R2, R5, R13–R15, R17 and R20, R1c's sweeps and
+  never depends on them: R2, R4, R5, R13–R15, R17 and R20, R1c's sweeps and
   re-plans, the Normal route's pool, D4, the boundary program's edges, the
   source-aligned floor, each planning call's finish, the bounded-depth tree
   floor and its rescue, R16's merged pairs, the endpoint-proven lineage's

@@ -34,11 +34,12 @@ constant and replaced the verify switches with unit tests and the
 | `R_FINISH_MIN=0` | The finish on workers for any number of tokens |
 
 The bounded-depth tree floor's trees, R16's merged pairs, the proven-submatch
-route's blocks and the blocks of R2, R5 and R20 followed on 6 December,
-after the merge, with no prototype switch ([Tree floors](#tree-floors),
-[Terminal merges](#terminal-merges),
+route's blocks, the blocks of R2, R5 and R20, and with smaller tables R4's,
+followed on 6 December, after the merge, with no prototype switch
+([Tree floors](#tree-floors), [Terminal merges](#terminal-merges),
 [Proven-submatch route](#proven-submatch-route),
-[Terminal header searches](#terminal-header-searches)).
+[Terminal header searches](#terminal-header-searches),
+[R4 tables](#r4-tables)).
 
 Measurements use one local macOS arm64 host with eight cores and Columbo's
 optimized release builds; timed runs are alone on an awake host unless noted.
@@ -609,7 +610,8 @@ of four builds:
 | R4 in order | 30.94, 30.97 s | 10.20, 10.18 GB |
 
 R4 on workers gave a further 2.7 s, against 6 GB more peak memory; in order,
-the rest gave 5.7 s for 0.3 GB. Smaller tables could move R4 to workers later.
+the rest gave 5.7 s for 0.3 GB. R4 moved to workers once its tables were
+halved ([R4 tables](#r4-tables)).
 
 These searches share an allowance across a pass's blocks as R15 does: R5 work
 and prices, and R2 and R20 the pass's 1,024 header prices. The walk keeps a
@@ -630,6 +632,39 @@ and report any difference in its plans or spending; the feature build notes
 each as `parallel kept terminal block`. R13–R15 and R17 had no such check
 before. A unit test also checks that a search given exactly one unit of work
 and one price more than it spent ends the same way.
+
+### R4 tables
+
+R4's search spends its time relaxing edges, not waiting on memory. Timed in an
+instrumented build over all Default inputs, four at a time, the 3,350 searches
+that passed its first bound took 1.1 s preparing, 2.2 s filling the cost and
+trace tables and 11.1 s searching. On the 60 inputs with the most R4 time,
+32-bit costs left the search's time unchanged (3.06 s against 3.10 and
+3.03 s), but cut the fill from 0.51 to 0.37 s and the inputs' summed peak
+memory 10%, from 4.42 to 3.99 GB. A target of each block's optimum plus one
+bit cut the search only 21%, from 8.85 to 6.98 s on the blocks R4 found a
+plan for: the parent's bits, its usual target, are within 0.2% of the optimum
+at the median, so a better first target is not worth finding.
+
+The tables are now half their size. Every stored cost is below the target, the
+parent block's bits, which the terminal searches' size limits keep far below
+2^32, so costs take 32 bits; a larger target would be lowered to 2^32 − 1. A
+trace held its predecessor's cell index in 32 bits. It now holds, in 16, the
+kind of edge that reached the state, the predecessor's previous length and the
+run's extra count, from which the predecessor's capacity follows: a single
+length or a 16 repeat spends its units, or starts the distance code at full
+capacity once the literal/length code is complete, and a zero run spends none,
+or crosses with the literal/length code complete. At depth 9 the tables and
+suffix bounds take less than 12 MiB, down from 24 MiB. The search, its charges
+and the plans it finds are unchanged; a unit test compares them with a
+per-edge reference on 2,000 random problems.
+
+With the smaller tables, R4 plans its blocks on workers as R5 does, one worker
+per block with a dynamic parent whose codes are strictly compatible, and the
+walk keeps a worker's block by the rule above applied to R4's work. R4 skips
+relaxing the edges of states that share a group when every edge of the group is
+affordable, which gives the same states as relaxing them, so its checks too
+either charge work they then do or test whether anything is left.
 
 ## Results
 
@@ -1458,6 +1493,50 @@ Max 10 s:
 Executable size: unchanged at 1,189,360 bytes; `__text` 1,106,592 →
 1,108,204 bytes (+1,612), leaving 9,327 bytes of room on the last page.
 
+### R4 table results
+
+Three distribution builds timed twice on all 1,476 Default inputs, rotating per
+input after a 15-minute rest, gave the same output: `14972f6`, the 32-bit
+costs and 16-bit traces with R4 still in order, and the change, with R4 on
+workers too. In order, the smaller tables gave wall −1.2% and −0.8%, user CPU
+−0.3% and −0.2%, and summed peak memory −22.6% and −22.2%, from 35.63 to
+27.59 GB and 35.56 to 27.65 GB; on the 165 inputs whose peak memory grew with
+R4 on workers, it fell 30%, from 10.20 to 7.16 GB. With R4 on workers, those
+165 inputs ran 9.9% and 10.0% faster than on `14972f6`, 31.41 → 28.31 s and
+31.10 → 27.98 s, with summed peak memory 10.20 → 10.20 GB and 10.18 →
+10.21 GB.
+
+A `verify-parallel` build of the change, R4 on workers too, gave the sequential
+build's output on all 1,476 Default inputs and all 836 completing deft4j Max
+rows at `-t 60`, with no mismatch among 30,854 and 33,745 terminal blocks
+checked, R4's 2,569 and 3,987 of them.
+
+Main (`14972f6`) against the change, both distribution executables, each input
+alone, the builds alternating per input, after a 15-minute rest; Default rested
+for the previous run's length, 1–5 s, before each run of the large rows, and
+Max 10 s:
+
+| Set | Wall | User CPU | Summed peak memory |
+| --- | --- | --- | --- |
+| 24 large rows, Default, two passes | 11.52 → 11.68 s, 11.54 → 11.45 s (+1.5%, −0.8%) | +0.0%, +0.0% | 1.84 → 1.84 GB, 1.87 → 1.83 GB |
+| 1,476 Default inputs, two passes | 117.75 → 113.56 s, 116.36 → 112.45 s (−3.6%, −3.4%) | +0.1%, +0.1% | 35.72 → 30.93 GB, 35.56 → 30.86 GB (−13.4%, −13.2%) |
+| 24 large rows, Max `-t 10` | 290.26 → 291.32 s (+0.4%) | +0.3% | 9.50 → 9.58 GB (+0.8%) |
+
+- Default gave main's output on every input. The large rows' first pass rose
+  with one run: `5.1.11.png` took 0.72 s once, as it did in the previous
+  step's first pass. Rerun alone after a 15-minute rest, five runs each with
+  10 s between, it took 0.51 → 0.50 s (medians).
+- Max: 22 of 24 rows identical. `Gifts.png` ended 1 byte smaller (60,925 →
+  60,924) and `4.2.03.png` 2 bytes larger (748,418 → 748,420), both cut by the
+  deadline. Rerun alone after that rest, the builds alternating with 10 s
+  between runs, `4.2.03.png` at 10 s gave 748,422–748,425 bytes on main
+  (748,422 in three of six runs) and 748,422–748,423 on the change (748,422 in
+  five); both gave 748,420 twice at 20 s and 748,378 twice at 40 s: a
+  deadline basin.
+
+Executable size: unchanged at 1,189,360 bytes; `__text` 1,108,204 →
+1,108,880 bytes (+676), leaving 8,671 bytes of room on the last page.
+
 ## Remaining sequential time
 
 Before the Normal route pool, `kzipmix`'s largest remaining sequential costs in
@@ -1526,8 +1605,9 @@ lineage's blocks now run on workers
 
 At `3020e20`, the terminal header searches took 75 of `5.1.11.png`'s 174
 working main-thread samples and 137 of `mail-fs8.png`'s 304; R2's, R5's and
-R20's blocks now run on workers, and R4 stays in order
-([Terminal header searches](#terminal-header-searches)).
+R20's blocks now run on workers
+([Terminal header searches](#terminal-header-searches)), and with smaller
+tables R4's too ([R4 tables](#r4-tables)).
 
 Artifacts: `work/default-par-20261203/`, `work/normal-par-20261203/`,
 `work/benchmark-build-parallel-20261203/`, `work/next-par-20261203/`,

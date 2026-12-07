@@ -22,6 +22,9 @@ use super::stop::SearchStop;
 
 const INF: u64 = u64::MAX / 4;
 const MAX_DEPTH: usize = 9;
+/// A state no edge has reached. Every stored cost is below the target, which
+/// is at most this, so costs take 32 bits.
+const UNREACHED: u32 = u32::MAX;
 
 /// Work budget shared by every block in a terminal pass. It charges
 /// preparation, dense-state scans and every candidate edge, including illegal
@@ -180,6 +183,10 @@ fn solve(
     {
         return None;
     }
+    // The target is the parent block's bits, which the terminal searches' size
+    // limits keep far below 2^32; a larger one would only lose plans of 2^32
+    // bits or more.
+    target = target.min(u64::from(UNREACHED));
     // Each nonzero length needs its own code-length symbol (16 only repeats
     // one), so no length can exceed the deepest coded one.
     let depth = (1..=max_depth).rev().find(|&length| cl[length] > 0)?;
@@ -284,10 +291,12 @@ fn solve(
     if payload_bound[capacity] + header[none] >= target {
         return None;
     }
-    // At depth 9 the two tables plus suffix bounds take less than 24 MiB,
-    // held for one block at a time.
-    let mut cost = filled(cells, INF)?;
-    let mut trace = filled(cells, u32::MAX)?;
+    // At depth 9 the two tables plus suffix bounds take less than 12 MiB,
+    // held for one block at a time. A state's trace holds the kind of edge that
+    // reached it (bits 0–1), its predecessor's previous length (bits 2–5) and
+    // the run's extra count (bits 6–12), from which the predecessor follows.
+    let mut cost = filled(cells, UNREACHED)?;
+    let mut trace = filled(cells, 0_u16)?;
     let start = capacity * previous_count + none;
     cost[start] = 0;
     // Capacities with a reached state, one bit each in 32-bit words per
@@ -323,8 +332,9 @@ fn solve(
             ) < target
             {
                 let to = entry(j, stride, entry(next, previous_count, length));
-                if score < cost[to] {
-                    cost[to] = score;
+                if score < u64::from(cost[to]) {
+                    // Below the target, so below `UNREACHED`.
+                    cost[to] = score as u32;
                     trace[to] = $link;
                     live[entry(j, live_words, next / 32)] |= 1 << (next % 32);
                     if j == n {
@@ -389,7 +399,13 @@ fn solve(
                     } else {
                         remaining
                     };
-                    relax!(j, next, 0, score, link | kind);
+                    relax!(
+                        j,
+                        next,
+                        0,
+                        score,
+                        link | kind | ((j - i - first) as u16) << 6
+                    );
                 }
             }
         }};
@@ -433,9 +449,11 @@ fn solve(
                 for previous in 0..previous_count {
                     let from = entry(i, stride, entry(remaining, previous_count, previous));
                     let old = cost[from];
-                    if old == INF
-                        || sum3(old, state_bound, header[entry(i, previous_count, previous)])
-                            >= target
+                    if old == UNREACHED {
+                        continue;
+                    }
+                    let old = u64::from(old);
+                    if sum3(old, state_bound, header[entry(i, previous_count, previous)]) >= target
                     {
                         continue;
                     }
@@ -450,10 +468,7 @@ fn solve(
                         allowance -= taken;
                         taken as usize
                     };
-                    // Position always advances, so a predecessor's trace is final
-                    // before it is read. There are fewer than 2^21 cells, so
-                    // `from << 2` fits in a u32.
-                    let link = (from as u32) << 2;
+                    let link = (previous as u16) << 2;
 
                     let single_count = take(singles.len());
                     if !merge {
@@ -489,7 +504,13 @@ fn solve(
                             let payload =
                                 sums[j].wrapping_sub(sums[i]).wrapping_mul(previous as u64);
                             let score = sum3(old, bits, payload);
-                            relax!(j, next, previous, score, link | 1);
+                            relax!(
+                                j,
+                                next,
+                                previous,
+                                score,
+                                link | 1 | ((count - 3) as u16) << 6
+                            );
                         }
                     }
 
@@ -513,37 +534,54 @@ fn solve(
     }
     budget.work_left = work_left;
     let mut at = winner?;
-    let bits = cost[at];
+    let bits = u64::from(cost[at]);
     let mut rle = Vec::new();
     rle.try_reserve_exact(n).ok()?;
+    let units = |length: usize| {
+        if length == 0 {
+            0
+        } else {
+            1 << (depth - length)
+        }
+    };
     while at != start {
+        // Position always advances, so each state's cost and trace were final
+        // before its edges were relaxed.
         let link = trace[at];
-        debug_assert_ne!(link, u32::MAX);
-        let from = (link >> 2) as usize;
-        let count = at / stride - from / stride;
+        let j = at / stride;
+        let next = at % stride / previous_count;
         let length = at % previous_count;
-        rle.push(match link & 3 {
-            0 => {
-                debug_assert_eq!(count, 1);
-                RleToken {
-                    symbol: length as u8,
-                    extra: 0,
-                }
-            }
-            1 => RleToken {
-                symbol: 16,
-                extra: (count - 3) as u8,
-            },
-            2 => RleToken {
-                symbol: 17,
-                extra: (count - 3) as u8,
-            },
-            _ => RleToken {
-                symbol: 18,
-                extra: (count - 11) as u8,
-            },
+        let extra = usize::from(link >> 6);
+        let (symbol, count) = match link & 3 {
+            0 => (length as u8, 1),
+            1 => (16, extra + 3),
+            2 => (17, extra + 3),
+            _ => (18, extra + 11),
+        };
+        let i = j - count;
+        // The capacity the edge started from, as its relaxation spent it: a
+        // single length or 16 repeat that completes the literal/length code
+        // starts the distance code at full capacity, and a zero run crossing
+        // into it needs the literal/length code complete.
+        let crossed = i < split && j >= split;
+        let remaining = match (symbol, crossed) {
+            (0..=15, true) => units(length),
+            (0..=15, false) => next + units(length),
+            (16, true) => (split - i) * units(length),
+            (16, false) => next + count * units(length),
+            (_, true) => 0,
+            (_, false) => next,
+        };
+        rle.push(RleToken {
+            symbol,
+            extra: extra as u8,
         });
-        at = from;
+        at = entry(
+            i,
+            stride,
+            entry(remaining, previous_count, usize::from(link >> 2 & 15)),
+        );
+        debug_assert_ne!(cost[at], UNREACHED);
     }
     rle.reverse();
     let mut lengths = Vec::new();

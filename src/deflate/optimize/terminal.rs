@@ -44,12 +44,10 @@ mod restoration;
 const TERMINAL_HEADER_MAX_BYTES: usize = 128 * 1024;
 /// Full-header prices per R1b, R2 or R3 invocation, shared across blocks.
 const TERMINAL_HEADER_MAX_PRICES: usize = 1024;
-/// Searched blocks per worker for R5 planned ahead of its walk. In Default, it
-/// cost at least 141 µs a searched block in any call of two such blocks or
-/// more, about six times the 24 µs a worker takes to start. R4 stays in order:
-/// its two tables take up to 24 MiB a block, and workers would hold them for up
-/// to eight blocks at once.
-const SYMBOL_SET_BLOCKS_PER_WORKER: usize = 1;
+/// Searched blocks per worker for R4 and R5 planned ahead of their walks. In
+/// Default, they cost at least 120 and 141 µs a searched block in any call of
+/// two such blocks or more, about five times the 24 µs a worker takes to start.
+const HEADER_SEARCH_BLOCKS_PER_WORKER: usize = 1;
 /// Searched blocks per worker for R2 and R20: in Default, each cost at least
 /// 88 µs a searched block in any call of four such blocks or more, so two give
 /// a worker about seven times its start-up cost.
@@ -278,8 +276,8 @@ impl TerminalSearchBudget {
     }
 
     /// What a block of `search` can still spend of the allowance the
-    /// invocation's blocks share (R2, R5, R15 and R20): work, prices and
-    /// refused charges. R2 and R20 count prices only.
+    /// invocation's blocks share (R2, R4, R5, R15 and R20): work, prices and
+    /// refused charges. R2 and R20 count prices only, and R4 work only.
     fn shared(&self, search: TerminalHeaderSearch) -> Option<(usize, usize, usize)> {
         match search {
             TerminalHeaderSearch::EntropyCuts => Some(self.entropy_cuts.state()),
@@ -288,6 +286,10 @@ impl TerminalSearchBudget {
                 self.symbols.prices_left,
                 self.symbols.failed_charges,
             )),
+            TerminalHeaderSearch::JointTreeRle => {
+                let work = usize::try_from(self.joint.work_left()).unwrap_or(usize::MAX);
+                Some((work, work, 0))
+            }
             TerminalHeaderSearch::PayloadTradeoff | TerminalHeaderSearch::PayloadChain => {
                 Some((self.header_prices, self.header_prices, 0))
             }
@@ -300,6 +302,9 @@ impl TerminalSearchBudget {
         match search {
             TerminalHeaderSearch::EntropyCuts => self.entropy_cuts.set_left(work, prices),
             TerminalHeaderSearch::SymbolSets => self.symbols = WorkBudget::new(work, prices),
+            TerminalHeaderSearch::JointTreeRle => {
+                self.joint = crate::deflate::joint::JointBudget::lent(work as u64);
+            }
             TerminalHeaderSearch::PayloadTradeoff | TerminalHeaderSearch::PayloadChain => {
                 self.header_prices = prices;
             }
@@ -313,6 +318,7 @@ impl TerminalSearchBudget {
         match search {
             TerminalHeaderSearch::EntropyCuts => self.entropy_cuts.charge(work, prices),
             TerminalHeaderSearch::SymbolSets => self.symbols.charge_skipped(work, prices),
+            TerminalHeaderSearch::JointTreeRle => self.joint.charge_skipped(work as u64),
             TerminalHeaderSearch::PayloadTradeoff | TerminalHeaderSearch::PayloadChain => {
                 self.header_prices = self.header_prices.saturating_sub(prices);
             }
@@ -500,8 +506,9 @@ impl TerminalHeaderSearch {
                     .iter()
                     .filter(|block| crate::deflate::symbol_set::searches_block(block))
                     .count(),
-                SYMBOL_SET_BLOCKS_PER_WORKER,
+                HEADER_SEARCH_BLOCKS_PER_WORKER,
             ),
+            Self::JointTreeRle => (dynamic(true), HEADER_SEARCH_BLOCKS_PER_WORKER),
             Self::PayloadTradeoff | Self::PayloadChain => {
                 (dynamic(strict), PAYLOAD_SWAP_BLOCKS_PER_WORKER)
             }
@@ -1189,7 +1196,7 @@ fn plan_terminal_blocks(
         offset = offset.checked_add(block.plain.len())?;
         // A block planned on a worker at its original alignment is kept when
         // its alignment is unchanged or its planning met no choice that
-        // alignment could change. R2, R5, R15 and R20 share one allowance
+        // alignment could change. R2, R4, R5, R15 and R20 share one allowance
         // across the blocks: a block planned with the whole allowance is kept
         // only if it never ran short and what is left here strictly covers
         // what it spent, so that each of its charges succeeds here too; what
@@ -1269,8 +1276,8 @@ fn plan_terminal_blocks(
 }
 
 /// A block planned on a worker: its search's result, whether alignment could
-/// change it, and for R2, R5, R15 and R20 the work and prices it spent of the
-/// whole shared allowance and whether it ran short.
+/// change it, and for R2, R4, R5, R15 and R20 the work and prices it spent of
+/// the whole shared allowance and whether it ran short.
 type Speculated = (
     Option<Vec<PlannedBlock>>,
     bool,

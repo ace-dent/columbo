@@ -1593,6 +1593,7 @@ fn terminal_blocks_planned_ahead_are_the_blocks_planned_in_order() {
     for search in [
         TerminalHeaderSearch::PayloadTradeoff,
         TerminalHeaderSearch::PayloadChain,
+        TerminalHeaderSearch::JointTreeRle,
         TerminalHeaderSearch::SymbolSets,
         TerminalHeaderSearch::DistanceBands,
         TerminalHeaderSearch::SmoothedTrees,
@@ -1665,11 +1666,12 @@ fn terminal_blocks_planned_ahead_are_the_blocks_planned_in_order() {
                 &mut SearchStop::never(),
             );
         }
-        // R2, R5 and R20 each improve some of these blocks.
+        // R2, R4, R5 and R20 each improve some of these blocks.
         let fits = matches!(
             search,
             TerminalHeaderSearch::PayloadTradeoff
                 | TerminalHeaderSearch::PayloadChain
+                | TerminalHeaderSearch::JointTreeRle
                 | TerminalHeaderSearch::SymbolSets
         );
         assert!(
