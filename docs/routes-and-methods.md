@@ -5721,9 +5721,10 @@ split can add a second cut.
    by (bits, decoded offset, token). The whole-block Max beam search can use up
    the deadline before a useful split is reached, so every cut gets this exact
    price first. In Default, with the Normal route's pool, the pool's workers
-   and the calling thread plan the cuts' ranges that the caller's plan cache
-   and store do not hold before the in-order pricing, which takes their plans
-   as it would have made them ([Multithreading](#multithreading)).
+   plan the cuts' ranges that the caller's plan cache and store do not hold
+   while the calling thread runs the unsplit base's search, then the calling
+   thread joins them; the in-order pricing takes their plans as it would have
+   made them ([Multithreading](#multithreading)).
 5. Max: run the adaptive split probe; its cut is kept only if it is new and at
    least 32 bits smaller than the best plan so far.
 6. Max, split first: when the best structural split beats the unsplit base,

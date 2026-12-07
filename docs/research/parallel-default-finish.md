@@ -730,6 +730,19 @@ rather than a fixed share. Any row that no worker priced is priced on the
 calling thread, and unit tests and `verify-parallel` builds compare the table
 with the in-order one, as before.
 
+### Split base search beside the cuts
+
+Default's split search searched the whole block before it made its cuts and
+sent their ranges to the pool, so the calling thread then took searches from
+the batch and waited for the rest. The cuts do not depend on the whole-block
+search, and the in-order pricing compares them with it only afterwards. The
+search now makes its cuts and starts the batch first, runs the whole-block
+search while the pool's workers price the cuts, and then joins the batch. A stop
+reached during the whole-block search drops the batch, and its workers stop
+taking from it. Timed in an instrumented build over all 1,476 Default inputs at
+`8b8c23f`, the whole-block searches of the split searches on the main thread
+took 1.35 s, beside 7.22 s of in-order cut pricing.
+
 ## Results
 
 Every arm gave byte-identical output to the sequential build on all 1,476
@@ -1690,6 +1703,35 @@ before each run of the large rows, and Max 10 s:
 
 Executable size: unchanged at 1,189,376 bytes; `__text` 1,116,368 →
 1,116,932 bytes (+564), leaving 607 bytes of room on the last page.
+
+### Split base search results
+
+A `verify-parallel` build gave the sequential build's output on all 1,476
+Default inputs and all 836 completing deft4j Max rows at `-t 60`, with no
+mismatch among 60,006 and 18,666 cut ranges checked.
+
+Main (`21c0171`) against the change, both distribution executables, after a
+15-minute rest, as before:
+
+| Set | Wall | User CPU | Summed peak memory |
+| --- | --- | --- | --- |
+| `ss1.png`, Default | 1.91 → 1.67 s (−13%) | 5.95 → 6.12 s (+3%) | 124 → 128 MB |
+| `y2rc2_large.png`, Default | 1.91 → 1.84 s (−4%) | 6.25 → 6.28 s | 101 → 102 MB |
+| 24 large rows, Default, two passes | 11.18 → 11.18 s, 11.18 → 11.16 s (+0.1%, −0.2%) | +0.0%, −0.1% | 1.84 → 1.85 GB, 1.83 → 1.85 GB |
+| 1,476 Default inputs, two passes | 104.45 → 104.02 s, 104.80 → 104.33 s (−0.4%, −0.4%) | +0.1%, +0.2% | 31.13 → 31.10 GB, 31.15 → 31.16 GB |
+| 24 large rows, Max `-t 10` | 289.47 → 288.08 s (−0.5%) | −1.0% | 9.70 → 9.71 GB |
+
+- Default gave main's output on every input.
+- Max: 23 of 24 rows identical. `IMG_8555.png` ended 157 bytes larger,
+  846,116 → 846,273, cut by the deadline. Rerun alone after a 15-minute rest,
+  the builds alternating with 10 s between runs, at 10 s main gave 846,115,
+  846,116 or 846,273 bytes (median 846,116) and the change the same three
+  (median 846,116); both gave 846,269 twice at 20 s and 845,803 twice at
+  40 s: a deadline basin.
+
+Executable size: 1,189,376 → 1,205,792 bytes (+16,416, one page); `__text`
+1,116,932 → 1,118,348 bytes (+1,416), leaving 15,567 bytes of room on the last
+page.
 
 ## Remaining sequential time
 

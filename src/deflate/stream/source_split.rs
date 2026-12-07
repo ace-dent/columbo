@@ -32,7 +32,7 @@ use crate::sort::SortShared;
 use crate::Options;
 
 use super::adaptive_split::add_adaptive_split_cut;
-use super::pool::{run_batch, Found, Search};
+use super::pool::{start_batch, Found, Search, Started};
 use super::{
     add_cut, add_eighth_cuts, include_inside_match_cuts, make_range, plan_structural_ranges,
     total_bits, Composite, Cut,
@@ -197,6 +197,21 @@ pub(super) fn plan_source_with_splits(
         return vec![plan];
     }
 
+    let start = Cut { token: 0, plain: 0 };
+    let end = Cut {
+        token: block.tokens.len(),
+        plain: block.plain.len(),
+    };
+    // Default prices the cuts on the pool while this thread searches the whole
+    // block: the cuts do not depend on it.
+    let early = (!options.exhaustive).then(|| {
+        let prepared = source_cuts(block, options);
+        let ahead = prepared.as_ref().map(|(composite, cuts)| {
+            start_cuts_ahead(composite, start, end, cuts, options, plan_cache, stop)
+        });
+        (prepared, ahead)
+    });
+
     let base = if options.exhaustive {
         lookup_block_cached(block, alignment, options, plan_cache)
             .unwrap_or_else(|| plan_block(block, alignment, options, &mut *stop))
@@ -219,46 +234,10 @@ pub(super) fn plan_source_with_splits(
         return best;
     }
 
-    // Shared, so that the pool's workers can make the cuts' ranges.
-    let Some(composite) = Composite::new(std::slice::from_ref(block)).map(Arc::new) else {
+    let (prepared, ahead) = early.unwrap_or_else(|| (source_cuts(block, options), None));
+    let Some((composite, cuts)) = prepared else {
         return best;
     };
-    let source = composite.sources[0];
-    let start = Cut { token: 0, plain: 0 };
-    let end = Cut {
-        token: block.tokens.len(),
-        plain: block.plain.len(),
-    };
-    let mut cuts = Vec::new();
-    if add_eighth_cuts(
-        &mut cuts,
-        &composite,
-        source.token_start,
-        source.token_end,
-        source.plain_start,
-        source.plain_end,
-        include_inside_match_cuts(options.exhaustive, block.tokens.len()),
-    )
-    .is_none()
-    {
-        return best;
-    }
-    if options.exhaustive && block.tokens.len() <= COMPACT_SOURCE_SPLIT_MAX_TOKENS {
-        for token in (32..block.tokens.len().saturating_sub(32)).step_by(32) {
-            if add_cut(&mut cuts, &composite, token).is_none() {
-                return best;
-            }
-        }
-    }
-    // `push_cut` keeps one cut per decoded offset, so the key breaks every tie.
-    cuts.sort_shared_by_key(|&cut| {
-        (
-            usize::from(!composite.cut_is_token_boundary(cut)),
-            cut.plain,
-        )
-    });
-    cuts.dedup_by_key(|cut| cut.plain);
-    cuts.truncate(MAX_SOURCE_SPLIT_CUTS);
 
     // Price every cut structurally first: the whole-block Max beam search can
     // use up the deadline before a useful split is reached.
@@ -266,7 +245,7 @@ pub(super) fn plan_source_with_splits(
     if ranked_splits.try_reserve_exact(cuts.len()).is_err() {
         return best;
     }
-    let mut ahead = price_cuts_ahead(&composite, start, end, &cuts, options, plan_cache, stop);
+    let mut ahead = ahead.map_or_else(Vec::new, CutsAhead::finish);
     for (index, &split) in cuts.iter().enumerate() {
         if stop.reached() {
             break;
@@ -483,6 +462,38 @@ pub(super) fn plan_source_with_splits(
     best
 }
 
+/// The block's composite view, shared so that the pool's workers can make
+/// ranges of it, and the cuts the split search prices, in pricing order.
+fn source_cuts(block: &ParsedBlock, options: &Options) -> Option<(Arc<Composite>, Vec<Cut>)> {
+    let composite = Arc::new(Composite::new(std::slice::from_ref(block))?);
+    let source = composite.sources[0];
+    let mut cuts = Vec::new();
+    add_eighth_cuts(
+        &mut cuts,
+        &composite,
+        source.token_start,
+        source.token_end,
+        source.plain_start,
+        source.plain_end,
+        include_inside_match_cuts(options.exhaustive, block.tokens.len()),
+    )?;
+    if options.exhaustive && block.tokens.len() <= COMPACT_SOURCE_SPLIT_MAX_TOKENS {
+        for token in (32..block.tokens.len().saturating_sub(32)).step_by(32) {
+            add_cut(&mut cuts, &composite, token)?;
+        }
+    }
+    // `push_cut` keeps one cut per decoded offset, so the key breaks every tie.
+    cuts.sort_shared_by_key(|&cut| {
+        (
+            usize::from(!composite.cut_is_token_boundary(cut)),
+            cut.plain,
+        )
+    });
+    cuts.dedup_by_key(|cut| cut.plain);
+    cuts.truncate(MAX_SOURCE_SPLIT_CUTS);
+    Some((composite, cuts))
+}
+
 /// A cut's two ranges priced ahead of the in-order pricing: each one's decoded
 /// length and reusable plan, a worker's packed for this thread's store.
 struct PricedCut {
@@ -555,7 +566,45 @@ impl PricedCut {
     }
 }
 
-/// Each Default cut between `start` and `end`, by cut, priced ahead of the
+/// Default's cuts priced ahead of the in-order pricing, by cut, while the
+/// pool's workers plan the ranges that this thread did not find.
+struct CutsAhead {
+    priced: Vec<Option<PricedCut>>,
+    /// Each range the pool plans: its cut's index and side, and its bounds.
+    pending: Vec<(usize, usize, Cut, Cut)>,
+    started: Option<Started>,
+}
+
+impl CutsAhead {
+    /// The cuts priced ahead, taking the pool's remaining searches with its
+    /// workers first.
+    fn finish(self) -> Vec<Option<PricedCut>> {
+        let Self {
+            mut priced,
+            pending,
+            started,
+        } = self;
+        let Some(searched) = started.map(Started::join) else {
+            return priced;
+        };
+        for (search, &(index, side, ..)) in pending.iter().enumerate() {
+            let Some(slot) = priced.get_mut(index) else {
+                continue;
+            };
+            match (searched.take_range(search), slot.as_mut()) {
+                (Some((plan, packed)), Some(cut)) => {
+                    cut.plans[side] = Some(plan);
+                    cut.packed[side] = packed;
+                    cut.on_worker[side] = true;
+                }
+                _ => *slot = None,
+            }
+        }
+        priced
+    }
+}
+
+/// Start pricing each Default cut between `start` and `end` ahead of the
 /// in-order pricing: the ranges this thread's plan cache or store holds, as
 /// that pricing would find them, here, and every other range on the Normal
 /// route pool, whose workers keep their stores between calls. Fresh workers
@@ -563,7 +612,7 @@ impl PricedCut {
 /// them replanned the 44% that this thread had stored. Empty in Max, without a
 /// pool or with a stop that cannot be shared; a cut whose range could not be
 /// made, or that no thread priced, is left to the in-order pricing.
-fn price_cuts_ahead(
+fn start_cuts_ahead(
     composite: &Arc<Composite>,
     start: Cut,
     end: Cut,
@@ -571,9 +620,14 @@ fn price_cuts_ahead(
     options: &Options,
     plan_cache: &mut CanonicalPlanCache,
     stop: &mut SearchStop<'_>,
-) -> Vec<Option<PricedCut>> {
+) -> CutsAhead {
+    let none = || CutsAhead {
+        priced: Vec::new(),
+        pending: Vec::new(),
+        started: None,
+    };
     if options.exhaustive || cuts.len() < 2 || stop.share().is_none() || !super::pool::active() {
-        return Vec::new();
+        return none();
     }
     let mut priced = Vec::new();
     let mut pending = Vec::new();
@@ -582,7 +636,7 @@ fn price_cuts_ahead(
             .try_reserve_exact(cuts.len().saturating_mul(2))
             .is_err()
     {
-        return Vec::new();
+        return none();
     }
     for (index, &cut) in cuts.iter().enumerate() {
         if stop.reached() {
@@ -617,11 +671,15 @@ fn price_cuts_ahead(
         }));
     }
     if pending.is_empty() {
-        return priced;
+        return CutsAhead {
+            priced,
+            pending,
+            started: None,
+        };
     }
     let mut searches: Vec<Search> = Vec::new();
     if searches.try_reserve_exact(pending.len()).is_err() {
-        return Vec::new();
+        return none();
     }
     let shared_options = Arc::new(options.clone());
     let asking = std::thread::current().id();
@@ -637,23 +695,14 @@ fn price_cuts_ahead(
             Some(Found::Range(plan, packed))
         }));
     }
-    let Some(searched) = run_batch(searches) else {
-        return Vec::new();
+    let Some(started) = start_batch(searches) else {
+        return none();
     };
-    for (search, &(index, side, ..)) in pending.iter().enumerate() {
-        let Some(slot) = priced.get_mut(index) else {
-            continue;
-        };
-        match (searched.take_range(search), slot.as_mut()) {
-            (Some((plan, packed)), Some(cut)) => {
-                cut.plans[side] = Some(plan);
-                cut.packed[side] = packed;
-                cut.on_worker[side] = true;
-            }
-            _ => *slot = None,
-        }
+    CutsAhead {
+        priced,
+        pending,
+        started: Some(started),
     }
-    priced
 }
 
 /// The file's record of split refinements, with the keys of one block's at

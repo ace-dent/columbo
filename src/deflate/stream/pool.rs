@@ -631,9 +631,30 @@ impl Searched {
     }
 }
 
+/// A batch asked of the pool that this thread has not joined yet. Dropping it
+/// lets the workers stop taking from it.
+pub(super) struct Started {
+    batch: Arc<Batch>,
+    searched: Searched,
+}
+
+impl Started {
+    /// Take the batch's remaining searches with the workers, then its results.
+    pub(super) fn join(self) -> Searched {
+        self.batch.run();
+        self.searched
+    }
+}
+
 /// Run `searches` on the pool, if any, ahead of its queued requests, with this
 /// thread taking from them too.
 pub(super) fn run_batch(searches: Vec<Search>) -> Option<Searched> {
+    start_batch(searches).map(Started::join)
+}
+
+/// Ask the pool, if any, to run `searches` ahead of its queued requests, for
+/// this thread to join later.
+pub(super) fn start_batch(searches: Vec<Search>) -> Option<Started> {
     let queues = POOL.with(|pool| pool.borrow().as_ref().map(|pool| Arc::clone(&pool.queues)))?;
     let replies = Arc::new(Replies::new(searches.len())?);
     let mut slots = Vec::new();
@@ -647,8 +668,10 @@ pub(super) fn run_batch(searches: Vec<Search>) -> Option<Searched> {
     for queue in queues.iter() {
         queue.push_at(Request::Batch(Arc::clone(&batch)), true);
     }
-    batch.run();
-    Some(Searched { replies })
+    Some(Started {
+        batch,
+        searched: Searched { replies },
+    })
 }
 
 /// The worker a block goes to, from its content, so that the same block in a
