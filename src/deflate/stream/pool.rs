@@ -27,7 +27,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use crate::deflate::block::{
     alignment_sensitive, clear_alignment_sensitive, plan_reusable_block, CanonicalPlanCache,
-    ReusableBlockPlan,
+    PackedBlockPlan, ReusableBlockPlan,
 };
 use crate::deflate::model::{alignment_after, ParsedBlock, PlannedBlock};
 use crate::deflate::stop::SharedStop;
@@ -70,8 +70,11 @@ struct PlanRequest {
 
 struct Reply {
     plans: Vec<PlannedBlock>,
-    /// An edge's price.
+    /// An edge's or a range's price.
     reusable: Option<ReusableBlockPlan>,
+    /// A range's price, packed for the asking thread's store; boxed, as
+    /// every slot of a speculation holds a reply.
+    packed: Option<Box<PackedBlockPlan>>,
     sensitive: bool,
     stopped: bool,
 }
@@ -340,6 +343,7 @@ fn work(queue: &Queue, shared: SharedStop<'_>) {
             request.ticket.settle(Reply {
                 plans: Vec::new(),
                 reusable: Some(reusable),
+                packed: None,
                 sensitive: false,
                 stopped: stop.reached(),
             });
@@ -369,6 +373,7 @@ fn work(queue: &Queue, shared: SharedStop<'_>) {
         request.ticket.settle(Reply {
             plans,
             reusable: None,
+            packed: None,
             sensitive: alignment_sensitive(),
             stopped: stop.reached(),
         });
@@ -511,9 +516,17 @@ pub(super) fn price_edge(range: &ParsedBlock, options: &Options) -> Option<Price
     })
 }
 
+/// What a batch's search finds.
+pub(super) enum Found {
+    /// A block's searched plan.
+    Plan(PlannedBlock),
+    /// A range's reusable plan, packed for the asking thread's store.
+    Range(ReusableBlockPlan, Option<PackedBlockPlan>),
+}
+
 /// A search a batch runs: deterministic and deadline-independent, so any
 /// thread may run it.
-pub(super) type Search = Box<dyn FnOnce() -> Option<PlannedBlock> + Send>;
+pub(super) type Search = Box<dyn FnOnce() -> Option<Found> + Send>;
 
 /// Searches that every worker, and the thread that asked for them, take from
 /// in order until none is left.
@@ -541,13 +554,22 @@ impl Batch {
             let Some(search) = lock(search).take() else {
                 continue;
             };
-            let plans = search().into_iter().collect();
-            ticket.settle(Reply {
-                plans,
+            let mut reply = Reply {
+                plans: Vec::new(),
                 reusable: None,
+                packed: None,
                 sensitive: false,
                 stopped: false,
-            });
+            };
+            match search() {
+                Some(Found::Plan(plan)) => reply.plans.push(plan),
+                Some(Found::Range(plan, packed)) => {
+                    reply.reusable = Some(plan);
+                    reply.packed = packed.map(Box::new);
+                }
+                None => {}
+            }
+            ticket.settle(reply);
         }
     }
 }
@@ -580,6 +602,16 @@ impl Searched {
         self.replies
             .take(index)
             .map(|reply| reply.plans.into_iter().next())
+    }
+
+    /// Search `index`'s range price, waiting for it; `None` when no thread
+    /// priced it.
+    pub(super) fn take_range(
+        &self,
+        index: usize,
+    ) -> Option<(ReusableBlockPlan, Option<PackedBlockPlan>)> {
+        let reply = self.replies.take(index)?;
+        Some((reply.reusable?, reply.packed.map(|packed| *packed)))
     }
 }
 

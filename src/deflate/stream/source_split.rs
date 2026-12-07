@@ -14,7 +14,11 @@
 
 use std::sync::Arc;
 
-use crate::deflate::block::{lookup_block_cached, plan_block, CanonicalPlanCache};
+use crate::deflate::block::{
+    lookup_block_cached, pack_block_plan, plan_block, plan_block_from_reusable,
+    plan_reusable_block, plan_reusable_block_unstored, store_packed_block_plan, stored_block_plan,
+    CanonicalPlanCache, PackedBlockPlan, ReusableBlockPlan,
+};
 use crate::deflate::model::{alignment_after, ParsedBlock, PlannedBlock, Representation, Token};
 use crate::deflate::search::{
     improve_plan_with_integrated_proven_floor, improve_plan_with_short_family_floor,
@@ -22,11 +26,13 @@ use crate::deflate::search::{
     plan_block_with_search, try_clone_planned_block,
 };
 use crate::deflate::stop::SearchStop;
+use crate::deflate::workers;
 use crate::deflate::{SettledStreams, SplitRefinementKeys};
 use crate::sort::SortShared;
 use crate::Options;
 
 use super::adaptive_split::add_adaptive_split_cut;
+use super::pool::{run_batch, Found, Search};
 use super::{
     add_cut, add_eighth_cuts, include_inside_match_cuts, make_range, plan_structural_ranges,
     total_bits, Composite, Cut,
@@ -213,7 +219,8 @@ pub(super) fn plan_source_with_splits(
         return best;
     }
 
-    let Some(composite) = Composite::new(std::slice::from_ref(block)) else {
+    // Shared, so that the pool's workers can make the cuts' ranges.
+    let Some(composite) = Composite::new(std::slice::from_ref(block)).map(Arc::new) else {
         return best;
     };
     let source = composite.sources[0];
@@ -259,11 +266,24 @@ pub(super) fn plan_source_with_splits(
     if ranked_splits.try_reserve_exact(cuts.len()).is_err() {
         return best;
     }
-    for &split in &cuts {
+    let mut ahead = price_cuts_ahead(&composite, start, end, &cuts, options, plan_cache, stop);
+    for (index, &split) in cuts.iter().enumerate() {
         if stop.reached() {
             break;
         }
         let boundaries = [start, split, end];
+        if let Some((candidate_bits, candidate)) = ahead
+            .get_mut(index)
+            .and_then(Option::take)
+            .and_then(|priced| priced.keep(&composite, &boundaries, alignment, options, best_bits))
+        {
+            ranked_splits.push((candidate_bits, split));
+            if let Some(candidate) = candidate {
+                best_bits = candidate_bits;
+                best = candidate;
+            }
+            continue;
+        }
         let Some(candidate) = plan_structural_ranges(
             &composite,
             &boundaries,
@@ -463,6 +483,179 @@ pub(super) fn plan_source_with_splits(
     best
 }
 
+/// A cut's two ranges priced ahead of the in-order pricing: each one's decoded
+/// length and reusable plan, a worker's packed for this thread's store.
+struct PricedCut {
+    plain: [usize; 2],
+    plans: [Option<ReusableBlockPlan>; 2],
+    packed: [Option<PackedBlockPlan>; 2],
+    on_worker: [bool; 2],
+}
+
+impl PricedCut {
+    /// The cut's bits at `alignment` and, when strictly below `best_bits`, its
+    /// plans, as [`plan_structural_ranges`] gives them over `boundaries`. A
+    /// worker's plans go to this thread's store, as planning them here would
+    /// have put them. `None` leaves the cut to the in-order pricing.
+    fn keep(
+        self,
+        composite: &Composite,
+        boundaries: &[Cut; 3],
+        alignment: u8,
+        options: &Options,
+        best_bits: u64,
+    ) -> Option<(u64, Option<Vec<PlannedBlock>>)> {
+        let [Some(left), Some(right)] = self.plans else {
+            return None;
+        };
+        if workers::VERIFY {
+            for (side, plan) in [&left, &right].into_iter().enumerate() {
+                if !self.on_worker[side] {
+                    continue;
+                }
+                let expected = make_range(composite, boundaries[side], boundaries[side + 1])
+                    .map(|range| plan_reusable_block_unstored(&range, options));
+                if expected.is_some_and(|expected| expected.same_as(plan)) {
+                    workers::note(format_args!("kept cut range"));
+                } else {
+                    workers::mismatch(format_args!("cut range of {} bytes", self.plain[side]));
+                }
+            }
+        }
+        for packed in self.packed.into_iter().flatten() {
+            store_packed_block_plan(packed);
+        }
+        // A range has no original bits to reuse.
+        let left_bits = left.bits_at_alignment(self.plain[0], alignment, None);
+        let right_alignment = alignment_after(alignment, left_bits);
+        let right_bits = right.bits_at_alignment(self.plain[1], right_alignment, None);
+        let bits = left_bits.checked_add(right_bits)?;
+        if bits >= best_bits {
+            return Some((bits, None));
+        }
+        // Only a cut that improves on the best is made again, so the ranges of
+        // every cut are never held at once.
+        let mut plans = Vec::new();
+        plans.try_reserve_exact(2).ok()?;
+        let range = make_range(composite, boundaries[0], boundaries[1])?;
+        plans.push(plan_block_from_reusable(
+            &range,
+            alignment,
+            options.strict,
+            left,
+        ));
+        let range = make_range(composite, boundaries[1], boundaries[2])?;
+        plans.push(plan_block_from_reusable(
+            &range,
+            right_alignment,
+            options.strict,
+            right,
+        ));
+        Some((bits, Some(plans)))
+    }
+}
+
+/// Each Default cut between `start` and `end`, by cut, priced ahead of the
+/// in-order pricing: the ranges this thread's plan cache or store holds, as
+/// that pricing would find them, here, and every other range on the Normal
+/// route pool, whose workers keep their stores between calls. Fresh workers
+/// planned a range at 2.5 times this thread's cost, and pricing every range on
+/// them replanned the 44% that this thread had stored. Empty in Max, without a
+/// pool or with a stop that cannot be shared; a cut whose range could not be
+/// made, or that no thread priced, is left to the in-order pricing.
+fn price_cuts_ahead(
+    composite: &Arc<Composite>,
+    start: Cut,
+    end: Cut,
+    cuts: &[Cut],
+    options: &Options,
+    plan_cache: &mut CanonicalPlanCache,
+    stop: &mut SearchStop<'_>,
+) -> Vec<Option<PricedCut>> {
+    if options.exhaustive || cuts.len() < 2 || stop.share().is_none() || !super::pool::active() {
+        return Vec::new();
+    }
+    let mut priced = Vec::new();
+    let mut pending = Vec::new();
+    if priced.try_reserve_exact(cuts.len()).is_err()
+        || pending
+            .try_reserve_exact(cuts.len().saturating_mul(2))
+            .is_err()
+    {
+        return Vec::new();
+    }
+    for (index, &cut) in cuts.iter().enumerate() {
+        if stop.reached() {
+            break;
+        }
+        let mut cut_plain = [0; 2];
+        let mut plans = [None, None];
+        let mut made = true;
+        for (side, (from, to)) in [(start, cut), (cut, end)].into_iter().enumerate() {
+            let Some(range) = make_range(composite, from, to) else {
+                made = false;
+                break;
+            };
+            cut_plain[side] = range.plain.len();
+            plans[side] = plan_cache
+                .lookup_reusable(&range, options)
+                .or_else(|| stored_block_plan(&range, options));
+            if plans[side].is_none() {
+                pending.push((index, side, from, to));
+            }
+        }
+        if !made {
+            pending.retain(|&(pending_index, ..)| pending_index != index);
+            priced.push(None);
+            continue;
+        }
+        priced.push(Some(PricedCut {
+            plain: cut_plain,
+            plans,
+            packed: [None, None],
+            on_worker: [false; 2],
+        }));
+    }
+    if pending.is_empty() {
+        return priced;
+    }
+    let mut searches: Vec<Search> = Vec::new();
+    if searches.try_reserve_exact(pending.len()).is_err() {
+        return Vec::new();
+    }
+    let shared_options = Arc::new(options.clone());
+    let asking = std::thread::current().id();
+    for &(_, _, from, to) in &pending {
+        let (composite, options) = (Arc::clone(composite), Arc::clone(&shared_options));
+        searches.push(Box::new(move || {
+            let range = make_range(&composite, from, to)?;
+            let plan = plan_reusable_block(&range, &options, &mut SearchStop::never());
+            // The asking thread's own search stored its plan as it made it.
+            let packed = (std::thread::current().id() != asking)
+                .then(|| pack_block_plan(&range, &options, &plan))
+                .flatten();
+            Some(Found::Range(plan, packed))
+        }));
+    }
+    let Some(searched) = run_batch(searches) else {
+        return Vec::new();
+    };
+    for (search, &(index, side, ..)) in pending.iter().enumerate() {
+        let Some(slot) = priced.get_mut(index) else {
+            continue;
+        };
+        match (searched.take_range(search), slot.as_mut()) {
+            (Some((plan, packed)), Some(cut)) => {
+                cut.plans[side] = Some(plan);
+                cut.packed[side] = packed;
+                cut.on_worker[side] = true;
+            }
+            _ => *slot = None,
+        }
+    }
+    priced
+}
+
 /// The file's record of split refinements, with the keys of one block's at
 /// one alignment.
 struct RefinementRecord {
@@ -489,7 +682,7 @@ impl RefinementRecord {
 #[allow(clippy::too_many_arguments)]
 fn refine_split(
     record: Option<&RefinementRecord>,
-    composite: &Composite<'_>,
+    composite: &Composite,
     split: Cut,
     end: Cut,
     alignment: u8,
@@ -526,7 +719,7 @@ fn refine_split(
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn refine_ranked_splits(
-    composite: &Composite<'_>,
+    composite: &Composite,
     end: Cut,
     alignment: u8,
     options: &Options,
@@ -554,7 +747,7 @@ fn refine_ranked_splits(
 }
 
 fn plan_searched_split(
-    composite: &Composite<'_>,
+    composite: &Composite,
     start: Cut,
     split: Cut,
     end: Cut,
@@ -575,7 +768,7 @@ fn plan_searched_split(
 
 #[allow(clippy::too_many_arguments)]
 fn plan_adaptive_split(
-    composite: &Composite<'_>,
+    composite: &Composite,
     start: Cut,
     end: Cut,
     established_cuts: &[Cut],

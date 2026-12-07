@@ -131,29 +131,17 @@ pub(crate) fn plan_columbo_floor_seeded_bounded_grouping(
     let prepared = prepare_blocks(blocks);
     let blocks = prepared.as_deref().unwrap_or(blocks);
     let mut plan_cache = CanonicalPlanCache::new();
-    let grouped = bounded_huffman_grouping(
-        blocks,
-        options,
-        BoundedRangePricing::Parallel,
-        &mut plan_cache,
-    )?;
+    let grouped = bounded_huffman_grouping(blocks, options, &mut plan_cache)?;
     let plans = direct_structural_plan(&grouped, start_alignment, options, &mut plan_cache)?;
     Some(finish_plan(plans, options))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum BoundedRangePricing {
-    Serial,
-    Parallel,
-}
-
 /// Group source blocks with a bounded lookahead, which finds groups a greedy
 /// walk misses: a neutral first pair whose three or more blocks profit from one
-/// shared table.
+/// shared table. Range pricing runs in parallel; the result is deterministic.
 pub(super) fn bounded_huffman_grouping(
     blocks: &[ParsedBlock],
     options: &Options,
-    pricing: BoundedRangePricing,
     plan_cache: &mut CanonicalPlanCache,
 ) -> Option<Vec<ParsedBlock>> {
     if blocks.len() < 2
@@ -191,8 +179,15 @@ pub(super) fn bounded_huffman_grouping(
 
     // All candidates are Huffman blocks, so a range's price does not depend on
     // its neighbors.
-    let range_bits = match pricing {
-        BoundedRangePricing::Serial => bounded_range_prices(
+    let range_bits = parallel_bounded_range_prices(
+        blocks,
+        &source_plans,
+        &source_stats,
+        &source_extra_bits,
+        structural_options.strict,
+    )?;
+    if crate::deflate::workers::VERIFY {
+        let serial = bounded_range_prices(
             blocks,
             &source_plans,
             &source_stats,
@@ -200,15 +195,16 @@ pub(super) fn bounded_huffman_grouping(
             structural_options.strict,
             0,
             blocks.len(),
-        )?,
-        BoundedRangePricing::Parallel => parallel_bounded_range_prices(
-            blocks,
-            &source_plans,
-            &source_stats,
-            &source_extra_bits,
-            structural_options.strict,
-        )?,
-    };
+        );
+        if serial.as_ref() == Some(&range_bits) {
+            crate::deflate::workers::note(format_args!("kept bounded range prices"));
+        } else {
+            crate::deflate::workers::mismatch(format_args!(
+                "bounded range prices of {} blocks",
+                blocks.len()
+            ));
+        }
+    }
 
     let next_boundary = choose_bounded_boundaries(&range_bits)?;
 

@@ -160,7 +160,7 @@ fn code_or_unseen(lengths: &[u8], symbol: usize, unseen: u8) -> u8 {
 /// few paired literal/length and distance codes, then labels tokens by a
 /// shortest path charging each code switch.
 pub(super) fn entropy_state_boundary_cuts(
-    composite: &Composite<'_>,
+    composite: &Composite,
     strict: bool,
     stop: &mut SearchStop<'_>,
 ) -> Option<Vec<Cut>> {
@@ -325,7 +325,7 @@ fn assign_entropy_states(
 }
 
 fn ranked_entropy_state_cuts(
-    composite: &Composite<'_>,
+    composite: &Composite,
     codes: &[EntropyScoutCode],
     states: &[u8],
 ) -> Option<Vec<Cut>> {

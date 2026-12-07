@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use super::*;
 use crate::deflate::model::{SourceBlockType, Token};
+use crate::deflate::stop::SharedStop;
+use crate::deflate::stream::pool::run_pool;
 use crate::deflate::stream::test_support::{assert_same_plan, literal_block};
 
 #[test]
@@ -125,5 +127,47 @@ fn a_recorded_refinement_that_cannot_beat_the_best_is_skipped() {
         assert!(settled
             .split_refinements()
             .refinement_cannot_beat(&keys.key(cut.token, cut.plain), total_bits(&first)));
+    }
+}
+
+#[test]
+fn cuts_priced_ahead_match_the_in_order_pricing() {
+    // Halves with disjoint alphabets, so a cut beats the whole block.
+    let mut seed = 1_u32;
+    let bytes: Vec<u8> = (0..36_000)
+        .map(|index| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let value = (seed >> 16) as u8;
+            if index < 18_000 {
+                value % 5
+            } else {
+                200 + value % 37
+            }
+        })
+        .collect();
+    let block = literal_block(&bytes, SourceBlockType::Dynamic);
+    let options = Options::default();
+    let split = || {
+        plan_source_with_splits(
+            &block,
+            3,
+            &options,
+            false,
+            &mut CanonicalPlanCache::new(),
+            None,
+            &mut SearchStop::never(),
+        )
+    };
+    // Without a pool, every cut is priced in order; on another thread, so that
+    // this one's store starts empty.
+    let in_order = std::thread::scope(|scope| scope.spawn(split).join().unwrap());
+    assert!(in_order.len() >= 2, "a cut beats the whole block");
+    // The pool prices the cuts first; this thread's store holds them after.
+    let (ahead, stored) = run_pool(SharedStop::Never, 2, || (split(), split()));
+    for plans in [&ahead, &stored] {
+        assert_eq!(plans.len(), in_order.len());
+        for (plan, expected) in plans.iter().zip(&in_order) {
+            assert_same_plan(plan, expected);
+        }
     }
 }

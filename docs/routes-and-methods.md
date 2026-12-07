@@ -5593,14 +5593,15 @@ cheap by scoring groups from additive summaries rather than planning them.
 
 The summaries add across blocks, so many ranges are scored without rescanning
 tokens. The ordinary planner runs bounded grouping with regrouping on and 9–128
-prepared blocks, pricing ranges serially. M7 builds a floor-seeded standalone
-grouping where it does not run the Max planner: in the serial phase when
+prepared blocks. M7 builds a floor-seeded standalone grouping where it does not
+run the Max planner: in the serial phase when
 [M5](#m5-route-level-parallel-cap) does not pass, and under `Shared`,
 `SharedExact`, `ApngMax` and `Established`
 ([M7: floor descendant](#m7-floor-descendant)). This standalone form runs
-bounded grouping only, for 2–128 blocks, pricing start rows on at most 4 workers
-(fewer with fewer hardware threads or blocks) whose results return in source
-order, so the result is deterministic ([Multithreading](#multithreading)).
+bounded grouping only, for 2–128 blocks. Both price start rows on at most 4
+workers (fewer with fewer hardware threads or blocks) whose results return in
+source order, so the result is deterministic
+([Multithreading](#multithreading)).
 Neither form accepts a stored source block
 ([exact gates](#inner-stream-planner-gates)).
 
@@ -5718,7 +5719,10 @@ split can add a second cut.
    alignments with the route's block planner but no token search, and rank them
    by (bits, decoded offset, token). The whole-block Max beam search can use up
    the deadline before a useful split is reached, so every cut gets this exact
-   price first.
+   price first. In Default, with the Normal route's pool, the pool's workers
+   and the calling thread plan the cuts' ranges that the caller's plan cache
+   and store do not hold before the in-order pricing, which takes their plans
+   as it would have made them ([Multithreading](#multithreading)).
 5. Max: run the adaptive split probe; its cut is kept only if it is new and at
    least 32 bits smaller than the best plan so far.
 6. Max, split first: when the best structural split beats the unsplit base,
@@ -11508,11 +11512,11 @@ Some work never overlaps. A standalone raw or zlib stream uses the `Complete`
 floor policy, which has no bounded phase, so it starts no worker at all. GZIP
 Max members run one after another; inside a GZIP Max member (`SharedExact`),
 only the deft4j route (M1) may overlap the floor lineage, under
-[M5: route-level parallel cap](#m5-route-level-parallel-cap), and floor-seeded
-bounded grouping may price its ranges on workers. Broad route overlap inside one
+[M5: route-level parallel cap](#m5-route-level-parallel-cap), and bounded
+grouping may price its ranges on workers. Broad route overlap inside one
 raw stream needs every condition of M5, whose model estimate charges token
 storage, decoded bytes and per-block overhead. The compact-split and M2c
-follow-up workers and floor-seeded grouping use their own limits instead.
+follow-up workers and bounded grouping use their own limits instead.
 
 The Speed column rates the work each site runs, in the classes of the
 [speed legend](#speed-legend).
@@ -11530,7 +11534,7 @@ The Speed column rates the work each site runs, in the classes of the
 | [Generic single-image PNG phase](#m6-bounded-png-policy) | `CompleteThenBounded`; M5; G0; M6 = `GenericParallel`. | 1 worker beside the caller | slow |
 | [Floor-seeded continuation](#m7a-best-first-floor-continuation) | M7a; M5. | ≤2 workers beside the caller | slow |
 | [Bounded follow-up](#m10b-bounded-deft-refinement) | Max; bounded floor policy; G0; a worker route below is eligible. | ≤2 workers beside the caller | slow |
-| [Floor-seeded bounded grouping](#m7-floor-descendant) | M7 selects standalone grouping ([gates](#inner-stream-planner-gates)). | ≤4 workers, ≤ hardware threads and ≤ block count | medium |
+| [Bounded grouping](#merging-blocks) | The ordinary planner groups 9–128 blocks, or M7 selects standalone grouping ([gates](#inner-stream-planner-gates)). | ≤4 workers, ≤ hardware threads and ≤ block count | medium |
 | [Planning steps](research/parallel-default-finish.md) | A step with independent pieces has enough work for two workers. | ≤8 workers per step, ≤ the cores the lanes leave | medium to slow |
 | CLI spinner | Standard error is an interactive terminal. | 1 presentation thread | fast |
 
@@ -11686,17 +11690,18 @@ The Speed column rates the work each site runs, in the classes of the
   worker fails to spawn, the caller runs it after the refinement; a source-max
   worker that fails to spawn is skipped, and source max stays eligible later
   ([M12: later source max](#m12-later-source-max)).
-- **Floor-seeded bounded grouping.** The workers price the start rows of bounded
-  grouping's range table; the rows return in source order, and the segmentation
-  is chosen serially, so the result is deterministic. The ordinary planner
-  prices the same table serially. A row block whose worker fails to spawn is
-  priced on the caller.
+- **Bounded grouping.** The workers price the start rows of bounded grouping's
+  range table, in the ordinary planner and in M7's standalone form; the rows
+  return in source order, and the segmentation is chosen serially, so the
+  result is deterministic. A row block whose worker fails to spawn is priced on
+  the caller.
 - **Planning steps.** Steps that take independent blocks, block pairs or range
   edges make them on workers ahead of the in-order step, which keeps a
   worker's result only where it would have made the same one, so the output
   never depends on them: R2, R4, R5, R13–R15, R17 and R20, R1c's sweeps and
   re-plans, the Normal route's pool, D4, the boundary program's edges, the
-  source-aligned floor, each planning call's finish, the bounded-depth tree
+  source-aligned floor, Default's source split cut ranges, each planning
+  call's finish, the bounded-depth tree
   floor and its rescue, R16's merged pairs, the endpoint-proven lineage's
   blocks, and the validated reparse and emit of each rewrite
   ([parallel Default finishing](research/parallel-default-finish.md)). A step

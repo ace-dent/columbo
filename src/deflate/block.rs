@@ -126,6 +126,24 @@ pub(crate) fn plan_block(
     }
 }
 
+/// [`plan_block`] from `plan`, the block's reusable plan as
+/// [`plan_reusable_block`] gives it on this or another thread.
+pub(crate) fn plan_block_from_reusable(
+    block: &ParsedBlock,
+    alignment: u8,
+    strict: bool,
+    plan: ReusableBlockPlan,
+) -> PlannedBlock {
+    let (representation, bits) = plan.into_alignment(block, alignment, strict);
+    PlannedBlock {
+        tokens: block.tokens.clone(),
+        plain: block.plain.clone(),
+        representation,
+        bits,
+        source_type: block.source_type,
+    }
+}
+
 /// Like [`plan_block`], but moves the block's token and decoded-byte buffers
 /// into the plan instead of cloning their `Arc`s.
 pub(crate) fn plan_owned_block(

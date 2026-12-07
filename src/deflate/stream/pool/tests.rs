@@ -10,6 +10,7 @@ fn empty_reply() -> Reply {
     Reply {
         plans: Vec::new(),
         reusable: None,
+        packed: None,
         sensitive: false,
         stopped: false,
     }
@@ -223,14 +224,14 @@ fn a_batch_settles_every_search_once() {
                 let options = options.clone();
                 Box::new(move || {
                     (index % 4 != 3).then(|| {
-                        super::super::floor_block_plan(
+                        Found::Plan(super::super::floor_block_plan(
                             &block,
                             0,
                             &options,
                             false,
                             false,
                             &mut CanonicalPlanCache::new(),
-                        )
+                        ))
                     })
                 })
             })

@@ -24,7 +24,7 @@ fn bounded_segmentation_keeps_a_later_combined_win() {
 }
 
 #[test]
-fn parallel_bounded_grouping_matches_the_serial_candidate() {
+fn parallel_bounded_grouping_plans_the_in_order_groups() {
     let blocks: Vec<_> = (0..20)
         .map(|_| {
             let mut tokens = vec![Token::Literal(b'a')];
@@ -50,43 +50,19 @@ fn parallel_bounded_grouping_matches_the_serial_candidate() {
         })
         .collect();
     let options = Options::default();
-    let mut serial_cache = CanonicalPlanCache::new();
-    let serial = bounded_huffman_grouping(
-        &blocks,
-        &options,
-        BoundedRangePricing::Serial,
-        &mut serial_cache,
-    )
-    .unwrap();
-    let mut parallel_cache = CanonicalPlanCache::new();
-    let parallel = bounded_huffman_grouping(
-        &blocks,
-        &options,
-        BoundedRangePricing::Parallel,
-        &mut parallel_cache,
-    )
-    .unwrap();
-
-    // Serial and parallel decisions must match, whether or not a merge is
-    // profitable.
-    assert_eq!(parallel.len(), serial.len());
-    for (parallel, serial) in parallel.iter().zip(&serial) {
-        assert_eq!(parallel.tokens, serial.tokens);
-        assert_eq!(parallel.plain, serial.plain);
-        assert_eq!(parallel.literal_frequencies, serial.literal_frequencies);
-        assert_eq!(parallel.distance_frequencies, serial.distance_frequencies);
-        assert_eq!(parallel.source_splits, serial.source_splits);
-        assert_eq!(parallel.source_type, serial.source_type);
-    }
-
-    let serial_plans = finish_plan(
-        direct_structural_plan(&serial, 0, &options, &mut serial_cache).unwrap(),
+    // Under test, the grouping checks its parallel range prices against the
+    // in-order ones.
+    let mut cache = CanonicalPlanCache::new();
+    let grouped = bounded_huffman_grouping(&blocks, &options, &mut cache).unwrap();
+    let expected = finish_plan(
+        direct_structural_plan(&grouped, 0, &options, &mut cache).unwrap(),
         &options,
     );
-    let parallel_plans = plan_columbo_floor_seeded_bounded_grouping(&blocks, 0, &options).unwrap();
-    assert_eq!(parallel_plans.len(), serial_plans.len());
-    for (parallel, serial) in parallel_plans.iter().zip(&serial_plans) {
-        assert_same_plan(parallel, serial);
+
+    let plans = plan_columbo_floor_seeded_bounded_grouping(&blocks, 0, &options).unwrap();
+    assert_eq!(plans.len(), expected.len());
+    for (plan, expected) in plans.iter().zip(&expected) {
+        assert_same_plan(plan, expected);
     }
 }
 

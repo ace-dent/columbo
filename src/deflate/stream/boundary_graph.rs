@@ -32,7 +32,7 @@ use crate::sort::SortShared;
 use crate::Options;
 
 use super::entropy_scout::entropy_state_boundary_cuts;
-use super::pool::{PricedEdge, Search};
+use super::pool::{Found, PricedEdge, Search};
 use super::{
     add_cut, add_eighth_cuts, add_exact_eighth_cuts, include_inside_match_cuts, make_range,
     overlapping_source_range, push_cut, push_optional_cut, sort_cuts_by_plain, total_bits,
@@ -337,7 +337,7 @@ struct AlignedBase {
 /// range of whole source blocks, their shared table when cheaper.
 fn aligned_base(
     blocks: &[ParsedBlock],
-    composite: &Composite<'_>,
+    composite: &Composite,
     (start_index, start): (usize, Cut),
     (end_index, end): (usize, Cut),
     start_alignment: u8,
@@ -568,7 +568,7 @@ type AlignedPrice = Option<(PlanTemplate, Option<PlannedBlock>)>;
 /// for costing more than another could not have been taken.
 fn aligned_ranges_ahead(
     blocks: &[ParsedBlock],
-    composite: &Composite<'_>,
+    composite: &Composite,
     start_alignment: u8,
     structural_options: &Options,
     plan_cache: &mut CanonicalPlanCache,
@@ -649,14 +649,14 @@ fn aligned_ranges_ahead(
         batch.push(Box::new(move || {
             let plan = search_recode(kind, &block, seed, start_alignment, &options);
             if large {
-                return Some(plan);
+                return Some(Found::Plan(plan));
             }
             if matches!(plan.representation, Representation::Stored) || plan.bits >= template_bits {
                 return None;
             }
             let cheaper =
                 cheapest[index].fetch_min(plan.bits, std::sync::atomic::Ordering::Relaxed);
-            (plan.bits <= cheaper).then_some(plan)
+            (plan.bits <= cheaper).then_some(Found::Plan(plan))
         }));
     }
     let searched = super::pool::run_batch(batch)?;
@@ -703,7 +703,7 @@ fn aligned_ranges_ahead(
                 .and_then(try_clone_planned_block);
             let options = structural_options.clone();
             batch.push(Box::new(move || {
-                Some(replay_seed(seed?, start_alignment, &options))
+                Some(Found::Plan(replay_seed(seed?, start_alignment, &options)))
             }));
         }
         let replayed = super::pool::run_batch(batch)?;
@@ -750,7 +750,7 @@ fn aligned_ranges_ahead(
 #[allow(clippy::too_many_arguments)]
 fn verify_aligned(
     blocks: &[ParsedBlock],
-    composite: &Composite<'_>,
+    composite: &Composite,
     (start_index, start): (usize, Cut),
     (end_index, end): (usize, Cut),
     start_alignment: u8,
@@ -1089,8 +1089,8 @@ const PLAIN_IN_FLIGHT: usize = 1 << 21;
 /// it; a stored price is the complete plan for its key, so it equals the
 /// worker's. Edge prices do not depend on alignment, so the program takes them
 /// as it would have made them.
-struct EdgesAhead<'a, 'b> {
-    composite: &'a Composite<'b>,
+struct EdgesAhead<'a> {
+    composite: &'a Composite,
     cuts: &'a [Cut],
     options: &'a Options,
     pairs: Vec<(usize, usize)>,
@@ -1102,11 +1102,11 @@ struct EdgesAhead<'a, 'b> {
     plain: usize,
 }
 
-impl<'a, 'b> EdgesAhead<'a, 'b> {
+impl<'a> EdgesAhead<'a> {
     /// `None` without a pool, or with fewer range edges than
     /// [`MIN_RANGE_EDGES`].
     fn new(
-        composite: &'a Composite<'b>,
+        composite: &'a Composite,
         cuts: &'a [Cut],
         options: &'a Options,
         allow_regroup: bool,
@@ -1232,7 +1232,7 @@ enum Price {
 /// another plan at any alignment.
 fn verify_edge(
     blocks: &[ParsedBlock],
-    composite: &Composite<'_>,
+    composite: &Composite,
     (start_index, start): (usize, Cut),
     end: Cut,
     options: &Options,
@@ -1510,7 +1510,7 @@ fn prepare_edge(
 /// A range edge from its range and price.
 fn finish_range_edge(
     blocks: &[ParsedBlock],
-    composite: &Composite<'_>,
+    composite: &Composite,
     start: Cut,
     end: Cut,
     range: &ParsedBlock,

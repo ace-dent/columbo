@@ -39,7 +39,9 @@ followed on 6 December, after the merge, with no prototype switch
 ([Tree floors](#tree-floors), [Terminal merges](#terminal-merges),
 [Proven-submatch route](#proven-submatch-route),
 [Terminal header searches](#terminal-header-searches),
-[R4 tables](#r4-tables)).
+[R4 tables](#r4-tables)). On 7 December, the ordinary planner's bounded
+grouping and Default's pricing of source split cuts followed
+([Fragmented streams](#fragmented-streams)).
 
 Measurements use one local macOS arm64 host with eight cores and Columbo's
 optimized release builds; timed runs are alone on an awake host unless noted.
@@ -665,6 +667,49 @@ walk keeps a worker's block by the rule above applied to R4's work. R4 skips
 relaxing the edges of states that share a group when every edge of the group is
 affordable, which gives the same states as relaxing them, so its checks too
 either charge work they then do or test whether anything is left.
+
+### Fragmented streams
+
+At `8b8c23f`, on streams of 9–128 source blocks, the comparison floor's planning
+call spent most of the main thread's time in two steps that ran in order. Of
+`ss1.png`'s 2,460 working main-thread samples, the walk's search of each source
+or merged block (`plan_source_with_search`), which the walk's adjacent merge
+trials call for each merged pair, took 2,278, and 1,956 of them priced the
+source split's cuts (`plan_structural_ranges`). Of `y2rc2_large.png`'s 2,656,
+the ordinary planner's bounded grouping took 1,184, pricing its range table in
+order, and the walk's searches 1,324. Timed in an instrumented build over all
+1,476 Default inputs, the split search priced cuts on the main thread for 7.2 s
+on 419 inputs, 2.0 s of it on `ss1.png` and 0.6 s on `y2rc2_large.png`, and
+bounded grouping took 3.3 s on 27 inputs, 1.4 s of it on `y2rc2_large.png`.
+
+The ordinary planner's bounded grouping now prices its range table on up to
+four workers, as M7's standalone form already did. The table's scores come from
+summaries that add across blocks, with no per-thread store, and its rows return
+in source order.
+
+Default's split search now prices its cuts ahead of the in-order pricing. A
+first version planned each cut's two ranges on fresh scoped workers. It gave the
+same output and cut `ss1.png`'s wall time 20% and `y2rc2_large.png`'s 28%, but
+a fresh worker starts with empty header and plan stores: on `ss1.png` it planned
+12,307 ranges in 4.76 s of CPU, which took 1.87 s on the calling thread, and
+44% of the ranges were already in that thread's plan cache or store. The search
+now looks each range up in this thread's plan cache and store first, as the
+in-order pricing would, and sends the rest as one batch to the Normal route's
+pool, ahead of its queued requests. The pool's workers keep their stores
+between calls, and the calling thread takes searches from the batch too. A
+worker packs each plan for the calling thread's store, which keeps it when the
+in-order pricing takes the cut, as planning it there would have. A range's
+reusable plan does not depend on alignment, so the pricing takes each cut's
+bits at the alignment its left range leaves, and makes the ranges again only
+for a cut that beats the best so far. The block's composite view now shares the
+block's buffers instead of borrowing them, so that a search can hold it. Max
+prices its cuts in order, as does Default without the pool or with a stop that
+cannot be shared.
+
+Unit tests and `verify-parallel` builds plan each range priced ahead again
+without the store, and compare bounded grouping's range table with the in-order
+one; the feature build notes each as `parallel kept cut range` and
+`parallel kept bounded range prices`.
 
 ## Results
 
@@ -1537,6 +1582,54 @@ Max 10 s:
 Executable size: unchanged at 1,189,360 bytes; `__text` 1,108,204 →
 1,108,880 bytes (+676), leaving 8,671 bytes of room on the last page.
 
+### Fragmented stream results
+
+A `verify-parallel` build gave the sequential build's output on all 1,476
+Default inputs and all 836 completing deft4j Max rows at `-t 60`, with no
+mismatch among 60,006 and 18,682 cut ranges checked, on 417 inputs and 56 rows,
+and 72 and 181 bounded grouping tables, on 26 inputs and 112 rows. A unit test
+checks that the cuts priced on the pool give the in-order plans, with and
+without the calling thread's store.
+
+`ss1.png` and `y2rc2_large.png` in Default, five runs each on main
+(`8b8c23f`), the first version on fresh workers and the change, the builds
+rotating per run with 10 s between, after a 15-minute rest; medians, all three
+builds giving the same output:
+
+| Input | Build | Wall | User CPU | Peak memory |
+| --- | --- | ---: | ---: | ---: |
+| `ss1.png` | `8b8c23f` | 3.01 s | 3.84 s | 117 MB |
+| | Fresh workers | 2.15 s | 6.60 s | 107 MB |
+| | Route pool | 1.92 s | 5.91 s | 124 MB |
+| `y2rc2_large.png` | `8b8c23f` | 3.23 s | 4.58 s | 111 MB |
+| | Fresh workers | 2.34 s | 5.62 s | 103 MB |
+| | Route pool | 2.32 s | 5.62 s | 99 MB |
+
+On `y2rc2_large.png`, most of the gain is bounded grouping's, which both
+versions run on workers. On `ss1.png`, the pool still spends 2.1 s more CPU
+than the in-order pricing, 0.7 s less than fresh workers.
+
+Main (`8b8c23f`) against the change, both distribution executables, each input
+alone, the builds alternating per input, after the runs above; Default rested
+for the previous run's length, 1–5 s, before each run of the large rows, and
+Max 10 s:
+
+| Set | Wall | User CPU | Summed peak memory |
+| --- | --- | --- | --- |
+| 24 large rows, Default, two passes | 11.39 → 11.39 s, 11.34 → 11.38 s (−0.0%, +0.4%) | +0.5%, +0.3% | 1.84 → 1.83 GB, 1.84 → 1.83 GB |
+| 1,476 Default inputs, two passes | 109.93 → 106.78 s, 109.61 → 106.61 s (−2.9%, −2.7%) | +2.6%, +2.5% | 30.80 → 30.87 GB, 30.79 → 30.92 GB (+0.2%, +0.4%) |
+| 24 large rows, Max `-t 10` | 289.28 → 290.23 s (+0.3%) | +0.4% | 9.67 → 9.68 GB (+0.1%) |
+
+- Default gave main's output on every input. `ss1.png` and `y2rc2_large.png`
+  gave 2.0 s of each pass's 3.1 and 3.0 s.
+- Max: 23 of 24 rows identical. `IMG_8555.png` ended 17 bytes smaller,
+  846,132 → 846,115, cut by the deadline.
+
+Executable size: 1,189,360 → 1,189,376 bytes (+16); `__text` 1,108,880 →
+1,116,368 bytes (+7,488), 4,300 of them in the cut pricing and 2,512 in the
+walk's block search, into which the split search is inlined, leaving 1,183
+bytes of room on the last page.
+
 ## Remaining sequential time
 
 Before the Normal route pool, `kzipmix`'s largest remaining sequential costs in
@@ -1608,6 +1701,12 @@ working main-thread samples and 137 of `mail-fs8.png`'s 304; R2's, R5's and
 R20's blocks now run on workers
 ([Terminal header searches](#terminal-header-searches)), and with smaller
 tables R4's too ([R4 tables](#r4-tables)).
+
+At `8b8c23f`, on fragmented streams such as `ss1.png` and `y2rc2_large.png`,
+the walk's split search and the ordinary planner's bounded grouping took most of
+the main thread's working samples; the split search's cut pricing now runs on
+the Normal route's pool, and the grouping's range pricing on workers
+([Fragmented streams](#fragmented-streams)).
 
 Artifacts: `work/default-par-20261203/`, `work/normal-par-20261203/`,
 `work/benchmark-build-parallel-20261203/`, `work/next-par-20261203/`,

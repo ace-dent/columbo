@@ -46,9 +46,7 @@ use boundary_graph::{
     source_aligned_huffman_floor, usable_original, BoundaryGraph, PreparedEdge,
 };
 use entropy_scout::entropy_state_boundary_cuts;
-use grouping::{
-    bounded_huffman_grouping, collect_huffman_runs, greedy_huffman_blocklist, BoundedRangePricing,
-};
+use grouping::{bounded_huffman_grouping, collect_huffman_runs, greedy_huffman_blocklist};
 use selected_plan::{
     plan_forced_split_boundary_escape, plan_selected_huffman_boundary_reseat,
     plan_selected_huffman_merge_floor,
@@ -79,7 +77,6 @@ fn terminal_layout_work(blocks: &[ParsedBlock]) -> usize {
         .max(MIN_TERMINAL_LAYOUT_WORK)
 }
 
-use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::progress::RouteProgress;
@@ -328,13 +325,8 @@ pub(crate) fn plan_stream_with_progress(
         && blocks.len() > MAX_REGROUP_SOURCE_BLOCKS
         && blocks.len() <= MAX_GREEDY_SOURCE_BLOCKS
     {
-        bounded_huffman_grouping(
-            blocks,
-            options,
-            BoundedRangePricing::Serial,
-            &mut plan_cache,
-        )
-        .filter(|grouped| grouped.len() < blocks.len())
+        bounded_huffman_grouping(blocks, options, &mut plan_cache)
+            .filter(|grouped| grouped.len() < blocks.len())
     } else {
         None
     };
@@ -1211,10 +1203,11 @@ impl FrequencyCheckpoint {
     }
 }
 
-/// Concatenated view used only while evaluating boundary positions.
-struct Composite<'a> {
-    tokens: Cow<'a, [Token]>,
-    plain: Cow<'a, [u8]>,
+/// Concatenated view used only while evaluating boundary positions. It shares
+/// a single block's buffers, so the pool's workers can hold it.
+struct Composite {
+    tokens: Arc<Vec<Token>>,
+    plain: Arc<Vec<u8>>,
     /// Decoded offset at every token boundary, including the final boundary.
     token_plain_offsets: Vec<usize>,
     /// Top-level and inherited source boundaries in decoded coordinates.
@@ -1226,8 +1219,8 @@ struct Composite<'a> {
     sources: Vec<SourceSpan>,
 }
 
-impl<'a> Composite<'a> {
-    fn new(blocks: &'a [ParsedBlock]) -> Option<Self> {
+impl Composite {
+    fn new(blocks: &[ParsedBlock]) -> Option<Self> {
         let token_count = blocks.iter().try_fold(0_usize, |total, block| {
             total.checked_add(block.tokens.len())
         })?;
@@ -1269,10 +1262,7 @@ impl<'a> Composite<'a> {
             .is_some_and(|bytes| bytes <= MAX_COMPOSITE_MODEL_BYTES);
 
         let (tokens, plain) = if let [block] = blocks {
-            (
-                Cow::Borrowed(block.tokens.as_slice()),
-                Cow::Borrowed(block.plain.as_slice()),
-            )
+            (Arc::clone(&block.tokens), Arc::clone(&block.plain))
         } else {
             let mut tokens = Vec::new();
             let mut plain = Vec::new();
@@ -1282,7 +1272,7 @@ impl<'a> Composite<'a> {
                 tokens.extend_from_slice(&block.tokens);
                 plain.extend_from_slice(&block.plain);
             }
-            (Cow::Owned(tokens), Cow::Owned(plain))
+            (Arc::new(tokens), Arc::new(plain))
         };
 
         let mut sources = Vec::new();
