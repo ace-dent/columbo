@@ -20,6 +20,7 @@
 //! dropped unplanned, as when its queue closes or its worker unwinds. A walk
 //! therefore never waits on a block that no worker will plan.
 
+use std::any::Any;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -75,6 +76,8 @@ struct Reply {
     /// A range's price, packed for the asking thread's store; boxed, as
     /// every slot of a speculation holds a reply.
     packed: Option<Box<PackedBlockPlan>>,
+    /// Any other result of a batch's search.
+    value: Option<Box<dyn Any + Send>>,
     sensitive: bool,
     stopped: bool,
 }
@@ -344,6 +347,7 @@ fn work(queue: &Queue, shared: SharedStop<'_>) {
                 plans: Vec::new(),
                 reusable: Some(reusable),
                 packed: None,
+                value: None,
                 sensitive: false,
                 stopped: stop.reached(),
             });
@@ -374,6 +378,7 @@ fn work(queue: &Queue, shared: SharedStop<'_>) {
             plans,
             reusable: None,
             packed: None,
+            value: None,
             sensitive: alignment_sensitive(),
             stopped: stop.reached(),
         });
@@ -522,6 +527,8 @@ pub(super) enum Found {
     Plan(PlannedBlock),
     /// A range's reusable plan, packed for the asking thread's store.
     Range(ReusableBlockPlan, Option<PackedBlockPlan>),
+    /// Any other result, for [`Searched::take_value`].
+    Value(Box<dyn Any + Send>),
 }
 
 /// A search a batch runs: deterministic and deadline-independent, so any
@@ -558,6 +565,7 @@ impl Batch {
                 plans: Vec::new(),
                 reusable: None,
                 packed: None,
+                value: None,
                 sensitive: false,
                 stopped: false,
             };
@@ -567,6 +575,7 @@ impl Batch {
                     reply.reusable = Some(plan);
                     reply.packed = packed.map(Box::new);
                 }
+                Some(Found::Value(value)) => reply.value = Some(value),
                 None => {}
             }
             ticket.settle(reply);
@@ -612,6 +621,13 @@ impl Searched {
     ) -> Option<(ReusableBlockPlan, Option<PackedBlockPlan>)> {
         let reply = self.replies.take(index)?;
         Some((reply.reusable?, reply.packed.map(|packed| *packed)))
+    }
+
+    /// Search `index`'s value, waiting for it; `None` when no thread found
+    /// one of type `T`.
+    pub(super) fn take_value<T: Any>(&self, index: usize) -> Option<T> {
+        let value = self.replies.take(index)?.value?;
+        value.downcast::<T>().ok().map(|value| *value)
     }
 }
 

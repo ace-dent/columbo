@@ -3,6 +3,8 @@
 
 use super::*;
 use crate::deflate::model::{count_frequencies, Token};
+use crate::deflate::stop::SharedStop;
+use crate::deflate::stream::pool::run_pool;
 use crate::deflate::stream::test_support::{assert_same_plan, literal_block};
 use crate::deflate::stream::WIDE_COLLECT_MIN_SOURCE_BLOCKS;
 
@@ -25,10 +27,12 @@ fn bounded_segmentation_keeps_a_later_combined_win() {
 
 #[test]
 fn parallel_bounded_grouping_plans_the_in_order_groups() {
+    // Blocks of different lengths, so that each start row has its own prices.
     let blocks: Vec<_> = (0..20)
-        .map(|_| {
+        .map(|index| {
+            let matches = 40 + 9 * index;
             let mut tokens = vec![Token::Literal(b'a')];
-            tokens.extend((0..100).map(|_| Token::Match {
+            tokens.extend((0..matches).map(|_| Token::Match {
                 length: 11,
                 distance: 1,
                 length_symbol: 265,
@@ -37,7 +41,7 @@ fn parallel_bounded_grouping_plans_the_in_order_groups() {
             let (literal_frequencies, distance_frequencies) = count_frequencies(&tokens);
             ParsedBlock {
                 tokens: tokens.into(),
-                plain: vec![b'a'; 1_101].into(),
+                plain: vec![b'a'; 1 + 11 * matches].into(),
                 literal_frequencies,
                 distance_frequencies,
                 original_literal_lengths: None,
@@ -51,9 +55,18 @@ fn parallel_bounded_grouping_plans_the_in_order_groups() {
         .collect();
     let options = Options::default();
     // Under test, the grouping checks its parallel range prices against the
-    // in-order ones.
+    // in-order ones, on scoped workers here and on the route pool below.
     let mut cache = CanonicalPlanCache::new();
     let grouped = bounded_huffman_grouping(&blocks, &options, &mut cache).unwrap();
+    let pooled = run_pool(SharedStop::Never, 2, || {
+        bounded_huffman_grouping(&blocks, &options, &mut CanonicalPlanCache::new())
+    })
+    .unwrap();
+    assert_eq!(pooled.len(), grouped.len());
+    for (pooled, grouped) in pooled.iter().zip(&grouped) {
+        assert_eq!(pooled.tokens, grouped.tokens);
+        assert_eq!(pooled.plain, grouped.plain);
+    }
     let expected = finish_plan(
         direct_structural_plan(&grouped, 0, &options, &mut cache).unwrap(),
         &options,

@@ -5598,10 +5598,11 @@ run the Max planner: in the serial phase when
 [M5](#m5-route-level-parallel-cap) does not pass, and under `Shared`,
 `SharedExact`, `ApngMax` and `Established`
 ([M7: floor descendant](#m7-floor-descendant)). This standalone form runs
-bounded grouping only, for 2–128 blocks. Both price start rows on at most 4
-workers (fewer with fewer hardware threads or blocks) whose results return in
-source order, so the result is deterministic
-([Multithreading](#multithreading)).
+bounded grouping only, for 2–128 blocks. Both price start rows on the Normal
+route's pool when the planning thread has one, with that thread taking rows
+too, and otherwise on at most 4 workers (fewer with fewer hardware threads or
+blocks), each taking the next row. Rows return in source order, so the result
+is deterministic ([Multithreading](#multithreading)).
 Neither form accepts a stored source block
 ([exact gates](#inner-stream-planner-gates)).
 
@@ -11534,7 +11535,7 @@ The Speed column rates the work each site runs, in the classes of the
 | [Generic single-image PNG phase](#m6-bounded-png-policy) | `CompleteThenBounded`; M5; G0; M6 = `GenericParallel`. | 1 worker beside the caller | slow |
 | [Floor-seeded continuation](#m7a-best-first-floor-continuation) | M7a; M5. | ≤2 workers beside the caller | slow |
 | [Bounded follow-up](#m10b-bounded-deft-refinement) | Max; bounded floor policy; G0; a worker route below is eligible. | ≤2 workers beside the caller | slow |
-| [Bounded grouping](#merging-blocks) | The ordinary planner groups 9–128 blocks, or M7 selects standalone grouping ([gates](#inner-stream-planner-gates)). | ≤4 workers, ≤ hardware threads and ≤ block count | medium |
+| [Bounded grouping](#merging-blocks) | The ordinary planner groups 9–128 blocks, or M7 selects standalone grouping ([gates](#inner-stream-planner-gates)). | The Normal route pool's workers and the caller, or ≤4 workers, ≤ hardware threads and ≤ block count | medium |
 | [Planning steps](research/parallel-default-finish.md) | A step with independent pieces has enough work for two workers. | ≤8 workers per step, ≤ the cores the lanes leave | medium to slow |
 | CLI spinner | Standard error is an interactive terminal. | 1 presentation thread | fast |
 
@@ -11690,11 +11691,13 @@ The Speed column rates the work each site runs, in the classes of the
   worker fails to spawn, the caller runs it after the refinement; a source-max
   worker that fails to spawn is skipped, and source max stays eligible later
   ([M12: later source max](#m12-later-source-max)).
-- **Bounded grouping.** The workers price the start rows of bounded grouping's
-  range table, in the ordinary planner and in M7's standalone form; the rows
+- **Bounded grouping.** In the ordinary planner and in M7's standalone form,
+  the Normal route's pool, with the calling thread, prices the start rows of
+  bounded grouping's range table when the calling thread has a pool, and
+  otherwise up to four scoped workers do, each taking the next row. The rows
   return in source order, and the segmentation is chosen serially, so the
-  result is deterministic. A row block whose worker fails to spawn is priced on
-  the caller.
+  result is deterministic. A row that no worker priced is priced on the
+  caller.
 - **Planning steps.** Steps that take independent blocks, block pairs or range
   edges make them on workers ahead of the in-order step, which keeps a
   worker's result only where it would have made the same one, so the output

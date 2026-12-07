@@ -11,6 +11,7 @@ fn empty_reply() -> Reply {
         plans: Vec::new(),
         reusable: None,
         packed: None,
+        value: None,
         sensitive: false,
         stopped: false,
     }

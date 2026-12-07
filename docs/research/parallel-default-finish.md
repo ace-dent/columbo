@@ -683,9 +683,9 @@ on 419 inputs, 2.0 s of it on `ss1.png` and 0.6 s on `y2rc2_large.png`, and
 bounded grouping took 3.3 s on 27 inputs, 1.4 s of it on `y2rc2_large.png`.
 
 The ordinary planner's bounded grouping now prices its range table on up to
-four workers, as M7's standalone form already did. The table's scores come from
-summaries that add across blocks, with no per-thread store, and its rows return
-in source order.
+four workers, as M7's standalone form already did, its rows returning in source
+order; they later moved to the Normal route's pool
+([Bounded grouping rows](#bounded-grouping-rows)).
 
 Default's split search now prices its cuts ahead of the in-order pricing. A
 first version planned each cut's two ranges on fresh scoped workers. It gave the
@@ -710,6 +710,25 @@ Unit tests and `verify-parallel` builds plan each range priced ahead again
 without the store, and compare bounded grouping's range table with the in-order
 one; the feature build notes each as `parallel kept cut range` and
 `parallel kept bounded range prices`.
+
+### Bounded grouping rows
+
+Bounded grouping's four workers still kept the main thread waiting: on
+`y2rc2_large.png`, at `e7a4b57`, it waited 690 of its 1,954 samples for them,
+across five calls of 35 to 45 blocks. A row scores each group by planning its
+header, through the thread-local header plan store, which a fresh worker starts
+empty: the 21 workers took 1,840 samples, against 1,184 for the same rows in
+order on the main thread before.
+
+The rows now go as a batch to the Normal route's pool when the planning thread
+has one, as the split search's cut ranges do, and that thread takes rows too.
+The pool's workers keep their stores between planning calls. Each row reads an
+owned summary of each source block, its counts, short-family statistics, extra
+bits and floor plan's bits, so that a search can hold them. Without a pool, as
+in M7's standalone form, up to four scoped workers each take the next row,
+rather than a fixed share. Any row that no worker priced is priced on the
+calling thread, and unit tests and `verify-parallel` builds compare the table
+with the in-order one, as before.
 
 ## Results
 
@@ -1629,6 +1648,48 @@ Executable size: 1,189,360 → 1,189,376 bytes (+16); `__text` 1,108,880 →
 1,116,368 bytes (+7,488), 4,300 of them in the cut pricing and 2,512 in the
 walk's block search, into which the split search is inlined, leaving 1,183
 bytes of room on the last page.
+
+### Bounded grouping row results
+
+A `verify-parallel` build gave the sequential build's output on all 1,476
+Default inputs and all 836 completing deft4j Max rows at `-t 60`, with no
+mismatch among 72 and 181 bounded grouping tables checked, on 26 inputs and
+112 rows. A unit test checks the table on the pool and on scoped workers, with
+blocks whose rows differ.
+
+Main (`e7a4b57`) against the change, both distribution executables, after a
+15-minute rest: `ss1.png` and `y2rc2_large.png` five runs each, the builds
+alternating with 10 s between (medians), then each set alone, the builds
+alternating per input; Default rested for the previous run's length, 1–5 s,
+before each run of the large rows, and Max 10 s:
+
+| Set | Wall | User CPU | Summed peak memory |
+| --- | --- | --- | --- |
+| `y2rc2_large.png`, Default | 2.32 → 1.94 s (−16%) | 5.64 → 6.25 s (+11%) | 98 → 102 MB |
+| `ss1.png`, Default | 1.93 → 1.91 s | 5.94 → 5.92 s | 123 → 119 MB |
+| 24 large rows, Default, two passes | 11.41 → 11.39 s, 11.35 → 11.25 s (−0.1%, −0.9%) | −0.4%, −0.2% | 1.83 → 1.84 GB, 1.81 → 1.83 GB |
+| 1,476 Default inputs, two passes | 106.73 → 105.49 s, 106.49 → 105.31 s (−1.2%, −1.1%) | +0.4%, +0.4% | 30.92 → 31.15 GB, 30.87 → 31.09 GB (+0.7%, +0.7%) |
+| 24 large rows, Max `-t 10` | 290.08 → 288.30 s (−0.6%) | +0.4% | 9.51 → 9.67 GB (+1.7%) |
+
+- Default gave main's output on every input.
+- On `y2rc2_large.png`, the main thread waited 53 samples for the rows instead
+  of 690, but the pool's workers spent more CPU on them than the four fresh
+  workers had: with nine threads at work instead of four, some rows run on the
+  host's four efficiency cores.
+- Max: 22 of 24 rows identical. `Mango512.png` ended 16 bytes larger, 139,974 →
+  139,990, and
+  `interlaced_grayscale_alpha_16_should_be_grayscale_alpha_8.png` 32 bytes
+  smaller, 119,011 → 118,979, both cut by the deadline; the same two values
+  each appeared on both builds in earlier steps
+  ([Terminal header search results](#terminal-header-search-results)).
+  Rerun alone after a 15-minute rest, the builds alternating with 10 s
+  between runs, `Mango512.png` at 10 s gave 139,974 bytes in six runs of
+  main and five of six of the change, which gave 139,990 once, in a run that
+  ended 0.8 s sooner than the others; both gave 139,974 twice at 20 s and
+  twice at 40 s: a deadline basin.
+
+Executable size: unchanged at 1,189,376 bytes; `__text` 1,116,368 →
+1,116,932 bytes (+564), leaving 607 bytes of room on the last page.
 
 ## Remaining sequential time
 

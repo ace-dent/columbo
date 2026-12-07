@@ -12,15 +12,18 @@
 //! blocks within token and decoded-byte limits without pricing. The ordinary
 //! planner plans each layout structurally as a floor.
 
-use std::thread;
+use std::sync::Arc;
 
 use crate::deflate::block::CanonicalPlanCache;
 use crate::deflate::model::{
     alignment_after, token_extra_bits, ParsedBlock, PlannedBlock, Representation, SourceBlockType,
 };
 use crate::deflate::search::{score_short_family_frequencies, ShortFamilyStats};
+use crate::deflate::stop::SearchStop;
+use crate::deflate::workers;
 use crate::Options;
 
+use super::pool::{run_batch, Found, Search};
 use super::{
     direct_structural_plan, finish_plan, merge_below_floor, payload_storage_bytes,
     plan_block_with_floor_cached, plan_block_with_short_family_floor_cached, prepare_blocks,
@@ -30,7 +33,8 @@ use super::{
 };
 
 const MAX_BOUNDED_GROUP_SPAN: usize = 16;
-/// Keeps the optional bounded-grouping route from taking every hardware thread.
+/// Keeps the optional bounded-grouping route from taking every hardware thread
+/// when it starts its own workers.
 const MAX_BOUNDED_GROUP_WORKERS: usize = 4;
 
 /// Group adjacent Huffman source blocks with a greedy walk priced by the
@@ -166,40 +170,30 @@ pub(super) fn bounded_huffman_grouping(
         source_plans.push(plan);
     }
 
-    let mut source_stats = Vec::new();
-    source_stats.try_reserve_exact(blocks.len()).ok()?;
-    for block in blocks {
-        source_stats.push(ShortFamilyStats::from_block(block)?);
+    let mut sources = Vec::new();
+    sources.try_reserve_exact(blocks.len()).ok()?;
+    for (block, plan) in blocks.iter().zip(&source_plans) {
+        sources.push(RowSource {
+            tokens: block.tokens.len(),
+            plain: block.plain.len(),
+            literal_frequencies: block.literal_frequencies,
+            distance_frequencies: block.distance_frequencies,
+            extra_bits: token_extra_bits(&block.tokens),
+            stats: ShortFamilyStats::from_block(block)?,
+            bits: plan.bits,
+        });
     }
-    let mut source_extra_bits = Vec::new();
-    source_extra_bits.try_reserve_exact(blocks.len()).ok()?;
-    for block in blocks {
-        source_extra_bits.push(token_extra_bits(&block.tokens));
-    }
+    let sources = Arc::new(sources);
 
     // All candidates are Huffman blocks, so a range's price does not depend on
     // its neighbors.
-    let range_bits = parallel_bounded_range_prices(
-        blocks,
-        &source_plans,
-        &source_stats,
-        &source_extra_bits,
-        structural_options.strict,
-    )?;
-    if crate::deflate::workers::VERIFY {
-        let serial = bounded_range_prices(
-            blocks,
-            &source_plans,
-            &source_stats,
-            &source_extra_bits,
-            structural_options.strict,
-            0,
-            blocks.len(),
-        );
+    let range_bits = parallel_bounded_range_prices(&sources, structural_options.strict)?;
+    if workers::VERIFY {
+        let serial = bounded_range_prices(&sources, structural_options.strict);
         if serial.as_ref() == Some(&range_bits) {
-            crate::deflate::workers::note(format_args!("kept bounded range prices"));
+            workers::note(format_args!("kept bounded range prices"));
         } else {
-            crate::deflate::workers::mismatch(format_args!(
+            workers::mismatch(format_args!(
                 "bounded range prices of {} blocks",
                 blocks.len()
             ));
@@ -248,189 +242,138 @@ pub(super) fn bounded_huffman_grouping(
 
 type BoundedRangePrices = [Option<u64>; MAX_BOUNDED_GROUP_SPAN + 1];
 
-/// Price independent start rows concurrently, preserving source-row order.
-///
-/// A failed spawn runs its rows on the calling thread. Every started worker is
-/// joined before an allocation failure is returned or the first worker panic
-/// is resumed.
+/// What bounded grouping's range pricing reads of a source block, owned, so
+/// that the Normal route pool's workers can price rows.
+struct RowSource {
+    tokens: usize,
+    plain: usize,
+    literal_frequencies: [u32; 286],
+    distance_frequencies: [u32; 30],
+    extra_bits: u64,
+    stats: ShortFamilyStats,
+    /// The block's own floor plan's bits.
+    bits: u64,
+}
+
+/// Price the independent start rows concurrently, preserving source-row order:
+/// on the Normal route's pool when this thread has one, whose workers keep
+/// their header stores between calls and which this thread joins, and
+/// otherwise on up to four scoped workers, each taking the next row. Fresh
+/// workers priced the rows with 1.55 times this thread's CPU. A row that no
+/// worker priced is priced here.
 fn parallel_bounded_range_prices(
-    blocks: &[ParsedBlock],
-    source_plans: &[PlannedBlock],
-    source_stats: &[ShortFamilyStats],
-    source_extra_bits: &[u64],
+    sources: &Arc<Vec<RowSource>>,
     min_distance_codes: bool,
 ) -> Option<Vec<BoundedRangePrices>> {
-    // Only the cores that container workers leave.
-    let worker_count = crate::deflate::workers::workers(
-        crate::deflate::workers::cores()
-            .min(MAX_BOUNDED_GROUP_WORKERS)
-            .min(blocks.len()),
-    );
-    if worker_count <= 1 {
-        return bounded_range_prices(
-            blocks,
-            source_plans,
-            source_stats,
-            source_extra_bits,
-            min_distance_codes,
-            0,
-            blocks.len(),
-        );
-    }
-
-    let rows_per_worker = blocks.len().div_ceil(worker_count);
-    let chunk_count = blocks.len().div_ceil(rows_per_worker);
-    thread::scope(|scope| {
-        let mut completed = Vec::new();
-        completed.try_reserve_exact(chunk_count).ok()?;
-        completed.resize_with(chunk_count, || None);
-
-        let mut handles = Vec::new();
-        if handles.try_reserve_exact(chunk_count).is_err() {
-            return bounded_range_prices(
-                blocks,
-                source_plans,
-                source_stats,
-                source_extra_bits,
-                min_distance_codes,
-                0,
-                blocks.len(),
-            );
-        }
-
-        let mut pricing_failed = false;
-        for (chunk_index, start) in (0..blocks.len()).step_by(rows_per_worker).enumerate() {
-            let end = blocks.len().min(start + rows_per_worker);
-            let worker = thread::Builder::new().spawn_scoped(scope, move || {
-                bounded_range_prices(
-                    blocks,
-                    source_plans,
-                    source_stats,
-                    source_extra_bits,
-                    min_distance_codes,
-                    start,
-                    end,
-                )
-            });
-            match worker {
-                Ok(handle) => handles.push((chunk_index, handle)),
-                Err(_) => match bounded_range_prices(
-                    blocks,
-                    source_plans,
-                    source_stats,
-                    source_extra_bits,
-                    min_distance_codes,
-                    start,
-                    end,
-                ) {
-                    Some(rows) => completed[chunk_index] = Some(rows),
-                    None => pricing_failed = true,
-                },
+    let count = sources.len();
+    let mut rows = Vec::new();
+    if super::pool::active() {
+        let mut searches: Vec<Search> = Vec::new();
+        if searches.try_reserve_exact(count).is_ok() {
+            for start in 0..count {
+                let sources = Arc::clone(sources);
+                searches.push(Box::new(move || {
+                    let row = bounded_row_prices(&sources, min_distance_codes, start)?;
+                    Some(Found::Value(Box::new(row)))
+                }));
             }
-        }
-
-        let mut first_panic = None;
-        for (chunk_index, handle) in handles {
-            match handle.join() {
-                Ok(Some(rows)) => completed[chunk_index] = Some(rows),
-                Ok(None) => pricing_failed = true,
-                Err(payload) => {
-                    if first_panic.is_none() {
-                        first_panic = Some(payload);
-                    }
+            if let Some(searched) = run_batch(searches) {
+                if rows.try_reserve_exact(count).is_ok() {
+                    rows.extend((0..count).map(|start| searched.take_value(start)));
                 }
             }
         }
-        if let Some(payload) = first_panic {
-            std::panic::resume_unwind(payload);
-        }
-        if pricing_failed {
-            return None;
-        }
-
-        let mut prices = Vec::new();
-        prices.try_reserve_exact(blocks.len()).ok()?;
-        for chunk in completed {
-            let rows = chunk?;
-            let combined_len = prices.len().checked_add(rows.len())?;
-            if combined_len > blocks.len() {
-                return None;
-            }
-            prices.extend(rows);
-        }
-        (prices.len() == blocks.len()).then_some(prices)
-    })
+    } else {
+        rows = workers::on_workers(
+            count,
+            workers::most_workers(count, 1).min(MAX_BOUNDED_GROUP_WORKERS),
+            &SearchStop::never(),
+            |start, _| bounded_row_prices(sources, min_distance_codes, start),
+        );
+    }
+    let mut prices = Vec::new();
+    prices.try_reserve_exact(count).ok()?;
+    let mut rows = rows.into_iter();
+    for start in 0..count {
+        prices.push(match rows.next().flatten() {
+            Some(row) => row,
+            None => bounded_row_prices(sources, min_distance_codes, start)?,
+        });
+    }
+    Some(prices)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Every start row of the range table, in order.
 fn bounded_range_prices(
-    blocks: &[ParsedBlock],
-    source_plans: &[PlannedBlock],
-    source_stats: &[ShortFamilyStats],
-    source_extra_bits: &[u64],
+    sources: &[RowSource],
     min_distance_codes: bool,
-    start_index: usize,
-    end_index: usize,
 ) -> Option<Vec<BoundedRangePrices>> {
     let mut range_bits = Vec::new();
-    range_bits
-        .try_reserve_exact(end_index.checked_sub(start_index)?)
-        .ok()?;
-    for start in start_index..end_index {
-        let mut prices = [None; MAX_BOUNDED_GROUP_SPAN + 1];
-        prices[1] = Some(source_plans.get(start)?.bits);
-        let mut literal_frequencies = [0_u32; 286];
-        let mut distance_frequencies = [0_u32; 30];
-        let mut range_extra_bits = 0_u64;
-        let mut range_tokens = 0_usize;
-        let mut range_plain = 0_usize;
-        let mut range_stats = source_stats.get(start)?.clone();
-
-        for end in start + 1..=blocks.len().min(start + MAX_BOUNDED_GROUP_SPAN) {
-            let block = &blocks[end - 1];
-            range_tokens = range_tokens.checked_add(block.tokens.len())?;
-            range_plain = range_plain.checked_add(block.plain.len())?;
-            range_extra_bits = range_extra_bits.checked_add(*source_extra_bits.get(end - 1)?)?;
-            for (total, &frequency) in literal_frequencies
-                .iter_mut()
-                .zip(&block.literal_frequencies)
-            {
-                *total = total.checked_add(frequency)?;
-            }
-            for (total, &frequency) in distance_frequencies
-                .iter_mut()
-                .zip(&block.distance_frequencies)
-            {
-                *total = total.checked_add(frequency)?;
-            }
-
-            if end > start + 1 {
-                // Each source histogram counts its own end-of-block symbol; a
-                // group emits only one.
-                literal_frequencies[256] = literal_frequencies[256].checked_sub(1)?;
-                range_stats.add_assign(source_stats.get(end - 1)?)?;
-            }
-
-            if range_tokens > MAX_MERGED_TOKENS || range_plain > MAX_MERGED_PLAIN {
-                break;
-            }
-            if end == start + 1 {
-                continue;
-            }
-
-            // Short-family effects are additive, so score ranges from these
-            // summaries and fully plan only the selected ones.
-            prices[end - start] = score_short_family_frequencies(
-                &literal_frequencies,
-                &distance_frequencies,
-                range_extra_bits,
-                &range_stats,
-                min_distance_codes,
-            );
-        }
-        range_bits.push(prices);
+    range_bits.try_reserve_exact(sources.len()).ok()?;
+    for start in 0..sources.len() {
+        range_bits.push(bounded_row_prices(sources, min_distance_codes, start)?);
     }
     Some(range_bits)
+}
+
+/// The prices of the groups that start at source `start`, by span.
+fn bounded_row_prices(
+    sources: &[RowSource],
+    min_distance_codes: bool,
+    start: usize,
+) -> Option<BoundedRangePrices> {
+    let mut prices = [None; MAX_BOUNDED_GROUP_SPAN + 1];
+    prices[1] = Some(sources.get(start)?.bits);
+    let mut literal_frequencies = [0_u32; 286];
+    let mut distance_frequencies = [0_u32; 30];
+    let mut range_extra_bits = 0_u64;
+    let mut range_tokens = 0_usize;
+    let mut range_plain = 0_usize;
+    let mut range_stats = sources.get(start)?.stats.clone();
+
+    for end in start + 1..=sources.len().min(start + MAX_BOUNDED_GROUP_SPAN) {
+        let source = &sources[end - 1];
+        range_tokens = range_tokens.checked_add(source.tokens)?;
+        range_plain = range_plain.checked_add(source.plain)?;
+        range_extra_bits = range_extra_bits.checked_add(source.extra_bits)?;
+        for (total, &frequency) in literal_frequencies
+            .iter_mut()
+            .zip(&source.literal_frequencies)
+        {
+            *total = total.checked_add(frequency)?;
+        }
+        for (total, &frequency) in distance_frequencies
+            .iter_mut()
+            .zip(&source.distance_frequencies)
+        {
+            *total = total.checked_add(frequency)?;
+        }
+
+        if end > start + 1 {
+            // Each source histogram counts its own end-of-block symbol; a
+            // group emits only one.
+            literal_frequencies[256] = literal_frequencies[256].checked_sub(1)?;
+            range_stats.add_assign(&source.stats)?;
+        }
+
+        if range_tokens > MAX_MERGED_TOKENS || range_plain > MAX_MERGED_PLAIN {
+            break;
+        }
+        if end == start + 1 {
+            continue;
+        }
+
+        // Short-family effects are additive, so score ranges from these
+        // summaries and fully plan only the selected ones.
+        prices[end - start] = score_short_family_frequencies(
+            &literal_frequencies,
+            &distance_frequencies,
+            range_extra_bits,
+            &range_stats,
+            min_distance_codes,
+        );
+    }
+    Some(prices)
 }
 
 /// Choose the cheapest segmentation from `prices[start][span]` (`None`: group
