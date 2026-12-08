@@ -286,9 +286,8 @@ fn optimize_preflight_once(
                 &mut budget,
             )
         };
-        let probe = if options.verbose {
-            let stream_id = metadata_stream_ids[index]
-                .expect("every supported compressed metadata chunk has a stream identifier");
+        let report_id = metadata_stream_ids[index].filter(|_| options.verbose);
+        let probe = if let Some(stream_id) = report_id {
             crate::progress::with_stream_slice(
                 stream_id,
                 &[],
@@ -320,9 +319,7 @@ fn optimize_preflight_once(
             budget.remaining = remaining_before_probe;
         } else {
             budget.remaining = remaining_before_probe.saturating_sub(decoded_work);
-            if options.verbose {
-                let stream_id = metadata_stream_ids[index]
-                    .expect("every supported compressed metadata chunk has a stream identifier");
+            if let Some(stream_id) = report_id {
                 crate::progress::complete_stream_group(stream_id, &[]);
             }
         }
@@ -528,10 +525,7 @@ fn optimize_preflight_once(
                     }
                     .ok_or_else(|| Error::new("invalid compressed PNG metadata"))?
                 };
-                if options.verbose {
-                    let stream_id = metadata_stream_ids[index].expect(
-                        "every supported compressed metadata chunk has a stream identifier",
-                    );
+                if let Some(stream_id) = metadata_stream_ids[index].filter(|_| options.verbose) {
                     crate::progress::complete_stream_group(stream_id, &[]);
                 }
                 source_deflate_bits = source_deflate_bits
@@ -819,6 +813,9 @@ fn optimize_cached_compressed_parent(
     })
 }
 
+/// Whether a compressed metadata body starts a zlib stream Columbo can
+/// optimize. Any other body only resembles zlib: it is copied unchanged and
+/// gets no stream identifier, so verbose output does not report it.
 fn supported_compressed_metadata(chunk: &Chunk<'_>) -> bool {
     compressed_zlib_offset(chunk.kind, chunk.data)
         .and_then(|offset| chunk.data.get(offset..))

@@ -1622,6 +1622,50 @@ fn metadata_probe_policy_is_identical_in_detailed_modes() {
 }
 
 #[test]
+fn verbose_reports_copy_metadata_that_only_resembles_zlib() {
+    // Each body is kept unchanged and has no stream identifier: too short, not
+    // a zlib header, and a preset dictionary (FCHECK valid, FDICT set).
+    let empty = b"Comment\0\0".to_vec();
+    let not_zlib = b"Profile\0\0not a zlib stream".to_vec();
+    let mut dictionary = b"Title\0\x01\0en\0Title\0".to_vec();
+    dictionary.extend_from_slice(&[0x78, 0x20, 0x00, 0x00, 0x00, 0x01, 0x03, 0x00]);
+
+    let mut input = SIGNATURE.to_vec();
+    input.extend(chunk(*b"IHDR", &ihdr()));
+    input.extend(chunk(*b"iCCP", &not_zlib));
+    input.extend(chunk(*b"zTXt", &empty));
+    input.extend(chunk(*b"iTXt", &dictionary));
+    input.extend(chunk(*b"IDAT", &black_scanline_zlib()));
+    input.extend(chunk(*b"IEND", &[]));
+
+    for exhaustive in [false, true] {
+        let quiet_options = Options {
+            exhaustive,
+            timeout: Duration::from_secs(10),
+            ..Options::default()
+        };
+        let quiet = optimize(&input, &quiet_options).unwrap();
+        let mut verbose_options = quiet_options.clone();
+        verbose_options.verbose = true;
+        let verbose = optimize(&input, &verbose_options).unwrap();
+
+        assert_eq!(verbose.data, quiet.data);
+        assert_eq!(verbose.bits_saved, quiet.bits_saved);
+        let parsed = parse(&verbose.data, false).unwrap();
+        let metadata: Vec<_> = parsed
+            .chunks
+            .iter()
+            .filter(|chunk| matches!(&chunk.kind, b"iCCP" | b"zTXt" | b"iTXt"))
+            .map(|chunk| chunk.data)
+            .collect();
+        assert_eq!(
+            metadata,
+            [not_zlib.as_slice(), empty.as_slice(), dictionary.as_slice()]
+        );
+    }
+}
+
+#[test]
 fn reporting_modes_do_not_change_the_mandatory_metadata_reserve() {
     for (exhaustive, metadata_bytes, expected) in
         [(false, 0, false), (false, 1, true), (true, 1, false)]
