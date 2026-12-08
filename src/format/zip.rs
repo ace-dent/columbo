@@ -13,7 +13,7 @@ use crate::deflate::{
 };
 use crate::progress::{StreamNote, ZipStoreProgress};
 use crate::sort::sort_indices_unstable;
-use crate::{Error, ErrorKind, Optimization, Options, Result};
+use crate::{BlockingMetadata, Error, ErrorKind, Optimization, Options, Result};
 
 use super::{
     scale_duration, try_append_bytes, try_copy_bytes, try_vec_with_capacity, SearchDeadline,
@@ -149,6 +149,8 @@ pub(super) struct ParsedZip {
     entries: Vec<Entry>,
     physical_order: Vec<usize>,
     expanded_size: u64,
+    /// A signature over the archive's bytes, which a rewrite would invalidate.
+    signature: Option<BlockingMetadata>,
 }
 
 /// Recognize ZIP input, including malformed or unsupported archives that
@@ -285,12 +287,12 @@ pub(super) fn preflight(
     }) {
         return Err(Error::new("ambiguous ZIP end of central directory"));
     }
-    if strip_metadata {
-        let first_local = physical_order
-            .first()
-            .map_or(central_offset, |&index| entries[index].local_offset_before);
-        let prefix = &input[..first_local];
-        if prefix.starts_with(b"MZ")
+    let first_local = physical_order
+        .first()
+        .map_or(central_offset, |&index| entries[index].local_offset_before);
+    let prefix = &input[..first_local];
+    if strip_metadata
+        && (prefix.starts_with(b"MZ")
             || prefix.starts_with(b"\x7fELF")
             || prefix.starts_with(b"#!")
             || [
@@ -302,24 +304,29 @@ pub(super) fn preflight(
                 b"\xbe\xba\xfe\xca",
             ]
             .iter()
-            .any(|magic| prefix.starts_with(*magic))
-        {
-            return Err(Error::unsupported_feature(
-                "cannot strip a self-extracting ZIP prefix",
-            ));
-        }
-        if input[..central_offset].ends_with(b"APK Sig Block 42") {
-            return Err(Error::unsupported_feature(
-                "cannot strip an APK signing block",
-            ));
-        }
+            .any(|magic| prefix.starts_with(*magic)))
+    {
+        return Err(Error::unsupported_feature(
+            "cannot strip a self-extracting ZIP prefix",
+        ));
     }
+    // An APK signing block ends with its magic just before the central
+    // directory; a CRX header starts the file. --strip drops either with the
+    // other unreferenced bytes.
+    let signature = if input[..central_offset].ends_with(b"APK Sig Block 42") {
+        Some(BlockingMetadata::ApkSigningBlock)
+    } else if prefix.starts_with(b"Cr24") {
+        Some(BlockingMetadata::CrxHeader)
+    } else {
+        None
+    };
     Ok(ParsedZip {
         eocd_offset,
         central_offset,
         entries,
         physical_order,
         expanded_size,
+        signature,
     })
 }
 
@@ -328,6 +335,9 @@ pub(super) fn optimize_preflight(
     options: &Options,
     parsed: &ParsedZip,
 ) -> Result<Optimization> {
+    if let Some(signature) = parsed.signature.filter(|_| !options.strip_metadata) {
+        return Optimization::blocked(input, signature);
+    }
     let has_deflate_jobs = parsed.entries.iter().any(entry_is_optimizable);
     let optimized = if !options.exhaustive || !has_deflate_jobs {
         configure_stream_producers(options, &[ZIP_NORMAL_PRODUCER]);

@@ -49,6 +49,12 @@ pub enum BlockingMetadata {
     /// A GZIP extra field holding a dictzip or idzip table of chunk sizes for
     /// random access.
     Dictzip,
+    /// An APK signing block before a ZIP central directory, which signs the
+    /// archive's bytes (APK Signature Scheme v2 and later).
+    ApkSigningBlock,
+    /// A `Cr24` header before a ZIP archive, which holds a Chrome extension's
+    /// signatures over the archive's bytes.
+    CrxHeader,
 }
 
 impl fmt::Display for BlockingMetadata {
@@ -58,6 +64,8 @@ impl fmt::Display for BlockingMetadata {
             Self::PngChunk(chunk) => (std::str::from_utf8(chunk).unwrap_or("PNG"), " chunk"),
             Self::Bgzf => ("BGZF", " extra field"),
             Self::Dictzip => ("dictzip", " extra field"),
+            Self::ApkSigningBlock => ("APK", " signing block"),
+            Self::CrxHeader => ("CRX", " header"),
         };
         formatter.write_str(name)?;
         formatter.write_str(kind)

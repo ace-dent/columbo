@@ -1558,16 +1558,63 @@ fn stripping_rejects_recognized_compound_zip_structures() {
         .unwrap_err();
         assert_eq!(error.kind(), crate::ErrorKind::UnsupportedFeature);
     }
+}
+
+#[test]
+fn signed_archives_are_kept_unless_stripped() {
+    // A stored block of 1,000 bytes, which a Huffman block makes far smaller.
+    let decoded = [b'a'; 1_000];
+    let mut deflate = vec![0x01, 0xe8, 0x03, 0x17, 0xfc];
+    deflate.extend_from_slice(&decoded);
+    let crc = crc32_update(0, &decoded);
+    let base = single_entry_archive(8, &deflate, crc, 1_000, false, false);
     let central = preflight(&base, false, u64::MAX).unwrap().central_offset;
-    let signed = insert_unowned_bytes(&base, central, b"APK Sig Block 42");
-    assert!(optimize(
-        &signed,
-        &Options {
-            strip_metadata: true,
-            ..Options::default()
+    let mut apk_block = 24_u64.to_le_bytes().to_vec();
+    apk_block.extend_from_slice(&24_u64.to_le_bytes());
+    apk_block.extend_from_slice(b"APK Sig Block 42");
+    let mut crx_header = b"Cr24".to_vec();
+    crx_header.extend_from_slice(&3_u32.to_le_bytes());
+    crx_header.extend_from_slice(&2_u32.to_le_bytes());
+    crx_header.extend_from_slice(&[0x12, 0x00]);
+    let cases = [
+        (
+            insert_unowned_bytes(&base, central, &apk_block),
+            BlockingMetadata::ApkSigningBlock,
+            "APK signing block",
+        ),
+        (
+            insert_unowned_bytes(&base, 0, &crx_header),
+            BlockingMetadata::CrxHeader,
+            "CRX header",
+        ),
+    ];
+    for (input, signature, name) in cases {
+        assert_eq!(signature.to_string(), name);
+        for exhaustive in [false, true] {
+            let options = Options {
+                exhaustive,
+                timeout: Duration::ZERO,
+                ..Options::default()
+            };
+            let kept = optimize(&input, &options).unwrap();
+            assert_eq!(kept.data, input);
+            assert_eq!(kept.bits_saved, 0);
+            assert!(!kept.should_replace());
+            assert_eq!(kept.blocking_metadata(), Some(signature));
+
+            let strip = Options {
+                strip_metadata: true,
+                ..options
+            };
+            let stripped = optimize(&input, &strip).unwrap();
+            assert_eq!(stripped.blocking_metadata(), None);
+            assert!(stripped.data.len() < base.len());
+            let parsed = preflight(&stripped.data, false, u64::MAX).unwrap();
+            assert_eq!(parsed.signature, None);
+            assert_eq!(parsed.entries.len(), 1);
+            assert_eq!(parsed.entries[0].local_offset_before, 0);
         }
-    )
-    .is_err());
+    }
 }
 
 #[test]

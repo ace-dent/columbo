@@ -910,7 +910,7 @@ flowchart TD
     IN["Input file or raw stream"] --> DETECT["Explicit format or auto-detection"]
     DETECT --> PARSE["Parse wrapper and Deflate stream<br/>validate structure, syntax, and size limits<br/>check GZIP trailers and PNG chunk CRCs<br/>record CRC-32, Adler-32, and decoded size"]
     PARSE --> BLOCKED{"Blocking metadata<br/>and no --strip?"}
-    BLOCKED -- "Yes" --> UNCHANGED["PNG signature or unknown unsafe-to-copy ancillary chunk,<br/>GZIP BGZF or dictzip size field<br/>return the file unchanged"]
+    BLOCKED -- "Yes" --> UNCHANGED["PNG signature or unknown unsafe-to-copy ancillary chunk,<br/>GZIP BGZF or dictzip size field,<br/>ZIP APK signing block or CRX header<br/>return the file unchanged"]
     BLOCKED -- "No" --> STRICT{"Strict mode"}
     STRICT -- "Yes" --> NORMALIZE["Rewrite length-258 aliases to symbol 285<br/>drop those blocks' source bits and header"]
     STRICT -- "No" --> MODEL["Immutable parsed source model"]
@@ -7702,9 +7702,7 @@ and rewrites both headers.
 - The declared decoded sizes of all unencrypted method-0 and method-8 members
   must fit the decoded budget together.
 - With `--strip`, an archive behind a self-extracting prefix (`MZ`, ELF, `#!` or
-  Mach-O magic) or with an APK signing block before its central directory is
-  refused (`cannot strip a self-extracting ZIP prefix`, `cannot strip an APK
-  signing block`).
+  Mach-O magic) is refused (`cannot strip a self-extracting ZIP prefix`).
 
 **Members.**
 
@@ -7789,6 +7787,22 @@ unreferenced bytes before, between and after them are kept unless `--strip`.
 Central records keep directory order, with updated flags, method, compressed
 size and local offset. The EOCD gets the new entry count, central-directory size
 and offset. An output that would need ZIP64 is an error.
+
+**Signed archives.** An APK signing block (APK Signature Scheme v2 and later),
+whose `APK Sig Block 42` magic ends just before the central directory, and a
+Chrome extension's `Cr24` header at the start of the file both sign the
+archive's bytes, which any rewrite changes. Without `--strip`, Columbo returns
+such an archive byte for byte, with zero bit metrics, after the preflight.
+`Optimization::blocking_metadata` names the signature, and the CLI highlights
+the file as described under
+[Scheduling and observability](#scheduling-and-observability). `--strip` drops
+it with the other unreferenced bytes (below), leaving an unsigned archive: an
+APK then needs `zipalign` and `apksigner` before Android installs it. JAR-style
+signatures (`META-INF` manifests, as in v1 APK, XPI and signed JAR files) hash
+the decoded members, so they survive optimization and do not block it. Chrome
+writes a CRX's offsets relative to the archive after the header, a layout
+Columbo rejects as an unsupported format; only a CRX with file-relative offsets
+parses as a ZIP.
 
 **Whole-archive no-growth fallback.** In relaxed mode without `--strip`, a
 lineage whose rebuilt archive is larger than its input archive returns its input
@@ -11803,10 +11817,11 @@ data` line when `--strip` removed data. Both modes print two notices on standard
 error: a caution, once per batch, when strict mode is off, and a highlighted
 `Warning: <metadata> in <path> prevents optimization; run again with --strip to
 remove it` when metadata that a rewrite would invalidate (a PNG signature or
-unsafe-to-copy chunk, a GZIP BGZF or dictzip size field) leaves the file
-unchanged. That file's result then reads `not optimized: <metadata>`, also
-highlighted, in place of `no savings`. `--verbose` combines with `--dry-run`,
-which optimizes without writing. The spinner is described under
+unsafe-to-copy chunk, a GZIP BGZF or dictzip size field, a ZIP APK signing
+block or CRX header) leaves the file unchanged. That file's result then reads
+`not optimized: <metadata>`, also highlighted, in place of `no savings`.
+`--verbose` combines with `--dry-run`, which optimizes without writing. The
+spinner is described under
 [Multithreading](#multithreading).
 
 ## Source map
