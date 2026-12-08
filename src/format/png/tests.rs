@@ -1288,7 +1288,10 @@ fn preserves_png_datastream_with_unknown_unsafe_ancillary_chunk() {
     let result = optimize(&input, &Options::default()).unwrap();
     assert_eq!(result.data, input);
     assert_eq!(result.bits_saved, 0);
-    assert_eq!(result.blocking_chunk(), Some("vpAG"));
+    assert_eq!(
+        result.blocking_metadata(),
+        Some(BlockingMetadata::PngChunk(*b"vpAG"))
+    );
 }
 
 #[test]
@@ -1307,7 +1310,10 @@ fn preserves_or_explicitly_strips_rewrite_sensitive_metadata() {
 
         let preserved = optimize(&input, &Options::default()).unwrap();
         assert_eq!(preserved.data, input, "{}", String::from_utf8_lossy(&kind));
-        assert_eq!(preserved.blocking_chunk().unwrap().as_bytes(), kind);
+        assert_eq!(
+            preserved.blocking_metadata(),
+            Some(BlockingMetadata::PngChunk(kind))
+        );
 
         let stripped = optimize(
             &input,
@@ -1317,7 +1323,7 @@ fn preserves_or_explicitly_strips_rewrite_sensitive_metadata() {
             },
         )
         .unwrap();
-        assert_eq!(stripped.blocking_chunk(), None);
+        assert_eq!(stripped.blocking_metadata(), None);
         let parsed = parse(&stripped.data, false).unwrap();
         assert!(parsed.chunks.iter().all(|chunk| chunk.kind != kind));
         assert_eq!(
@@ -1373,7 +1379,10 @@ fn vestigial_rgba_trns_is_preserved_with_rewrite_sensitive_metadata() {
     // it in place along with the rest of the source.
     let preserved = optimize(&input, &Options::default()).unwrap();
     assert_eq!(preserved.data, input);
-    assert_eq!(preserved.blocking_chunk(), Some("vpAG"));
+    assert_eq!(
+        preserved.blocking_metadata(),
+        Some(BlockingMetadata::PngChunk(*b"vpAG"))
+    );
 
     let result = optimize(
         &input,
@@ -1898,7 +1907,10 @@ fn preserved_png_is_returned_without_decoding_its_streams() {
             let preserved = optimize(&input, &options).unwrap();
             assert_eq!(preserved.data, input);
             assert!(!preserved.should_replace());
-            assert_eq!(preserved.blocking_chunk(), Some("zzZZ"));
+            assert_eq!(
+                preserved.blocking_metadata(),
+                Some(BlockingMetadata::PngChunk(*b"zzZZ"))
+            );
         }
     }
 }

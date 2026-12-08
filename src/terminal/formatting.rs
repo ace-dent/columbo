@@ -9,6 +9,7 @@ use std::time::Duration;
 pub(crate) const BOLD: &str = "\x1b[1m";
 pub(crate) const CYAN: &str = "\x1b[36m";
 pub(crate) const YELLOW: &str = "\x1b[33m";
+pub(crate) const BOLD_YELLOW: &str = "\x1b[1;33m";
 
 /// The escape sequences that start and end `style`, or two empty strings when
 /// color is disabled.

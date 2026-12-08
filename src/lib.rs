@@ -26,6 +26,7 @@ mod progress;
 mod sort;
 mod terminal;
 
+use std::fmt;
 use std::ops::ControlFlow;
 
 pub use error::{Error, ErrorKind, Result};
@@ -33,6 +34,35 @@ pub use options::{
     Format, Options, DEFAULT_TIMEOUT, MAX_DECODED_BYTES, MAX_EXPANSION_RATIO, MAX_INPUT_BYTES,
     MAX_TIMEOUT, MIN_EXPANSION_LIMIT_BYTES, MIN_TIMEOUT,
 };
+
+/// Metadata that a rewrite would invalidate, so Columbo returns the file
+/// unchanged unless [`Options::strip_metadata`] removes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BlockingMetadata {
+    /// A PNG chunk of this type: a signature, such as `caBX` or `dSIG`, or an
+    /// unknown ancillary chunk marked unsafe to copy.
+    PngChunk([u8; 4]),
+    /// A GZIP extra field holding a BGZF block size, which readers and the
+    /// file's indexes use to find each member.
+    Bgzf,
+    /// A GZIP extra field holding a dictzip or idzip table of chunk sizes for
+    /// random access.
+    Dictzip,
+}
+
+impl fmt::Display for BlockingMetadata {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The PNG parser accepts only letters in chunk types.
+        let (name, kind) = match self {
+            Self::PngChunk(chunk) => (std::str::from_utf8(chunk).unwrap_or("PNG"), " chunk"),
+            Self::Bgzf => ("BGZF", " extra field"),
+            Self::Dictzip => ("dictzip", " extra field"),
+        };
+        formatter.write_str(name)?;
+        formatter.write_str(kind)
+    }
+}
 
 /// The result of one optimization run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,7 +88,7 @@ pub struct Optimization {
     /// results of the same input that have the same length.
     output_deflate_bits: u64,
     rewrite_required: bool,
-    blocking_chunk: Option<[u8; 4]>,
+    blocking_metadata: Option<BlockingMetadata>,
 }
 
 impl Optimization {
@@ -82,7 +112,7 @@ impl Optimization {
             removed_data_bytes: 0,
             output_deflate_bits,
             rewrite_required: false,
-            blocking_chunk: None,
+            blocking_metadata: None,
         }
     }
 
@@ -96,20 +126,27 @@ impl Optimization {
         self.bits_saved != 0 || self.rewrite_required
     }
 
-    /// The PNG chunk type that made Columbo return the source unchanged.
-    ///
-    /// A signature, such as `caBX` or `dSIG`, or an unknown unsafe-to-copy
-    /// ancillary chunk would be invalidated by rewriting the image data.
-    /// Setting [`Options::strip_metadata`] removes it and allows optimization.
-    pub fn blocking_chunk(&self) -> Option<&str> {
-        self.blocking_chunk
-            .as_ref()
-            .and_then(|kind| std::str::from_utf8(kind).ok())
+    /// The metadata that made Columbo return the source unchanged, because a
+    /// rewrite would invalidate it. Setting [`Options::strip_metadata`] removes
+    /// it and allows optimization.
+    pub fn blocking_metadata(&self) -> Option<BlockingMetadata> {
+        self.blocking_metadata
     }
 
-    pub(crate) fn blocked_by(mut self, kind: [u8; 4]) -> Self {
-        self.blocking_chunk = Some(kind);
-        self
+    /// The source unchanged, with zero bit metrics, because a rewrite would
+    /// invalidate `metadata`. Kept out of line, off the optimization path.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn blocked(source: &[u8], metadata: BlockingMetadata) -> Result<Self> {
+        Ok(Self {
+            data: format::try_copy_bytes(source, "unchanged output")?,
+            bits_saved: 0,
+            timed_out: false,
+            removed_data_bytes: 0,
+            output_deflate_bits: 0,
+            rewrite_required: false,
+            blocking_metadata: Some(metadata),
+        })
     }
 
     pub(crate) fn require_rewrite(&mut self) {

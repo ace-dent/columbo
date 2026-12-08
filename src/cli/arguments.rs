@@ -478,6 +478,10 @@ pub(super) fn print_usage(output: &mut dyn Write, color: bool) -> io::Result<()>
     )?;
     writeln!(
         output,
+        "Files with metadata that a rewrite would invalidate are kept unless --strip."
+    )?;
+    writeln!(
+        output,
         "--strip keeps ZIP extra fields that encryption or other compression may need."
     )?;
     writeln!(

@@ -11,6 +11,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static DIRECTORY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// A BGZF file: one member holding a line of text, then the empty EOF member.
+const BGZF: &[u8] = &[
+    0x1f, 0x8b, 0x08, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0x06, 0x00, 0x42, 0x43, 0x02, 0x00,
+    0x28, 0x00, 0x4b, 0xce, 0x28, 0x32, 0xe4, 0x34, 0xe4, 0xd4, 0xe3, 0x74, 0xe4, 0x74, 0xe6, 0x02,
+    0x00, 0x83, 0xbf, 0x7e, 0xe4, 0x0d, 0x00, 0x00, 0x00, 0x1f, 0x8b, 0x08, 0x04, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0xff, 0x06, 0x00, 0x42, 0x43, 0x02, 0x00, 0x1b, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
 /// A 1x1 grayscale PNG carrying a `caBX` chunk, which blocks a rewrite.
 const SIGNED_PNG: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -283,38 +292,41 @@ fn help_uses_stdout_and_argument_errors_use_stderr() {
 }
 
 #[test]
-fn blocking_png_chunk_is_named_on_stderr_in_every_mode() {
+fn blocked_files_are_highlighted_in_every_mode() {
     let directory = TestDirectory::new();
-    fs::write(directory.0.join("signed.png"), SIGNED_PNG).unwrap();
-    for mode in [None, Some("--verbose")] {
-        let result = Command::new(env!("CARGO_BIN_EXE_columbo"))
-            .current_dir(&directory.0)
-            .arg("--dry-run")
-            .args(mode)
-            .arg("signed.png")
-            .output()
-            .unwrap();
-        assert_eq!(result.status.code(), Some(0), "{result:?}");
-        let stdout = String::from_utf8_lossy(&result.stdout);
-        let stderr = String::from_utf8_lossy(&result.stderr);
-        assert!(stdout.contains("\"signed.png\""), "{stdout}");
-        assert!(!stdout.contains("Note:"), "{stdout}");
-        assert_eq!(
-            stderr
-                .matches(
-                    "Note: caBX chunk in \"signed.png\" prevents optimization; \
-                     run again with --strip to remove it"
-                )
-                .count(),
-            1,
-            "{stderr}"
-        );
-        assert!(!result.stderr.contains(&0x1b), "{result:?}");
+    let files = [
+        ("signed.png", SIGNED_PNG, "caBX chunk"),
+        ("calls.vcf.gz", BGZF, "BGZF extra field"),
+    ];
+    for (name, contents, metadata) in files {
+        fs::write(directory.0.join(name), contents).unwrap();
+        for mode in [None, Some("--verbose")] {
+            let result = Command::new(env!("CARGO_BIN_EXE_columbo"))
+                .current_dir(&directory.0)
+                .arg("--dry-run")
+                .args(mode)
+                .arg(name)
+                .output()
+                .unwrap();
+            assert_eq!(result.status.code(), Some(0), "{result:?}");
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert!(stdout.contains(&format!("\"{name}\"")), "{stdout}");
+            assert!(!stdout.contains("Warning:"), "{stdout}");
+            assert!(
+                stdout.contains(&format!("not optimized: {metadata}")),
+                "{stdout}"
+            );
+            let warning = format!(
+                "Warning: {metadata} in \"{name}\" prevents optimization; \
+                 run again with --strip to remove it"
+            );
+            assert_eq!(stderr.matches(&warning).count(), 1, "{stderr}");
+            assert!(!result.stdout.contains(&0x1b), "{result:?}");
+            assert!(!result.stderr.contains(&0x1b), "{result:?}");
+        }
+        assert_eq!(fs::read(directory.0.join(name)).unwrap(), contents);
     }
-    assert_eq!(
-        fs::read(directory.0.join("signed.png")).unwrap(),
-        SIGNED_PNG
-    );
 }
 
 #[test]

@@ -53,6 +53,7 @@ fn verbose_mode_prints_the_detailed_start_summary() {
         bits_saved: 192,
         removed_data_bytes: 0,
         replaces: true,
+        blocked: None,
     };
     print_detailed_result(
         &mut result,
@@ -65,6 +66,7 @@ fn verbose_mode_prints_the_detailed_start_summary() {
             write: Duration::ZERO,
             total: Duration::from_millis(32),
         },
+        false,
     )
     .unwrap();
     let result = String::from_utf8(result).unwrap();
@@ -88,12 +90,14 @@ fn default_result_prefixes_the_quoted_input_filename() {
         bits_saved: 80,
         removed_data_bytes: 0,
         replaces: true,
+        blocked: None,
     };
     print_default_result(
         &mut result,
         &input,
         &OutputAction::WrittenOptimized(PathBuf::from("output.file")),
         &optimized,
+        false,
     )
     .unwrap();
 
@@ -117,18 +121,77 @@ fn default_result_describes_equal_sized_wrapper_normalization() {
         bits_saved: 0,
         removed_data_bytes: 0,
         replaces: true,
+        blocked: None,
     };
     print_default_result(
         &mut result,
         &input,
         &OutputAction::WrittenOptimized(PathBuf::from("input.zip")),
         &optimized,
+        false,
     )
     .unwrap();
 
     assert_eq!(
         String::from_utf8(result).unwrap(),
         "\"input.zip\" 100 -> 100 bytes (representation normalized; no size saving)\n"
+    );
+}
+
+#[test]
+fn a_blocked_file_is_highlighted_as_not_optimized() {
+    let input = InputReport {
+        path: Path::new("reads.bam"),
+        index: 0,
+        count: 1,
+        bytes: 100,
+    };
+    let optimized = OptimizationReport {
+        bytes: 100,
+        bits_saved: 0,
+        removed_data_bytes: 0,
+        replaces: false,
+        blocked: Some(BlockingMetadata::Bgzf),
+    };
+    let timings = ExecutionTimings {
+        read: Duration::ZERO,
+        optimize: Duration::ZERO,
+        write: Duration::ZERO,
+        total: Duration::ZERO,
+    };
+    let report = |mode: ReportMode, color: bool| {
+        let mut result = Vec::new();
+        let action = OutputAction::Preserved(PathBuf::from("reads.bam"));
+        print_result(
+            &mut result,
+            mode,
+            &input,
+            &action,
+            &optimized,
+            &timings,
+            color,
+        )
+        .unwrap();
+        String::from_utf8(result).unwrap()
+    };
+
+    assert_eq!(
+        report(ReportMode::Default, false),
+        "\"reads.bam\" 100 -> 100 bytes \
+         (not optimized: BGZF extra field; left \"reads.bam\" unchanged)\n"
+    );
+    assert!(report(ReportMode::Default, true)
+        .contains("(\x1b[1;33mnot optimized\x1b[0m: BGZF extra field;"));
+    assert!(report(ReportMode::Verbose, false)
+        .contains("Size    100 → 100 bytes · not optimized: BGZF extra field\n"));
+
+    let mut notice = Vec::new();
+    let png = BlockingMetadata::PngChunk(*b"caBX");
+    print_blocked_notice(&mut notice, Path::new("signed.png"), png, true).unwrap();
+    assert_eq!(
+        String::from_utf8(notice).unwrap(),
+        "\x1b[1;33mWarning:\x1b[0m caBX chunk in \"signed.png\" prevents optimization; \
+         run again with --strip to remove it\n"
     );
 }
 
@@ -148,9 +211,10 @@ fn a_rejected_candidate_is_reported_at_the_input_size() {
             bits_saved: 0,
             removed_data_bytes: 0,
             replaces: false,
+            blocked: None,
         };
         let mut result = Vec::new();
-        print_default_result(&mut result, &input, action, &optimized).unwrap();
+        print_default_result(&mut result, &input, action, &optimized, false).unwrap();
         String::from_utf8(result).unwrap()
     };
 
@@ -196,6 +260,7 @@ fn a_rejected_candidate_is_reported_at_the_input_size() {
             bits_saved: 0,
             removed_data_bytes: 0,
             replaces: false,
+            blocked: None,
         };
         let mut result = Vec::new();
         print_detailed_result(
@@ -204,6 +269,7 @@ fn a_rejected_candidate_is_reported_at_the_input_size() {
             &OutputAction::DryRun,
             &optimized,
             &timings,
+            false,
         )
         .unwrap();
         let result = String::from_utf8(result).unwrap();
@@ -224,6 +290,7 @@ fn verbose_mode_uses_the_detailed_result_renderer() {
         bits_saved: 80,
         removed_data_bytes: 0,
         replaces: true,
+        blocked: None,
     };
     let timings = ExecutionTimings {
         read: Duration::from_millis(1),
@@ -239,6 +306,7 @@ fn verbose_mode_uses_the_detailed_result_renderer() {
         &OutputAction::DryRun,
         &optimized,
         &timings,
+        false,
     )
     .unwrap();
 
@@ -360,12 +428,14 @@ fn default_result_reports_a_same_size_bit_saving() {
         bits_saved: 3,
         removed_data_bytes: 0,
         replaces: true,
+        blocked: None,
     };
     print_default_result(
         &mut result,
         &input,
         &OutputAction::WrittenOptimized(PathBuf::from("input.deflate")),
         &optimized,
+        false,
     )
     .unwrap();
 

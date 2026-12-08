@@ -290,7 +290,11 @@ fn default_rerun_may_run_beside_max(input: &[u8], detected: Format, options: &Op
                 && options.max_decoded_bytes <= DEFAULT_RERUN_BESIDE_DECODED
         }
         Format::Png => png::default_rerun_may_run_beside_max(input, options.strip_metadata),
-        Format::Gzip => gzip::default_rerun_may_run_beside_max(input, options.max_decoded_bytes),
+        Format::Gzip => gzip::default_rerun_may_run_beside_max(
+            input,
+            options.max_decoded_bytes,
+            options.strip_metadata,
+        ),
         Format::Zip => false,
     }
 }

@@ -909,8 +909,8 @@ container-level lineage they build, and then choose between those lineages (step
 flowchart TD
     IN["Input file or raw stream"] --> DETECT["Explicit format or auto-detection"]
     DETECT --> PARSE["Parse wrapper and Deflate stream<br/>validate structure, syntax, and size limits<br/>check GZIP trailers and PNG chunk CRCs<br/>record CRC-32, Adler-32, and decoded size"]
-    PARSE --> BLOCKED{"PNG blocking chunk<br/>and no --strip?"}
-    BLOCKED -- "Yes" --> UNCHANGED["Signature or unknown unsafe-to-copy ancillary chunk<br/>return the PNG unchanged"]
+    PARSE --> BLOCKED{"Blocking metadata<br/>and no --strip?"}
+    BLOCKED -- "Yes" --> UNCHANGED["PNG signature or unknown unsafe-to-copy ancillary chunk,<br/>GZIP BGZF or dictzip size field<br/>return the file unchanged"]
     BLOCKED -- "No" --> STRICT{"Strict mode"}
     STRICT -- "Yes" --> NORMALIZE["Rewrite length-258 aliases to symbol 285<br/>drop those blocks' source bits and header"]
     STRICT -- "No" --> MODEL["Immutable parsed source model"]
@@ -7653,10 +7653,10 @@ fourth type byte clear) may depend on the exact critical chunks. Without
 right after the chunk parse: CRCs, chunk order and known chunk contents are
 checked and the IDAT zlib header is read, but nothing is decompressed. The
 unchanged source keeps a repairable RGBA `tRNS`, while other invalid `tRNS`
-shapes still fail the parse. `Optimization::blocking_chunk` names the first such
-chunk, and the CLI prints `Note: <chunk> chunk in <path> prevents optimization;
-run again with --strip to remove it` on stderr. `--strip` removes these chunks,
-so optimization then proceeds.
+shapes still fail the parse. `Optimization::blocking_metadata` names the first
+such chunk, and the CLI highlights the file as described under
+[Scheduling and observability](#scheduling-and-observability). `--strip` removes
+these chunks, so optimization then proceeds.
 
 **`iDOT`.** Apple's `iDOT` chunk holds offsets into the source IDAT layout for
 parallel decoding. It does not block optimization. Every rewrite drops it,
@@ -7835,7 +7835,7 @@ it merges the members.
    check FHCRC; fully decode the Deflate stream, charging one cumulative decoded
    budget; check the trailer's CRC-32 and ISIZE. At most 16,384 members are
    accepted, because RFC 1952 allows any number and an empty member is only 20
-   bytes.
+   bytes. Record whether an extra field holds a size field (below).
 2. After the last member, data that contains `1F 8B`, or ends with `1F`, is
    rejected, since it may hide a damaged or partial member; other trailing data
    is kept unless `--strip`.
@@ -7850,6 +7850,22 @@ it merges the members.
 **`--strip`** drops the FEXTRA, FNAME, FCOMMENT and FHCRC fields and clears
 their flags, keeps FTEXT (a content hint), MTIME, XFL and OS, drops data
 after the last member, and merges the members.
+
+**Size fields.** Some extra-field subfields record compressed sizes for random
+access: BGZF's `BC` subfield with a two-byte BSIZE (the member's size minus
+one), which htslib uses to step from member to member, and the `RA` chunk table
+of dictzip and idzip, whose chunks start at full-flush points inside a member.
+Indexes kept beside such files (`.gzi`, `.tbi`, `.csi`, `.bai`) also hold
+compressed offsets. A rewrite changes the sizes, and re-planned blocks no
+longer start at the flush points, so without `--strip` Columbo returns the file
+byte for byte, with zero bit metrics, after the preflight has checked every
+member. `Optimization::blocking_metadata` names the field, and the CLI
+highlights the file as described under
+[Scheduling and observability](#scheduling-and-observability). The walk
+follows RFC 1952's subfield layout and stops at the first subfield that runs
+past the extra field, so an extra field of another shape is copied as before.
+`--strip` drops the field and writes plain GZIP, which gzip and zlib still read
+but BGZF and dictzip readers can no longer seek in.
 
 **Member merging.** Once `--strip` drops the optional fields, a member boundary
 carries no data: a decoder outputs the members' decoded data in order either
@@ -11784,8 +11800,12 @@ reclaim passes and all its lineages; concurrent lineages are labeled separately.
 
 Default output is one line per file, plus a `Stripped N bytes of extraneous
 data` line when `--strip` removed data. Both modes print two notices on standard
-error: a caution, once per batch, when strict mode is off, and a note when a
-blocking PNG chunk prevents optimization. `--verbose` combines with `--dry-run`,
+error: a caution, once per batch, when strict mode is off, and a highlighted
+`Warning: <metadata> in <path> prevents optimization; run again with --strip to
+remove it` when metadata that a rewrite would invalidate (a PNG signature or
+unsafe-to-copy chunk, a GZIP BGZF or dictzip size field) leaves the file
+unchanged. That file's result then reads `not optimized: <metadata>`, also
+highlighted, in place of `no savings`. `--verbose` combines with `--dry-run`,
 which optimizes without writing. The spinner is described under
 [Multithreading](#multithreading).
 

@@ -753,9 +753,99 @@ fn member_lanes_give_the_serial_schedules_results() {
 #[test]
 fn default_reruns_beside_max_only_for_one_member() {
     let member = same_byte_bit_win_member();
-    assert!(default_rerun_may_run_beside_max(&member, u64::MAX));
+    assert!(default_rerun_may_run_beside_max(&member, u64::MAX, false));
     let mut two = member.clone();
     two.extend(member);
-    assert!(!default_rerun_may_run_beside_max(&two, u64::MAX));
-    assert!(!default_rerun_may_run_beside_max(b"not GZIP", u64::MAX));
+    assert!(!default_rerun_may_run_beside_max(&two, u64::MAX, false));
+    assert!(!default_rerun_may_run_beside_max(
+        b"not GZIP",
+        u64::MAX,
+        false
+    ));
+    // A size field blocks the rerun unless --strip removes it.
+    let bgzf = member_with_extra(b"BC\x02\x00\x00\x00");
+    assert!(!default_rerun_may_run_beside_max(&bgzf, u64::MAX, false));
+    assert!(default_rerun_may_run_beside_max(&bgzf, u64::MAX, true));
+}
+
+/// `same_byte_bit_win_member` with `extra` as its extra field, which Columbo
+/// makes smaller in bits when nothing blocks it.
+fn member_with_extra(extra: &[u8]) -> Vec<u8> {
+    let plain = same_byte_bit_win_member();
+    let mut member = plain[..10].to_vec();
+    member[3] |= FEXTRA;
+    member.extend_from_slice(&(extra.len() as u16).to_le_bytes());
+    member.extend_from_slice(extra);
+    member.extend_from_slice(&plain[10..]);
+    member
+}
+
+#[test]
+fn finds_bgzf_and_dictzip_size_fields_among_subfields() {
+    use BlockingMetadata::{Bgzf, Dictzip};
+    assert_eq!(find_size_field(b"BC\x02\x00\x1b\x00"), Some(Bgzf));
+    assert_eq!(
+        find_size_field(b"Ap\x01\x00\x00BC\x02\x00\x1b\x00"),
+        Some(Bgzf)
+    );
+    assert_eq!(
+        find_size_field(b"RA\x06\x00\x01\x00\x00\x80\x00\x00"),
+        Some(Dictzip)
+    );
+    assert_eq!(find_size_field(b"Ap\x00\x00RA\x00\x00"), Some(Dictzip));
+    // BGZF requires a two-byte BSIZE; a subfield running past the field ends
+    // the walk; a short tail is not a subfield.
+    assert_eq!(find_size_field(b"BC\x01\x00\x00"), None);
+    assert_eq!(find_size_field(b"Ap\x09\x00RA\x00\x00"), None);
+    assert_eq!(find_size_field(b"Ap\x00\x00RA\x00"), None);
+    assert_eq!(find_size_field(b""), None);
+}
+
+#[test]
+fn size_fields_return_the_file_unchanged_unless_stripped() {
+    let fields = [
+        (&b"Ap\x00\x00BC\x02\x00\x00\x00"[..], BlockingMetadata::Bgzf),
+        (
+            &b"RA\x06\x00\x01\x00\x00\x80\x01\x00"[..],
+            BlockingMetadata::Dictzip,
+        ),
+    ];
+    for (extra, field) in fields {
+        // Two members, as BGZF and idzip write; the second carries the field.
+        let mut input = same_byte_bit_win_member();
+        input.extend(member_with_extra(extra));
+        for exhaustive in [false, true] {
+            let options = Options {
+                exhaustive,
+                timeout: Duration::ZERO,
+                ..Options::default()
+            };
+            let kept = optimize(&input, &options).unwrap();
+            assert_eq!(kept.data, input);
+            assert_eq!(kept.bits_saved, 0);
+            assert!(!kept.should_replace());
+            assert_eq!(kept.blocking_metadata(), Some(field));
+
+            let strip = Options {
+                strip_metadata: true,
+                ..options
+            };
+            let stripped = optimize(&input, &strip).unwrap();
+            assert_eq!(stripped.blocking_metadata(), None);
+            let members = preflight(&stripped.data, u64::MAX).unwrap();
+            assert_eq!(members.len(), 1);
+            assert_eq!(members[0].flags & FEXTRA, 0);
+            assert_eq!(members[0].decoded_size, 2 * 168);
+        }
+    }
+}
+
+#[test]
+fn other_extra_fields_are_copied_and_do_not_block() {
+    let extra = b"BC\x01\x00\x00";
+    let input = member_with_extra(extra);
+    let result = optimize(&input, &Options::default()).unwrap();
+    assert_eq!(result.blocking_metadata(), None);
+    assert!(result.bits_saved > 0);
+    assert_eq!(result.data[..12 + extra.len()], input[..12 + extra.len()]);
 }

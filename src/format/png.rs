@@ -13,9 +13,9 @@ use crate::deflate::{
     RawInfo,
 };
 use crate::sort::{sort_indices_unstable, SortShared};
-use crate::{Error, ErrorKind, Optimization, Options, Result};
+use crate::{BlockingMetadata, Error, ErrorKind, Optimization, Options, Result};
 
-use super::{scale_duration, zlib, SearchDeadline};
+use super::{scale_duration, try_copy_bytes, zlib, SearchDeadline};
 pub(super) use chunks::ParsedPng;
 use chunks::{
     append_chunk, append_chunk_parts, compressed_zlib_offset, parse, should_strip_kind, Chunk,
@@ -169,8 +169,7 @@ pub(super) fn optimize_preflight(
         .rewrite_sensitive_chunk
         .filter(|_| !options.strip_metadata)
     {
-        let data = try_clone_bytes(input).ok_or_else(|| Error::allocation("PNG output"))?;
-        return Ok(Optimization::from_metrics(input.len(), data, 0, 0, false).blocked_by(kind));
+        return Optimization::blocked(input, BlockingMetadata::PngChunk(kind));
     }
     // Per-stream floors cannot guarantee the Default result when Max splits its
     // time across APNG streams, so run a complete Default pass beside Max, each
@@ -471,8 +470,7 @@ fn optimize_preflight_once(
             }
             b"fcTL" => {
                 frame_written = false;
-                let mut body = try_clone_bytes(chunk.data)
-                    .ok_or_else(|| Error::allocation("APNG control chunk"))?;
+                let mut body = try_copy_bytes(chunk.data, "APNG control chunk")?;
                 body[..4].copy_from_slice(&animation_sequence.to_be_bytes());
                 animation_sequence += 1;
                 append_chunk(&mut output, *b"fcTL", &body)?;
@@ -1519,7 +1517,7 @@ fn frame_representatives(frames: &[Vec<u8>], decoded_sizes: &[u64]) -> Result<Ve
 
 fn try_clone_frame(frame: &FrameOptimization) -> Option<FrameOptimization> {
     Some(FrameOptimization {
-        data: try_clone_bytes(&frame.data)?,
+        data: try_copy_bytes(&frame.data, "APNG frame").ok()?,
         info: frame.info.clone(),
     })
 }
@@ -1545,7 +1543,7 @@ fn try_clone_compressed_body(
 ) -> Option<CompressedBodyOptimization> {
     Some(CompressedBodyOptimization {
         replacement: match optimized.replacement.as_deref() {
-            Some(data) => Some(try_clone_bytes(data)?),
+            Some(data) => Some(try_copy_bytes(data, "PNG metadata result").ok()?),
             None => None,
         },
         source_deflate_bits: optimized.source_deflate_bits,
@@ -1693,7 +1691,7 @@ where
                     best = candidate;
                 }
             }
-            let Some(best_data) = try_clone_bytes(&frames[best].data) else {
+            let Ok(best_data) = try_copy_bytes(&frames[best].data, "APNG frame") else {
                 return timed_out;
             };
             let best_info = frames[best]
@@ -1703,7 +1701,7 @@ where
             for member in members {
                 grouped[member] = true;
                 if frame_is_better(&frames[best], &frames[member]) {
-                    let Some(replacement) = try_clone_bytes(&best_data) else {
+                    let Ok(replacement) = try_copy_bytes(&best_data, "APNG frame") else {
                         continue;
                     };
                     let source_deflate_bits = frames[member]
@@ -1725,13 +1723,6 @@ where
 
 fn exact_comparison_work(frame: &FrameOptimization, decoded_size: u64) -> u64 {
     decoded_size.saturating_add(frame.data.len() as u64).max(1)
-}
-
-fn try_clone_bytes(source: &[u8]) -> Option<Vec<u8>> {
-    let mut copy = Vec::new();
-    copy.try_reserve_exact(source.len()).ok()?;
-    copy.extend_from_slice(source);
-    Some(copy)
 }
 
 fn frame_score(frame: &FrameOptimization) -> (usize, u64) {

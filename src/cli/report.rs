@@ -9,11 +9,11 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::Options;
+use crate::{BlockingMetadata, Options};
 
 use crate::terminal;
 use crate::terminal::formatting::{
-    format_duration as format_elapsed, plural, plural_u64, style, YELLOW,
+    format_duration as format_elapsed, plural, plural_u64, style, BOLD_YELLOW, YELLOW,
 };
 
 use super::arguments::Command;
@@ -55,19 +55,37 @@ pub(super) struct OptimizationReport {
     /// ([`crate::Optimization::should_replace`]). Otherwise the input is the
     /// result, and the report gives its size.
     pub(super) replaces: bool,
+    /// The metadata that made the library return the input unchanged.
+    pub(super) blocked: Option<BlockingMetadata>,
 }
 
-/// Say why nothing was saved. A rejected candidate is larger than the input
-/// only in strict mode, where a source code that strict output does not use
-/// had to be completed or respelled; relaxed mode keeps the source instead.
+/// Write `text` in bold yellow when `color` is set, so a file that was not
+/// optimized stands out. One out-of-line copy serves the warning and the result.
+#[inline(never)]
+fn write_highlighted(output: &mut dyn Write, text: &str, color: bool) -> io::Result<()> {
+    let (start, reset) = style(color, BOLD_YELLOW);
+    output.write_all(start.as_bytes())?;
+    output.write_all(text.as_bytes())?;
+    output.write_all(reset.as_bytes())
+}
+
+/// Say why nothing was saved: metadata that blocked optimization, highlighted,
+/// or no saving. A rejected candidate is larger than the input only in strict
+/// mode, where a source code that strict output does not use had to be
+/// completed or respelled; relaxed mode keeps the source instead.
 fn write_no_savings(
     output: &mut dyn Write,
     input_bytes: usize,
-    candidate_bytes: usize,
+    optimized: &OptimizationReport,
+    color: bool,
 ) -> io::Result<()> {
+    if let Some(metadata) = optimized.blocked {
+        write_highlighted(output, "not optimized", color)?;
+        return write!(output, ": {metadata}");
+    }
     output.write_all(b"no savings")?;
-    if candidate_bytes > input_bytes {
-        let added = candidate_bytes - input_bytes;
+    if optimized.bytes > input_bytes {
+        let added = optimized.bytes - input_bytes;
         write!(
             output,
             "; strict output is {added} {} larger",
@@ -185,16 +203,16 @@ pub(super) fn print_strict_mode_caution(output: &mut dyn Write, color: bool) -> 
     )
 }
 
-pub(super) fn print_blocking_chunk_notice(
+pub(super) fn print_blocked_notice(
     output: &mut dyn Write,
     input_path: &Path,
-    chunk: &str,
+    metadata: BlockingMetadata,
     color: bool,
 ) -> io::Result<()> {
-    let (yellow, reset) = style(color, YELLOW);
+    write_highlighted(output, "Warning:", color)?;
     writeln!(
         output,
-        "{yellow}Note:{reset} {chunk} chunk in {input_path:?} prevents optimization; \
+        " {metadata} in {input_path:?} prevents optimization; \
          run again with --strip to remove it"
     )
 }
@@ -225,10 +243,13 @@ pub(super) fn print_result(
     action: &OutputAction,
     optimized: &OptimizationReport,
     timings: &ExecutionTimings,
+    color: bool,
 ) -> io::Result<()> {
     match report_mode {
-        ReportMode::Default => print_default_result(output, input, action, optimized),
-        ReportMode::Verbose => print_detailed_result(output, input, action, optimized, timings),
+        ReportMode::Default => print_default_result(output, input, action, optimized, color),
+        ReportMode::Verbose => {
+            print_detailed_result(output, input, action, optimized, timings, color)
+        }
     }?;
     if optimized.removed_data_bytes != 0 {
         writeln!(
@@ -245,6 +266,7 @@ fn print_default_result(
     input: &InputReport<'_>,
     action: &OutputAction,
     optimized: &OptimizationReport,
+    color: bool,
 ) -> io::Result<()> {
     let input_name = display_name(input.path);
     let input_bytes = input.bytes;
@@ -261,7 +283,7 @@ fn print_default_result(
         if matches!(action, OutputAction::DryRun) {
             output.write_all(b"dry run; ")?;
         }
-        write_no_savings(output, input_bytes, optimized_bytes)?;
+        write_no_savings(output, input_bytes, optimized, color)?;
         return match action {
             OutputAction::DryRun => writeln!(output, "; no output written)"),
             OutputAction::CopiedOriginal(output_path) => {
@@ -306,6 +328,7 @@ fn print_detailed_result(
     action: &OutputAction,
     optimized: &OptimizationReport,
     timings: &ExecutionTimings,
+    color: bool,
 ) -> io::Result<()> {
     writeln!(output)?;
     writeln!(output, "Result")?;
@@ -344,7 +367,7 @@ fn print_detailed_result(
             input.bytes,
             plural(input.bytes, "byte", "bytes"),
         )?;
-        write_no_savings(output, input.bytes, optimized.bytes)?;
+        write_no_savings(output, input.bytes, optimized, color)?;
         writeln!(output)?;
     }
     let write = if action.wrote_file() {

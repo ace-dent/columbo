@@ -24,7 +24,7 @@ use files::{
     write_file, write_file_if_unchanged, write_new_file, write_stdout, ReadError,
 };
 use report::{
-    print_blocking_chunk_notice, print_detailed_header, print_result, print_strict_mode_caution,
+    print_blocked_notice, print_detailed_header, print_result, print_strict_mode_caution,
     print_timeout_notice, ExecutionTimings, InputReport, OptimizationReport, OutputAction,
     OutputChannel, ReportMode,
 };
@@ -308,10 +308,11 @@ fn execute_file(
         Duration::ZERO
     };
 
-    if let Some(chunk) = optimized.blocking_chunk() {
+    let blocked = optimized.blocking_metadata();
+    if let Some(metadata) = blocked {
         let channel = OutputChannel::Stderr;
         channel.write(|output| {
-            print_blocking_chunk_notice(output, input_path, chunk, channel.color_enabled())
+            print_blocked_notice(output, input_path, metadata, channel.color_enabled())
         });
     }
     // Default output stays one line per file.
@@ -330,8 +331,10 @@ fn execute_file(
         bits_saved: optimized.bits_saved,
         removed_data_bytes: optimized.removed_data_bytes,
         replaces: optimized.should_replace(),
+        blocked,
     };
-    OutputChannel::reports().write(|output| {
+    let channel = OutputChannel::reports();
+    channel.write(|output| {
         print_result(
             output,
             report_mode,
@@ -339,6 +342,7 @@ fn execute_file(
             &output_action,
             &optimization_report,
             &timings,
+            channel.color_enabled(),
         )
     });
     Ok(())

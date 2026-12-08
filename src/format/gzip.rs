@@ -13,7 +13,7 @@ use crate::deflate::{
 };
 use crate::progress::MemberMergeProgress;
 use crate::sort::sort_indices_unstable;
-use crate::{Error, Optimization, Options, Result};
+use crate::{BlockingMetadata, Error, Optimization, Options, Result};
 
 use super::{scale_duration, try_append_bytes, try_vec_with_capacity, SearchDeadline};
 
@@ -41,6 +41,8 @@ pub(super) struct Member {
     end: usize,
     flags: u8,
     decoded_size: u64,
+    /// A BGZF or dictzip extra field, which records compressed sizes.
+    size_field: Option<BlockingMetadata>,
 }
 
 pub(super) fn deflate_stream_count(input: &[u8], max_decoded_bytes: u64) -> Result<usize> {
@@ -52,11 +54,17 @@ pub(super) fn preflight(input: &[u8], max_decoded_bytes: u64) -> Result<Vec<Memb
 }
 
 /// Whether Default may rerun this file beside Max (M16): one member, within
-/// the limits of Default's parallel member lanes.
-pub(super) fn default_rerun_may_run_beside_max(input: &[u8], max_decoded_bytes: u64) -> bool {
+/// the limits of Default's parallel member lanes, that a size field does not
+/// block.
+pub(super) fn default_rerun_may_run_beside_max(
+    input: &[u8],
+    max_decoded_bytes: u64,
+    strip_metadata: bool,
+) -> bool {
     input.len() <= PARALLEL_MEMBERS_INPUT
         && preflight(input, max_decoded_bytes).is_ok_and(|members| {
-            matches!(members.as_slice(), [member] if member.decoded_size <= PARALLEL_MEMBERS_DECODED)
+            matches!(members.as_slice(), [member] if member.decoded_size <= PARALLEL_MEMBERS_DECODED
+                && (strip_metadata || member.size_field.is_none()))
         })
 }
 
@@ -94,6 +102,14 @@ pub(super) fn optimize_preflight(
     members: Vec<Member>,
 ) -> Result<Optimization> {
     let members = members.as_slice();
+    // BGZF and dictzip readers, and indexes beside the file, locate data by
+    // compressed sizes and offsets that a rewrite would change, so return the
+    // source unchanged. --strip drops the field and writes plain GZIP.
+    if !options.strip_metadata {
+        if let Some(field) = members.iter().find_map(|member| member.size_field) {
+            return Optimization::blocked(input, field);
+        }
+    }
     let deadline = SearchDeadline::new(options);
     // Max merges against Default's members as well, below.
     let keep_default_endpoints = options.exhaustive && options.strip_metadata && members.len() > 1;
@@ -496,13 +512,15 @@ fn parse_members(input: &[u8], max_decoded_bytes: u64) -> Result<Vec<Member>> {
         }
 
         let mut payload_start = member_start + 10;
+        let mut size_field = None;
         if flags & FEXTRA != 0 {
             let length = read_u16(input, payload_start, "truncated GZIP extra field")? as usize;
-            payload_start += 2;
-            payload_start = payload_start
+            let extra_start = payload_start + 2;
+            payload_start = extra_start
                 .checked_add(length)
                 .filter(|&end| end <= input.len())
                 .ok_or_else(|| Error::new("truncated GZIP extra field"))?;
+            size_field = find_size_field(&input[extra_start..payload_start]);
         }
         if flags & FNAME != 0 {
             payload_start = skip_zero_terminated(input, payload_start, "truncated GZIP filename")?;
@@ -546,6 +564,7 @@ fn parse_members(input: &[u8], max_decoded_bytes: u64) -> Result<Vec<Member>> {
             end,
             flags,
             decoded_size: info.size,
+            size_field,
         });
         member_start = end;
     }
@@ -852,6 +871,23 @@ fn reclaim_timed_out_members(
         pending = still_pending;
     }
     Ok(())
+}
+
+/// The first RFC 1952 subfield of an extra field that records compressed
+/// sizes: BGZF's `BC` block size or the `RA` chunk table of dictzip and idzip.
+/// An extra field that is not a list of subfields is copied as other extra
+/// data is, so the walk stops there.
+fn find_size_field(mut extra: &[u8]) -> Option<BlockingMetadata> {
+    while let [first, second, low, high, rest @ ..] = extra {
+        let length = usize::from(u16::from_le_bytes([*low, *high]));
+        match (first, second, length) {
+            (b'B', b'C', 2) => return Some(BlockingMetadata::Bgzf),
+            (b'R', b'A', _) => return Some(BlockingMetadata::Dictzip),
+            _ => {}
+        }
+        extra = rest.get(length..)?;
+    }
+    None
 }
 
 fn read_u16(input: &[u8], position: usize, message: &'static str) -> Result<u16> {
