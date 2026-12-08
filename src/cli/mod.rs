@@ -201,14 +201,7 @@ fn execute_file(
         .checked_add(command.options.timeout)
         .unwrap_or_else(Instant::now);
     let mut spinner = Spinner::start(!detailed, spinner_deadline);
-    // With --repeat, each run that saves is written as soon as it is kept, as
-    // rerunning by hand would leave it, so stopping Columbo keeps the savings
-    // so far. Stdout and a dry run still get one output at the end.
-    let run_output = if command.options.repeat {
-        command.destination.output_path(input_path)
-    } else {
-        None
-    };
+    let run_output = repeat_run_output(command, input_path);
     // The bytes the last run published, which the output now holds.
     let mut published: Option<Vec<u8>> = None;
     let mut run_failure = None;
@@ -356,6 +349,21 @@ enum WriteFailure {
     /// The input no longer held what Columbo last read or wrote.
     Changed,
     Io(io::Error),
+}
+
+/// Where `--repeat` writes each run that saves before the next starts, as
+/// rerunning by hand would leave it: only in Max, whose runs may each take the
+/// whole timeout, so stopping Columbo keeps the savings so far. Default's runs
+/// are short, and a stopped run is soon repeated, so it holds each run's
+/// result in memory and writes the file once, as a single run does, sparing
+/// the disk a write and sync per run. Stdout and a dry run get one output at
+/// the end.
+fn repeat_run_output<'a>(command: &'a Command, input_path: &'a Path) -> Option<&'a Path> {
+    if command.options.repeat && command.options.exhaustive {
+        command.destination.output_path(input_path)
+    } else {
+        None
+    }
 }
 
 /// Write `bytes` to `output`. When it replaces the input, write only while

@@ -419,7 +419,8 @@ pub(super) fn print_usage(output: &mut dyn Write, color: bool) -> io::Result<()>
         output,
         concat!(
             "      --repeat           run again on each result until a run saves nothing;",
-            "\n                         each run gets the full timeout and is written as it saves"
+            "\n                         each run gets the full timeout, and Max writes each",
+            "\n                         run that saves before the next starts"
         )
     )?;
     writeln!(

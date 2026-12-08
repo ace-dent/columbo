@@ -1670,12 +1670,16 @@ either mode, as rerunning Columbo by hand would
 - **Max and Default:** a standalone stream or single PNG image never ends above
   `Default --repeat` under Max at the same allowance ([M16](#m16-default-re-plans)).
   APNG frames and archive members rely on Max's own margin.
-- **Writes:** the command line writes each run that saves before the next run
-  starts, in place or to `--out`, checking that the file still holds what it
-  read or last wrote ([file safety](file-safety.md#interruption-and-errors)).
+- **Writes:** in Max, the command line writes each run that saves before the
+  next run starts, in place or to `--out`, checking that the file still holds
+  what it read or last wrote ([file safety](file-safety.md#interruption-and-errors)).
   Stopping Columbo then keeps the savings so far, as stopping a rerun by hand
-  would. Standard output and `--dry-run` get one result at the end. Library
-  callers get each kept run's result from `optimize_with_runs`.
+  would; each run may take the whole allowance. Default holds each run's
+  result in memory and writes once, at the end, as a single run does: its runs
+  are short, a median of 3 per file of which the first holds about 99% of the
+  savings, so a write and sync per run cost the disk more than rerunning a
+  stopped file. Standard output and `--dry-run` get one result at the end.
+  Library callers get each kept run's result from `optimize_with_runs`.
 - **Settled streams:** a Default run of a stream copies it when an earlier
   Default run in the same call returned those exact stream bytes unchanged
   before its soft deadline, since Default would return them unchanged again:

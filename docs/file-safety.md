@@ -61,12 +61,15 @@ file does not persist its directory entry. Replacement uses Rust's
 | The process is killed immediately after publication | The destination contains the complete replacement, with its Unix owner, group, and access bits already applied. |
 | The final directory sync fails | The error says output was installed but durability is uncertain. The CLI does not attempt a rollback. |
 | Staging cleanup fails after publication | The complete output remains installed; leftover staging data does not turn a successful publication into a failed write. |
-| `--repeat` is stopped after a run that saved | The destination holds the last such run's complete output; later runs are lost. |
+| Max `--repeat` is stopped after a run that saved | The destination holds the last such run's complete output; later runs are lost. |
+| Default `--repeat` is stopped | Input and existing output contents remain unchanged, as for a single run. |
 
-With `--repeat`, each run that saves is published this way before the next
-run starts. A later run replaces the input only while it still holds the
-output the run before it published, so another writer's change stops the runs
-with the same error as for a single run.
+With Max `--repeat`, each run that saves is published this way before the next
+run starts. Default `--repeat` holds each run's result in memory and publishes
+once, at the end: its runs are short, so a write and sync per run would cost
+the disk more than rerunning a stopped file. A later Max run replaces the input
+only while it still holds the output the run before it published, so another
+writer's change stops the runs with the same error as for a single run.
 
 Optimized builds abort on panic, so a panic also leaves the staging directory
 in place, like a kill; debug builds unwind and remove it. A force kill cannot

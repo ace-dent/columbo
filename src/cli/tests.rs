@@ -338,48 +338,100 @@ fn strip_only_size_savings_write_in_place_and_explicit_outputs() {
 #[test]
 fn repeat_writes_the_repeated_result_in_place_and_to_an_explicit_output() {
     let input_bytes = crate::format::test_support::DEFAULT_RERUN_RAW;
-    let options = Options {
-        repeat: true,
-        ..Options::default()
-    };
-    let expected = crate::optimize(input_bytes, Format::Raw, &options)
-        .unwrap()
-        .data;
-    let once = crate::optimize(input_bytes, Format::Raw, &Options::default())
-        .unwrap()
-        .data;
-    assert!(
-        expected.len() < once.len(),
-        "a second run must save on this input"
-    );
+    // Default writes once at the end; Max writes each run that saves.
+    for exhaustive in [false, true] {
+        let options = Options {
+            repeat: true,
+            exhaustive,
+            ..Options::default()
+        };
+        let expected = crate::optimize(input_bytes, Format::Raw, &options)
+            .unwrap()
+            .data;
+        if !exhaustive {
+            let once = crate::optimize(input_bytes, Format::Raw, &Options::default())
+                .unwrap()
+                .data;
+            assert!(
+                expected.len() < once.len(),
+                "a second run must save on this input"
+            );
+        }
 
-    let directory = unique_test_directory();
-    let in_place = directory.join("in-place.deflate");
-    let source = directory.join("source.deflate");
-    let explicit = directory.join("explicit.deflate");
-    fs::write(&in_place, input_bytes).unwrap();
-    fs::write(&source, input_bytes).unwrap();
-    // An existing explicit output is replaced, run by run.
-    fs::write(&explicit, b"old").unwrap();
-    for (input, destination) in [
-        (&in_place, Destination::InPlace),
-        (&source, Destination::Explicit(explicit.clone())),
-    ] {
-        execute(Command {
-            format: Format::Raw,
-            options: options.clone(),
-            inputs: vec![input.clone()],
-            stdin: false,
-            threads: None,
-            destination,
-        })
-        .unwrap();
+        let directory = unique_test_directory();
+        let in_place = directory.join("in-place.deflate");
+        let source = directory.join("source.deflate");
+        let explicit = directory.join("explicit.deflate");
+        fs::write(&in_place, input_bytes).unwrap();
+        fs::write(&source, input_bytes).unwrap();
+        // An existing explicit output is replaced.
+        fs::write(&explicit, b"old").unwrap();
+        for (input, destination) in [
+            (&in_place, Destination::InPlace),
+            (&source, Destination::Explicit(explicit.clone())),
+        ] {
+            execute(Command {
+                format: Format::Raw,
+                options: options.clone(),
+                inputs: vec![input.clone()],
+                stdin: false,
+                threads: None,
+                destination,
+            })
+            .unwrap();
+        }
+        assert_eq!(fs::read(&in_place).unwrap(), expected);
+        assert_eq!(fs::read(&explicit).unwrap(), expected);
+        assert_eq!(fs::read(&source).unwrap(), input_bytes);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 3);
+        fs::remove_dir_all(directory).unwrap();
     }
-    assert_eq!(fs::read(&in_place).unwrap(), expected);
-    assert_eq!(fs::read(&explicit).unwrap(), expected);
-    assert_eq!(fs::read(&source).unwrap(), input_bytes);
-    assert_eq!(fs::read_dir(&directory).unwrap().count(), 3);
-    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn only_max_writes_each_repeat_run_before_the_next() {
+    let input = Path::new("input.deflate");
+    let output = PathBuf::from("output.deflate");
+    let command = |repeat, exhaustive, destination| Command {
+        format: Format::Raw,
+        options: Options {
+            repeat,
+            exhaustive,
+            ..Options::default()
+        },
+        inputs: Vec::new(),
+        stdin: false,
+        threads: None,
+        destination,
+    };
+    // Default holds each run's result in memory and writes once, at the end.
+    for destination in [Destination::InPlace, Destination::Explicit(output.clone())] {
+        assert_eq!(
+            repeat_run_output(&command(true, false, destination), input),
+            None
+        );
+    }
+    assert_eq!(
+        repeat_run_output(&command(true, true, Destination::InPlace), input),
+        Some(input)
+    );
+    assert_eq!(
+        repeat_run_output(
+            &command(true, true, Destination::Explicit(output.clone())),
+            input
+        ),
+        Some(output.as_path())
+    );
+    for destination in [Destination::Stdout, Destination::DryRun] {
+        assert_eq!(
+            repeat_run_output(&command(true, true, destination), input),
+            None
+        );
+    }
+    assert_eq!(
+        repeat_run_output(&command(false, true, Destination::InPlace), input),
+        None
+    );
 }
 
 fn four_byte_deflate_zip() -> Vec<u8> {

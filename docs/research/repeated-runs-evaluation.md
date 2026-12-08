@@ -276,7 +276,10 @@ does.
 On 40 inputs drawn from the five sets, Default with `--repeat` gave the same
 bytes as rerunning by hand. The command line writes each run that saves before
 the next starts: terminating Columbo during the second run on a 3.2 MB PNG left
-the first run's complete 2,711,729-byte output in place.
+the first run's complete 2,711,729-byte output in place. Since 8 December only
+Max writes each run that saves; Default holds its runs in memory and writes
+once, at the end, to spare the disk a write and sync per run, so a stopped
+Default `--repeat` now leaves the input unchanged.
 
 Settled streams came next: a Default pass copies a stream that an earlier
 Default pass over the file returned unchanged before its soft deadline. With
