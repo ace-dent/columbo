@@ -46,7 +46,9 @@ bytes).
 
 Each entry gives its batch sizes and the ignored `work/` and `target/`
 directories holding its harnesses, baselines, source hashes, API drivers and
-logs.
+logs. On 8 December 2026, `work/` folders from before December lost their
+build folders, Git copies, executables, run outputs and logs over 256 KiB;
+their scripts, source copies and smaller results remain.
 
 ## Summary
 
@@ -105,6 +107,7 @@ gains where established.
 | 23 Nov 2026 | [`1793da2`](#1793da2-23-november-2026) | CRC-32 (`checksum.rs`) | Buffers of 1 KiB or more run as four interleaved slice-by-8 chains, joined by multiplying by x^(8n) modulo the polynomial; the slice-by-8 tables are built on first use instead of stored | CRC-32 4.0× from 64 KiB (1.6 → 6.3 GB/s), 1.9× at 1 KiB, unchanged below; 6 large Default inputs 2.1% less CPU (0.38% fewer instructions); 52 Default inputs 1.1% less CPU | 6 large Default inputs over two rounds; 52 Default inputs; 2 completing Max runs; 773 Rust tests in release and debug modes, 13 private-corpus tests |
 | 23 Nov 2026 | [`4639e4f`](#4639e4f-23-november-2026) | Adler-32 (`checksum.rs`) | Sixteen lanes keep byte sums and running sums of them in wrapping vector adds, which 64 KiB batches keep from wrapping, and each batch folds them into the two sums with one modulo | Adler-32 3.9× from 64 KiB (4.8 → 18.9 GB/s), 1.7–2.1× from 256 bytes; 6 large Default inputs 0.98% fewer instructions, 0.8% less CPU; 52 Default inputs 0.45% fewer instructions | 6 large Default inputs over two rounds; 52 Default inputs; 2 completing Max runs; 774 Rust tests in release and debug modes, 13 private-corpus tests |
 | 4 Dec 2026 | [`9940a90`](#9940a90-4-december-2026) | Planning steps on worker threads (`workers.rs`, `stream/pool.rs`, `parse/parallel.rs`, `optimize/parallel_emit.rs`, `slide.rs`, `optimize/terminal.rs`, `optimize/source_routes.rs`, `stream/boundary_graph.rs`, `stream.rs`) | R13–R15, R17, R1c, D4 and each planning call's finish on scoped workers; a Normal route pool plans blocks, range edges and source-aligned ranges ahead; each rewrite emitted and parsed in runs of blocks; pools limited to the cores container workers leave; a worker's result kept only where the in-order step would make it | Default wall time: 24 large rows −57% (user CPU +47%, peak memory +62%), 1,476 inputs −25% (+27%, +17%); Max `-t 10` on the large rows −7.2% (+27%, +9.1%) | 1,476 Default inputs and 836 completing Max rows with every worker result checked; 1,476 Default inputs and 24 Max rows at `-t 10` against main; 784 Rust tests in release and debug modes, 13 private-corpus tests |
+| 8 Dec 2026 | [`a3b670c`](#a3b670c-8-december-2026) | Max shortest-RLE walk (`header/shortest_rle.rs`) | Runs of one or two lengths spelled without looking up their spellings; explicit steps of the run spellings count the explicit lengths from them on, so the walk writes a stretch at once | Captured shortest-RLE calls 1.47–1.49× on sprites, 1.13× on `crossroads.png`; 177 completing sprites 3.55% fewer instructions; three completing Max runs 3.4–4.7% fewer; 52 Default inputs 0.16% fewer | 52 Default, 177 completing sprite and 3 long Max API runs; 9 completing single-threaded Max runs over five rounds; 496,769 replayed calls; 839 Rust tests in release mode (debug mode without `tests/threads.rs`), 13 private-corpus tests |
 
 ## Entries
 
@@ -501,6 +504,91 @@ all-feature Clippy with warnings denied.
 
 Artifacts: `work/efficiency-review-header-plan-store/`,
 `target/efficiency-review-header-plan-store-baseline/`.
+
+### `a3b670c`, 8 December 2026
+
+Batches: retired instructions and cycles from `time -l`. Replays of captured
+shortest-RLE calls in test builds, seven variants, five to nine rotating runs;
+single-threaded completing Max runs of nine small PNGs, five rotating runs
+(three for `volume.png`), and one paired run of `crossroads.png`; one paired
+run, alternating order, of the 52 API inputs in Default, of the 177 sprites
+whose Max search completes within 10 seconds (at 60 seconds), and of the three
+small PNGs whose Max search completes within 1,200 seconds. Both builds are
+distribution executables, the baseline built from an immutable Git archive of
+its commit. Host load was 2.0–4.5, so wall and CPU times are noisy; instruction
+counts are not.
+
+A sampled single-threaded Max run of `crossroads.png` at 60 seconds put the
+shortest-RLE walk (`shortest_rle_from_runs_into`) first, at 24% of active CPU;
+Default barely runs it (0.1% of samples over seven inputs). Captured calls
+showed where it goes: the run spellings of
+[`2c702f5`](#2c702f5-25-october-2026) are looked up once per run, but their
+tokens are written one at a time, and most runs are too short to need them.
+
+| Captured calls (`--threads 1`) | Calls | Runs per call | Tokens per call | Runs of one or two lengths |
+| --- | ---: | ---: | ---: | ---: |
+| `036-Clefable.png`, whole Max run | 37,146 | 20.5 | 76 | 78.6% |
+| `114-Tangela.png`, whole Max run | 59,623 | 18.0 | 76 | 75.8% |
+| `crossroads.png`, first 400,000 | 400,000 | 69.6 | 116 | 56.0% |
+
+- **Short runs.** A run of one or two lengths is too short for a repeat code,
+  so it is spelled explicitly, or has no RLE when its length has no code,
+  without looking up its spellings.
+- **Explicit stretches.** An explicit step of the run spellings keeps, in its
+  otherwise unused `extra`, how many explicit lengths are spelled from it on,
+  itself included, up to 255. The walk writes a stretch at once, in a function
+  kept out of line, and steps a single explicit length by a constant, so the
+  next lookup does not wait for the step it follows.
+
+| Measure | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| Replay of `036-Clefable.png`'s calls (30 rounds), cycles | 0.810 billion | 0.552 billion | −31.9% |
+| Replay of `114-Tangela.png`'s calls (20 rounds), cycles | 0.887 billion | 0.595 billion | −32.9% |
+| Replay of `crossroads.png`'s calls (3 rounds), cycles | 2.220 billion | 1.971 billion | −11.2% |
+| Nine completing single-threaded Max runs, sum of median cycles | 101.29 billion | 97.57 billion | −3.67% |
+| Same, instructions retired | 501.37 billion | 482.08 billion | −3.85% |
+| `crossroads.png`, completing single-threaded Max run, cycles | 294.2 billion | 281.7 billion | −4.25% |
+| 52 API inputs in Default, instructions retired | 580.6 billion | 579.7 billion | −0.16% |
+| 177 sprites, Max completing its search, same | 3,630.2 billion | 3,501.1 billion | −3.55% |
+| `crossroads.png`, Max completing its search, same | 1,467.9 billion | 1,404.8 billion | −4.30% |
+| `star.png`, same | 251.5 billion | 239.7 billion | −4.69% |
+| `basi4a16.png`, same | 554.2 billion | 535.2 billion | −3.43% |
+
+Peak memory was unchanged on the sprites (median 0 MiB, within ±5) and the
+Default inputs (median 0 MiB); the three long runs moved +21, +11 and −1 MiB,
+within the variation of multithreaded runs.
+
+Short runs alone took 12.7–16.4% off the replayed calls; the stretches took
+the sprites' calls, whose explicit spellings run long, to a third off.
+
+Equivalence: every run matched byte for byte (52 Default, 177 sprite and 3 long
+API runs, and every completing single-threaded run). A build with debug
+assertions, which check each RLE's counts against its tokens, matched on the
+nine completing runs. Replays of 496,769 captured calls gave the same tokens
+and counts for every variant. A new test covers explicit stretches longer than
+255 lengths, kept and fresh spellings, and short runs whose length has no code.
+839 Rust tests passed in release mode, 13 of them private-corpus tests; in
+debug mode all but `tests/threads.rs` passed, which was stopped after 16
+minutes unoptimized (it takes 6.5 minutes in release). Formatting, all-target
+Clippy and the package list passed. `__text` grew from 1,116,624 to 1,117,364
+bytes on the same 16 KiB page, and the shipped executable stays at 1,189,376
+bytes. The final source builds the tested code byte for byte.
+
+Measured and rejected in the same review:
+
+- Writing tokens into a slice sized for every length: 10–12% fewer
+  instructions on the sprites' calls, but 1.5–2.6% more cycles, the slice
+  being filled on every call.
+- Stepping every explicit stretch by its stored count: each lookup then waited
+  for the one before, and `crossroads.png`'s calls, whose stretches are mostly
+  single lengths, lost 2.3 points against short runs alone.
+- Writing stretches inline: the compiler prepared the fill's repeated token at
+  every run that looked up its spellings, filling or not.
+- Spelling tokens only when a pass copies or compares them stays rejected (see
+  [`4ebfefd`](#4ebfefd-3-november-2026)): 61–80% of the captured calls had
+  their tokens copied.
+
+Artifacts: `work/shortest-rle-20261208/`.
 
 ### `9940a90`, 4 December 2026
 
@@ -3703,6 +3791,60 @@ Measured and rejected in the same review:
 Artifacts: `work/efficiency-review-block-plan-store/`.
 
 ## Reviews without a merged change
+
+### Heap leaf gathering, `a3b670c`, 8 December 2026
+
+Batches: retired instructions and cycles from `time -l`. Replays of captured
+heap builds in test builds, eight rotating runs on a host at load 2.3–4.5;
+single-threaded completing Max runs of `036-Clefable-0.png` and
+`114-Tangela-1.png`, five rotating runs (load 3.0–3.3); single-threaded
+Default runs of five inputs, three rotating runs (load 3.2–3.5); two rounds of
+33 stratified Default inputs at the default thread count. Every replay gave
+the baseline's lengths and heap results, and every whole-file run its output.
+
+The first commit of libdeflate
+[pull request 478](https://github.com/ebiggers/libdeflate/pull/478) lists a
+code's used symbols without a branch per symbol: it writes every symbol and
+steps past only the used ones. Columbo's heap builder (`build_variant_heap`
+in `huffman.rs`) gathers its leaves with a branch per symbol, for 19-symbol
+code-length trees and payload trees alike. The capture took every 64th
+code-length build and every 16th payload build: 240,431 and 98,042 from the
+33 Default inputs, and 10,615 and 9,137 from a 150-second Max run of
+`036-Clefable-0.png`.
+
+| Replay, cycles against the baseline | Code-length path only | Plus grouped payload skips |
+| --- | ---: | ---: |
+| Default, code-length trees | −2.18% | −2.04% |
+| Default, payload trees | +0.12% (same code) | −0.76% (2.47% more instructions) |
+| Max `036-Clefable-0.png`, code-length trees | −3.04% | −3.16% |
+| Max `036-Clefable-0.png`, payload trees | −0.17% (same code) | −1.87% (8.63% more instructions) |
+
+Measured and rejected:
+
+- **Gathering code-length leaves without a branch.** The compiler unrolled the
+  19 symbols with a conditional increment each and no bounds checks, and the
+  replayed code-length builds ran 2–3% faster, but whole files barely moved:
+  single-threaded Default −0.80% cycles (four of five inputs lower) and
+  −0.14% instructions (all five lower), completing single-threaded Max −0.04%
+  and −0.12% cycles, and the 33 Default inputs −0.04% instructions over two
+  rounds, whose cycles varied by 10–20% per file between rounds. It added 676
+  bytes of `__text`, leaving 330 of the last `__TEXT` page's 1,006 spare
+  bytes.
+- **Gathering every tree's leaves without a branch.** Sprites' payload
+  alphabets are mostly long unused runs, which the branch predicts well: their
+  replayed payload builds took 14.7% more cycles and 52% more instructions
+  (two runs on a loaded host).
+- **Also skipping unused payload symbols eight at a time**, one branch per
+  group: payload builds replayed 0.8–1.9% faster despite 2.5–8.6% more
+  instructions, but single-threaded Default lost 1.55% cycles (`ss1.png`
+  3.5%) and 0.31% instructions, and the 33 Default inputs 0.24% instructions,
+  for 912 bytes of `__text`.
+
+A build of the grouped variant, which includes the code-length change, with
+debug assertions matched the baseline on the 33 Default inputs without an
+assertion failure, and the library tests passed for both variants.
+
+Artifacts: `work/gather-20261208/`.
 
 ### Max header planning, `b190dfc`, 6 November 2026
 

@@ -352,3 +352,40 @@ fn kept_run_spellings_match_fresh_searches() {
     }
     assert!(dropped, "the searches never reached the entry limit");
 }
+
+#[test]
+fn explicit_stretches_past_their_count_and_short_runs_without_a_code() {
+    // An explicit step counts at most 255 explicit lengths from it on; longer
+    // explicit spellings go on from where that count ends. Code 16 is dearer
+    // than explicit lengths here, and codes 17 and 18 are missing.
+    let mut costs = [0_u8; 19];
+    costs[0] = 1;
+    costs[5] = 1;
+    costs[16] = 7;
+    let mut scratch = ShortestRleScratch::default();
+    for lengths in [
+        vec![5; 300],
+        vec![0; 300],
+        [vec![5; 2], vec![0; 290], vec![5; 1], vec![0; 25]].concat(),
+        [vec![5; 256], vec![0; 2], vec![5; 60]].concat(),
+    ] {
+        let expected = shortest_rle_reference(&lengths, &costs);
+        assert_eq!(expected.as_ref().map(Vec::len), Some(lengths.len()));
+        // Kept and fresh scratch, so stretches survive a table grown longer.
+        for scratch in [&mut scratch, &mut ShortestRleScratch::default()] {
+            let actual = shortest_rle_with_frequencies(&lengths, &costs, scratch);
+            assert_eq!(actual.as_ref().map(|(rle, _)| rle), expected.as_ref());
+            if let Some((rle, frequencies)) = actual {
+                assert_eq!(frequencies, rle_frequencies(&rle));
+            }
+        }
+    }
+    // A run of one or two lengths whose length has no code has no RLE.
+    for lengths in [vec![5, 3, 5], vec![5, 3, 3, 5], vec![3; 3]] {
+        assert_eq!(shortest_rle_reference(&lengths, &costs), None);
+        assert_eq!(
+            shortest_rle_with_frequencies(&lengths, &costs, &mut scratch),
+            None
+        );
+    }
+}

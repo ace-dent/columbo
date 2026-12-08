@@ -35,7 +35,8 @@ const MAX_RUN_SPELLING_ENTRIES: usize = 1 << 17;
 /// and 18. No code crosses a run of equal lengths, since code 16 repeats the
 /// previous length and codes 17 and 18 write zeros, so a run's spelling depends
 /// only on its length and these costs. A token below 16 stands for the run's
-/// own length.
+/// own length, and its `extra` counts the explicit lengths spelled from it on,
+/// itself included, up to 255, so that a walk writes them at once.
 #[derive(Default)]
 struct RunSpellings {
     /// Whether the length is zero, then the costs these spellings are for.
@@ -243,9 +244,22 @@ fn build_run_spellings(
                 );
             }
         }
+        // An explicit step goes on with `inside[left - 1]`, the last pushed,
+        // so it counts one more explicit length than that step if explicit.
+        let stretch = |mut token: RleToken| {
+            if token.symbol < 16 {
+                let after = inside
+                    .last()
+                    .filter(|next| next.symbol < 16)
+                    .map_or(0, |next| next.extra);
+                token.extra = after.saturating_add(1);
+            }
+            token
+        };
+        let (inside_step, first_step) = (stretch(best_inside.1), stretch(best_first.1));
         costs.push(best_inside.0);
-        inside.push(best_inside.1);
-        first.push(best_first.1);
+        inside.push(inside_step);
+        first.push(first_step);
     }
     Some(())
 }
@@ -274,6 +288,13 @@ fn shortest_rle_from_runs(
     Some((output, frequencies))
 }
 
+/// Append `count` copies of `token`, out of line so that a walk which never
+/// fills does not prepare the fill.
+#[inline(never)]
+fn push_stretch(output: &mut Vec<RleToken>, token: RleToken, count: usize) {
+    output.resize(output.len() + count, token);
+}
+
 /// [`shortest_rle_from_runs`] into `output`, which this clears; returns the
 /// RLE's symbol frequencies, or `None`, leaving `output` unspecified.
 pub(super) fn shortest_rle_from_runs_into(
@@ -292,6 +313,23 @@ pub(super) fn shortest_rle_from_runs_into(
     // This search's spellings by length, found once each.
     let mut by_value = [NO_RUN_SPELLINGS; 16];
     for &(value, mut run) in runs {
+        let own = RleToken {
+            symbol: value,
+            extra: 0,
+        };
+        // A run of one or two lengths is too short for a repeat code: it is
+        // spelled explicitly, or not at all when its length has no code, so
+        // it needs no spellings.
+        if (1..3).contains(&run) {
+            if costs[usize::from(value)] == 0 {
+                return None;
+            }
+            for _ in 0..run {
+                output.push(own);
+            }
+            frequencies[usize::from(value)] += run as u32;
+            continue;
+        }
         let known = by_value
             .get(usize::from(value))
             .and_then(|&known| scratch.spellings.get(usize::from(known)))
@@ -310,33 +348,30 @@ pub(super) fn shortest_rle_from_runs_into(
             }
         };
         let mut token = spellings.first[run];
-        if run == 1 && token.symbol < 16 {
-            output.push(RleToken {
-                symbol: value,
-                extra: 0,
-            });
-            frequencies[usize::from(value)] += 1;
-            continue;
-        }
         let mut explicit = 0;
         loop {
-            let count = match token.symbol {
-                0..=15 => 1,
-                16 | 17 => usize::from(token.extra) + 3,
-                18 => usize::from(token.extra) + 11,
-                _ => return None,
-            };
             if token.symbol < 16 {
-                output.push(RleToken {
-                    symbol: value,
-                    extra: 0,
-                });
-                explicit += 1;
+                // A stretch of explicit lengths. A single one steps by a
+                // constant, so the next lookup need not wait for this one.
+                if token.extra <= 1 {
+                    output.push(own);
+                    explicit += 1;
+                    run -= 1;
+                } else {
+                    push_stretch(output, own, usize::from(token.extra));
+                    explicit += u32::from(token.extra);
+                    run -= usize::from(token.extra);
+                }
             } else {
+                let count = match token.symbol {
+                    16 | 17 => usize::from(token.extra) + 3,
+                    18 => usize::from(token.extra) + 11,
+                    _ => return None,
+                };
                 output.push(token);
                 repeats[usize::from(token.symbol - 16)] += 1;
+                run -= count;
             }
-            run -= count;
             if run == 0 {
                 break;
             }
