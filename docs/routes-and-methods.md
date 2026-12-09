@@ -1086,7 +1086,9 @@ What happens to one stream:
 10. **Check and rebuild the wrapper.** Some wrapper checks wait until the
     stream's search has finished. A damaged zlib stream, PNG image stream, or
     ZIP Deflate member declaring more than 4 decoded bytes therefore fails only
-    after a full search of that stream ([Verification](#verification)). An
+    after a full search of that stream ([Verification](#verification)). A PNG
+    metadata stream is checked before its search, and a damaged one is
+    returned unchanged without a search. An
     auto-detected raw stream must also consume the whole input: trailing bytes
     are rejected only after the search, while `--raw` accepts them and keeps
     them unless `--strip` is set
@@ -7536,7 +7538,8 @@ stream, then rebuilds the file chunk by chunk.
   are rejected;
 - IHDR first and well formed, IEND empty, consecutive IDAT chunks, and PLTE
   before the image data of an indexed image;
-- the contents, placement and count of known ancillary chunks;
+- one tRNS before the image data, valid for the color type (or the RGBA shape
+  repaired below);
 - for APNG: one acTL before IDAT announcing 1–16,384 frames; fcTL and fdAT
   sequence numbers consecutive from 0; every frame rectangle inside the image;
   an fcTL before IDAT, if there is one, covering the whole image, since IDAT is
@@ -7546,8 +7549,14 @@ stream, then rebuilds the file chunk by chunk.
 - the IDAT zlib header: CM 8, CINFO at most 7 and a valid FCHECK; a preset
   dictionary is unsupported.
 
-Chunks that `--strip` removes are checked only for length, type and CRC, since
-`--strip` is not a repair mode. The parser also caps a file at 65,536 chunks (an
+Other ancillary chunks, tEXt, sPLT and the color chunks among them, are checked
+only for length, type and CRC, whatever their contents, position or count.
+Columbo copies them unchanged, or removes them with `--strip`, and only reads
+the zlib stream inside zTXt, compressed iTXt and iCCP
+([Compressed metadata](#png-and-apng)), so their contents never affect the
+output; decoders skip a malformed one. Signature chunks and unknown
+unsafe-to-copy chunks are recognized by type wherever they appear (below).
+The parser also caps a file at 65,536 chunks (an
 empty chunk is 12 bytes but costs several model records), 16,384 frames (an
 empty frame uses almost no decoded budget) and 4,096 retained compressed
 metadata streams (their decoding runs even after the deadline). Bytes after IEND
@@ -7621,13 +7630,18 @@ each decode or comparison. Max finishes it even after the deadline, so that Max
 keeps every saving Default finds; Default stops at the deadline.
 
 **Compressed metadata.** zTXt, compressed iTXt and iCCP chunk bodies hold zlib
-streams that Columbo parses leniently: data that only resembles zlib (shorter
+streams that Columbo parses leniently. Data that only resembles zlib (shorter
 than 6 bytes, an invalid header, a preset dictionary, data after the Adler-32,
-or a distance beyond the advertised window) is returned unchanged. Invalid
-Deflate data or a wrong Adler-32 inside a valid header is still an error. In
-relaxed mode, a re-encoded body replaces the source body only if it is smaller,
-or the same size with fewer meaningful bits or a rebuilt zlib header; strict
-mode always uses it.
+or a distance beyond the advertised window) is returned unchanged, and so is a
+damaged stream: invalid or truncated Deflate data, or a missing or wrong
+Adler-32. Decoders such as libpng skip such a chunk, and the image is still
+optimized. Each stream is parsed and checked before its search, so a damaged
+stream or a lookalike is never searched and has no verbose report, and it is
+charged to the file's decoded-size budget only the bytes its parse decoded.
+Limits still fail the file, and so does any error once the search has started.
+In relaxed mode, a re-encoded body replaces the source body
+only if it is smaller, or the same size with fewer meaningful bits or a rebuilt
+zlib header; strict mode always uses it.
 
 The schedule depends on the mode. Default probes small streams briefly before
 the images, so a small profile or comment gets its saving without using up the
@@ -7671,8 +7685,8 @@ Credentials, and `dSIG`) authenticate the original bytes, which Columbo cannot
 re-sign, and an unknown ancillary chunk marked unsafe to copy (bit 5 of its
 fourth type byte clear) may depend on the exact critical chunks. Without
 `--strip`, Columbo returns the source PNG byte for byte, with zero bit metrics,
-right after the chunk parse: CRCs, chunk order and known chunk contents are
-checked and the IDAT zlib header is read, but nothing is decompressed. The
+right after the chunk parse: the checks under Parsing have run and the IDAT
+zlib header is read, but nothing is decompressed. The
 unchanged source keeps a repairable RGBA `tRNS`, while other invalid `tRNS`
 shapes still fail the parse. `Optimization::blocking_metadata` names the first
 such chunk, and the CLI highlights the file as described under
@@ -8054,7 +8068,10 @@ PNG.
 3. Require the Adler-32 after the stream. The source's largest match distance
    must fit the advertised window, 2^(CINFO + 8) bytes, and the Adler-32 must
    match the parse; these checks run after the search
-   ([Verification](#verification)).
+   ([Verification](#verification)). PNG metadata's lenient mode parses the
+   stream and runs them before step 2 instead, and returns a stream that fails
+   them, or whose Deflate data is invalid, unchanged without a search
+   ([PNG and APNG](#png-and-apng)).
 4. Keep the source header, whole, if the raw stream is byte for byte
    unchanged. Otherwise build a new one. CINFO is chosen for the smallest
    window, at least 256 bytes, that covers the output's largest distance:

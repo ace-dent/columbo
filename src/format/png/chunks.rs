@@ -48,6 +48,7 @@ struct ParseState {
     interlace_method: u8,
     saw_plte: bool,
     palette_entries: u32,
+    saw_trns: bool,
     saw_idat: bool,
     saw_iend: bool,
     after_idat_run: bool,
@@ -59,28 +60,12 @@ struct ParseState {
     frame_open: bool,
     frame_has_data: bool,
     current_fdat_decoded_size: Option<u64>,
-
-    saw_chrm: bool,
-    saw_gama: bool,
-    saw_iccp: bool,
-    saw_sbit: bool,
-    saw_srgb: bool,
-    saw_cicp: bool,
-    saw_mdcv: bool,
-    saw_clli: bool,
-    saw_trns: bool,
-    saw_bkgd: bool,
-    saw_hist: bool,
-    saw_phys: bool,
-    saw_scal: bool,
-    saw_exif: bool,
-    saw_time: bool,
-    saw_cabx: bool,
 }
 
-/// Validate chunk structure, CRCs, ordering and known chunk contents, and
-/// collect the IDAT and fdAT image streams. The zlib and Deflate layers
-/// validate compressed data during optimization.
+/// Validate chunk structure and CRCs, and the contents and order of the chunks
+/// that describe or carry the image (IHDR, PLTE, tRNS, IDAT, the APNG chunks
+/// and IEND), and collect the IDAT and fdAT image streams. The zlib and Deflate
+/// layers validate compressed data during optimization.
 pub(super) fn parse(input: &[u8], strip_metadata: bool) -> Result<ParsedPng<'_>> {
     if !input.starts_with(SIGNATURE) {
         return Err(Error::new("invalid PNG signature"));
@@ -142,13 +127,11 @@ pub(super) fn parse(input: &[u8], strip_metadata: bool) -> Result<ParsedPng<'_>>
         }
 
         validate_palette(kind, data, &mut state)?;
-        // Chunks that --strip removes cannot affect the output, so only their
-        // length, type and CRC are checked: --strip is not a PNG repair mode.
-        let discard_on_output = if strip_chunk {
-            false
-        } else {
-            validate_ancillary(kind, data, &mut state)?
-        };
+        // Columbo copies other ancillary chunks unchanged or removes them
+        // without reading them, so only their length, type and CRC are
+        // checked, as decoders skip a malformed one. tRNS sets the pixels'
+        // transparency, so it is validated.
+        let discard_on_output = kind == *b"tRNS" && validate_transparency(data, &mut state)?;
         has_vestigial_rgba_trns |= discard_on_output;
         // Apple's iDOT holds offsets into the source IDAT layout for parallel
         // decoding; rewriting invalidates them, and decoders do not need it.
@@ -384,276 +367,30 @@ fn validate_palette(kind: [u8; 4], data: &[u8], state: &mut ParseState) -> Resul
     Ok(())
 }
 
-/// Validate ancillary chunk contents and placement, and return whether a
-/// known-invalid chunk must be dropped from every output.
+/// Validate tRNS, and return whether it must be dropped from every output.
 ///
 /// Some exporters convert an indexed image to RGBA (color type 6) but keep the
 /// palette's tRNS, which PNG forbids there. Only that pattern is accepted, and
 /// its tRNS is always dropped.
-fn validate_ancillary(kind: [u8; 4], data: &[u8], state: &mut ParseState) -> Result<bool> {
+fn validate_transparency(data: &[u8], state: &mut ParseState) -> Result<bool> {
     let mut discard_on_output = false;
-    macro_rules! once_before_image {
-        ($kind:literal, $seen:ident, $length:expr) => {
-            if kind == *$kind {
-                if state.$seen || state.saw_plte || state.saw_idat || data.len() != $length {
-                    return Err(invalid_chunk(kind));
-                }
-                state.$seen = true;
-            }
-        };
+    let valid_for_color_type = match state.color_type {
+        0 => data.len() == 2,
+        2 => data.len() == 6,
+        3 => state.saw_plte && data.len() <= state.palette_entries as usize,
+        6 => {
+            let vestigial_palette_alpha =
+                state.saw_plte && !data.is_empty() && data.len() <= state.palette_entries as usize;
+            discard_on_output = vestigial_palette_alpha;
+            vestigial_palette_alpha
+        }
+        _ => false,
+    };
+    if state.saw_trns || state.saw_idat || !valid_for_color_type {
+        return Err(invalid_chunk(*b"tRNS"));
     }
-
-    once_before_image!(b"cHRM", saw_chrm, 32);
-    once_before_image!(b"gAMA", saw_gama, 4);
-    once_before_image!(b"cICP", saw_cicp, 4);
-    once_before_image!(b"mDCV", saw_mdcv, 24);
-    once_before_image!(b"cLLI", saw_clli, 8);
-
-    if kind == *b"iCCP" {
-        let name_end = find_nul(data, 0);
-        if state.saw_iccp
-            || state.saw_plte
-            || state.saw_idat
-            || name_end.is_none()
-            || name_end == Some(0)
-            || name_end.is_some_and(|end| end > 79)
-            || name_end.map_or(true, |end| end + 2 > data.len() || data[end + 1] != 0)
-        {
-            return Err(invalid_chunk(kind));
-        }
-        state.saw_iccp = true;
-    }
-
-    if kind == *b"sBIT" {
-        let expected = match state.color_type {
-            0 => 1,
-            2 | 3 => 3,
-            4 => 2,
-            _ => 4,
-        };
-        if state.saw_sbit || state.saw_plte || state.saw_idat || data.len() != expected {
-            return Err(invalid_chunk(kind));
-        }
-        state.saw_sbit = true;
-    }
-    if kind == *b"sRGB" {
-        if state.saw_srgb || state.saw_plte || state.saw_idat || data.len() != 1 || data[0] > 3 {
-            return Err(invalid_chunk(kind));
-        }
-        state.saw_srgb = true;
-    }
-    if kind == *b"tRNS" {
-        let valid_for_color_type = match state.color_type {
-            0 => data.len() == 2,
-            2 => data.len() == 6,
-            3 => state.saw_plte && data.len() <= state.palette_entries as usize,
-            6 => {
-                let vestigial_palette_alpha = state.saw_plte
-                    && !data.is_empty()
-                    && data.len() <= state.palette_entries as usize;
-                discard_on_output = vestigial_palette_alpha;
-                vestigial_palette_alpha
-            }
-            _ => false,
-        };
-        if state.saw_trns || state.saw_idat || !valid_for_color_type {
-            return Err(invalid_chunk(kind));
-        }
-        state.saw_trns = true;
-    }
-    if kind == *b"bKGD" {
-        let expected = match state.color_type {
-            0 | 4 => 2,
-            3 => 1,
-            _ => 6,
-        };
-        if state.saw_bkgd
-            || state.saw_idat
-            || (state.color_type == 3 && !state.saw_plte)
-            || data.len() != expected
-        {
-            return Err(invalid_chunk(kind));
-        }
-        state.saw_bkgd = true;
-    }
-    if kind == *b"hIST" {
-        if state.saw_hist
-            || state.saw_idat
-            || !state.saw_plte
-            || data.len() != state.palette_entries as usize * 2
-        {
-            return Err(invalid_chunk(kind));
-        }
-        state.saw_hist = true;
-    }
-    if kind == *b"pHYs" {
-        if state.saw_phys || state.saw_idat || data.len() != 9 || data[8] > 1 {
-            return Err(invalid_chunk(kind));
-        }
-        state.saw_phys = true;
-    }
-    if kind == *b"sCAL" {
-        let separator = find_nul(data, 1);
-        if state.saw_scal
-            || state.saw_idat
-            || data.len() < 4
-            || !matches!(data[0], 1 | 2)
-            || separator.is_none()
-            || separator.is_some_and(|offset| {
-                offset == 1
-                    || offset + 1 == data.len()
-                    || !valid_positive_png_float(&data[1..offset])
-                    || !valid_positive_png_float(&data[offset + 1..])
-            })
-        {
-            return Err(invalid_chunk(kind));
-        }
-        state.saw_scal = true;
-    }
-    if kind == *b"eXIf" {
-        if state.saw_exif || state.saw_idat {
-            return Err(invalid_chunk(kind));
-        }
-        state.saw_exif = true;
-    }
-    if kind == *b"tIME" {
-        let year = if data.len() == 7 {
-            u16::from_be_bytes(data[..2].try_into().unwrap())
-        } else {
-            0
-        };
-        if state.saw_time
-            || data.len() != 7
-            || year == 0
-            || data[2] == 0
-            || data[2] > 12
-            || data[3] == 0
-            || data[3] > 31
-            || data[4] > 23
-            || data[5] > 59
-            || data[6] > 60
-        {
-            return Err(invalid_chunk(kind));
-        }
-        state.saw_time = true;
-    }
-    if kind == *b"caBX" {
-        // caBX holds Content Credentials (C2PA). Only one is allowed, and it
-        // must precede IDAT.
-        if state.saw_cabx || state.saw_idat {
-            return Err(invalid_chunk(kind));
-        }
-        state.saw_cabx = true;
-    }
-    validate_compressed_metadata(kind, data)?;
-
-    if kind == *b"sPLT" {
-        if state.saw_idat || data.len() < 3 {
-            return Err(invalid_chunk(kind));
-        }
-        let name_end = find_nul(data, 0);
-        if name_end.is_none()
-            || name_end == Some(0)
-            || name_end.map_or(true, |end| {
-                end + 2 > data.len() || !matches!(data[end + 1], 8 | 16)
-            })
-        {
-            return Err(invalid_chunk(kind));
-        }
-        let name_end = name_end.unwrap();
-        let entry_size = if data[name_end + 1] == 8 { 6 } else { 10 };
-        if (data.len() - name_end - 2) % entry_size != 0 {
-            return Err(invalid_chunk(kind));
-        }
-    }
+    state.saw_trns = true;
     Ok(discard_on_output)
-}
-
-/// Whether a PNG floating-point string (as in `sCAL`) is greater than zero.
-/// Checks the sign and a nonzero mantissa digit rather than converting to
-/// `f64`, which would reject valid extreme exponents.
-fn valid_positive_png_float(value: &[u8]) -> bool {
-    if value.is_empty() {
-        return false;
-    }
-
-    let mut index = 0;
-    match value[0] {
-        b'+' => index += 1,
-        b'-' => return false,
-        _ => {}
-    }
-
-    let mut integer_digits = 0;
-    let mut nonzero_mantissa = false;
-    while index < value.len() && value[index].is_ascii_digit() {
-        nonzero_mantissa |= value[index] != b'0';
-        integer_digits += 1;
-        index += 1;
-    }
-
-    let mut fraction_digits = 0;
-    if value.get(index) == Some(&b'.') {
-        index += 1;
-        while index < value.len() && value[index].is_ascii_digit() {
-            nonzero_mantissa |= value[index] != b'0';
-            fraction_digits += 1;
-            index += 1;
-        }
-    }
-    if integer_digits == 0 && fraction_digits == 0 {
-        return false;
-    }
-
-    if matches!(value.get(index).copied(), Some(b'e' | b'E')) {
-        index += 1;
-        if matches!(value.get(index).copied(), Some(b'+' | b'-')) {
-            index += 1;
-        }
-        let exponent_start = index;
-        while index < value.len() && value[index].is_ascii_digit() {
-            index += 1;
-        }
-        if index == exponent_start {
-            return false;
-        }
-    }
-
-    index == value.len() && nonzero_mantissa
-}
-
-fn validate_compressed_metadata(kind: [u8; 4], data: &[u8]) -> Result<()> {
-    if kind == *b"zTXt" {
-        let keyword_end = find_nul(data, 0);
-        if keyword_end.is_none()
-            || keyword_end == Some(0)
-            || keyword_end.is_some_and(|end| end > 79)
-            || keyword_end.map_or(true, |end| end + 2 > data.len() || data[end + 1] != 0)
-        {
-            return Err(invalid_chunk(kind));
-        }
-    }
-    if kind == *b"iTXt" {
-        let keyword_end = find_nul(data, 0);
-        let Some(keyword_end) = keyword_end else {
-            return Err(invalid_chunk(kind));
-        };
-        if keyword_end == 0
-            || keyword_end > 79
-            || keyword_end + 3 > data.len()
-            || data[keyword_end + 1] > 1
-            || (data[keyword_end + 1] == 1 && data[keyword_end + 2] != 0)
-        {
-            return Err(invalid_chunk(kind));
-        }
-        let Some(language_end) = find_nul(data, keyword_end + 3) else {
-            return Err(invalid_chunk(kind));
-        };
-        if find_nul(data, language_end + 1).is_none() {
-            return Err(invalid_chunk(kind));
-        }
-    }
-    Ok(())
 }
 
 fn validate_animation_control(kind: [u8; 4], data: &[u8], state: &mut ParseState) -> Result<()> {

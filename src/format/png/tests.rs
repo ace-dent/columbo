@@ -813,6 +813,7 @@ fn parallel_max_selection_is_byte_first_then_bit_first() {
         }),
         timed_out,
         removed_data_bytes: 0,
+        lenient_decoded_bytes: 0,
     };
 
     let selected = best_zlib_optimization(stream(10, 100, false), stream(10, 99, true));
@@ -1400,7 +1401,7 @@ fn vestigial_rgba_trns_is_preserved_with_rewrite_sensitive_metadata() {
 }
 
 #[test]
-fn invalid_cabx_is_removed_only_in_strip_mode() {
+fn misplaced_cabx_blocks_rewrites_unless_stripped() {
     for layout in 0..3 {
         let zlib = black_scanline_zlib();
         let mut input = SIGNATURE.to_vec();
@@ -1421,9 +1422,20 @@ fn invalid_cabx_is_removed_only_in_strip_mode() {
         }
         input.extend(chunk(*b"IEND", &[]));
 
-        let error = optimize(&input, &Options::default()).unwrap_err();
-        assert_eq!(error.message(), "invalid PNG caBX");
-        assert!(deflate_stream_count(&input, false).is_err());
+        // A duplicate or late caBX is copied unchecked, so it blocks a
+        // rewrite like any caBX; one between IDAT chunks breaks the image data.
+        if layout == 2 {
+            let error = optimize(&input, &Options::default()).unwrap_err();
+            assert_eq!(error.message(), "non-consecutive IDAT chunk");
+            assert!(deflate_stream_count(&input, false).is_err());
+        } else {
+            let preserved = optimize(&input, &Options::default()).unwrap();
+            assert_eq!(preserved.data, input);
+            assert_eq!(
+                preserved.blocking_metadata(),
+                Some(BlockingMetadata::PngChunk(*b"caBX"))
+            );
+        }
 
         let options = Options {
             strip_metadata: true,
@@ -1437,15 +1449,49 @@ fn invalid_cabx_is_removed_only_in_strip_mode() {
 }
 
 #[test]
-fn malformed_supported_metadata_is_removed_only_in_strip_mode() {
+fn malformed_metadata_is_copied_unless_stripped() {
+    let mut splt = [b'n'; 100].to_vec();
+    splt.extend_from_slice(&[0, 8, 1, 2, 3, 4, 5, 6]);
+    let malformed = [
+        chunk(*b"sCAL", b"\x01width\0"),
+        chunk(*b"gAMA", &[0, 0, 0xb1]),
+        chunk(*b"gAMA", &[0, 0, 0xb1, 0x8f]),
+        chunk(*b"sRGB", &[9]),
+        chunk(*b"tIME", &[0; 7]),
+        chunk(*b"tEXt", b"no separator"),
+        chunk(*b"iTXt", b"Title\0\x02\0"),
+        chunk(*b"sPLT", &splt),
+    ];
+    // A zTXt keyword longer than 79 bytes still gets its stream optimized.
+    let keyword = [b'k'; 80];
+    let mut ztxt = keyword.to_vec();
+    ztxt.extend_from_slice(b"\0\0");
+    ztxt.extend_from_slice(&stored_zlib(b"text"));
     let mut input = SIGNATURE.to_vec();
     input.extend(chunk(*b"IHDR", &ihdr()));
-    input.extend(chunk(*b"sCAL", b"\x01width\0"));
     input.extend(chunk(*b"IDAT", &black_scanline_zlib()));
+    for extra in &malformed {
+        input.extend(extra);
+    }
+    input.extend(chunk(*b"zTXt", &ztxt));
     input.extend(chunk(*b"IEND", &[]));
 
-    let error = optimize(&input, &Options::default()).unwrap_err();
-    assert_eq!(error.message(), "invalid PNG sCAL");
+    let kept = optimize(&input, &Options::default()).unwrap();
+    let parsed = parse(&kept.data, false).unwrap();
+    let copied: Vec<_> = parsed.chunks[2..2 + malformed.len()]
+        .iter()
+        .map(|chunk| chunk.encoded)
+        .collect();
+    assert_eq!(
+        copied,
+        malformed.iter().map(Vec::as_slice).collect::<Vec<_>>()
+    );
+    let text = &parsed.chunks[2 + malformed.len()];
+    assert_eq!(text.kind, *b"zTXt");
+    assert_eq!(text.data[..82], ztxt[..82]);
+    assert!(text.data.len() < ztxt.len());
+    let (_, info) = crate::deflate::inspect_raw_prefix(&text.data[84..], 4).unwrap();
+    assert_eq!(info.size, 4);
 
     let stripped = optimize(
         &input,
@@ -1456,7 +1502,7 @@ fn malformed_supported_metadata_is_removed_only_in_strip_mode() {
     )
     .unwrap();
     let parsed = parse(&stripped.data, false).unwrap();
-    assert!(!parsed.chunks.iter().any(|chunk| chunk.kind == *b"sCAL"));
+    assert_eq!(parsed.chunks.len(), 3);
 }
 
 #[test]
@@ -1877,6 +1923,68 @@ fn retained_lenient_metadata_still_consumes_decode_budget() {
         error.message(),
         "decoded PNG data exceeds configured safety limit"
     );
+}
+
+#[test]
+fn damaged_metadata_charges_only_what_it_decoded() {
+    let mut wrong_adler = stored_zlib(b"hello");
+    *wrong_adler.last_mut().unwrap() ^= 1;
+    // (input, bytes decoded before it was found damaged)
+    let cases: [(&[u8], u64); 4] = [
+        // A final block of the reserved type 3.
+        (&[0x78, 0x01, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00], 0),
+        // A fixed Huffman block of "abcdefgh", cut after the seventh literal.
+        (
+            &[0x78, 0x01, 0x4b, 0x4c, 0x4a, 0x4e, 0x49, 0x4d, 0x4b, 0xcf],
+            7,
+        ),
+        (&wrong_adler, 5),
+        // Data that only resembles zlib is never decoded.
+        (&[0x78, 0x02, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00], 0),
+    ];
+    let options = Options::default();
+    for (input, decoded) in cases {
+        let mut budget = DecodeBudget {
+            remaining: 100,
+            deadline: SearchDeadline::new(&options),
+        };
+        let kept =
+            optimize_png_zlib(input, &options, true, DefaultFloor::Shared, &mut budget).unwrap();
+        assert_eq!(kept.data, input);
+        assert!(kept.info.is_none());
+        assert_eq!(budget.remaining, 100 - decoded);
+    }
+}
+
+#[test]
+fn damaged_metadata_streams_are_kept_while_the_image_is_optimized() {
+    let mut wrong_adler = stored_zlib(b"profile");
+    *wrong_adler.last_mut().unwrap() ^= 1;
+    let mut iccp = b"profile\0\0".to_vec();
+    iccp.extend_from_slice(&wrong_adler);
+    let damaged = [
+        chunk(*b"iCCP", &iccp),
+        chunk(*b"zTXt", b"Comment\0\0\x78\x01\x07\0\0\0\0\0"),
+    ];
+    let input = image_png(&black_scanline_zlib(), &damaged);
+
+    // The budget covers the 2-byte image and the 7 bytes the wrong-Adler
+    // stream decodes; the damaged zTXt decodes nothing.
+    for (exhaustive, strict) in [(false, true), (false, false), (true, true), (true, false)] {
+        let options = Options {
+            exhaustive,
+            strict,
+            max_decoded_bytes: 9,
+            timeout: Duration::from_secs(1),
+            ..Options::default()
+        };
+        let result = optimize(&input, &options).unwrap();
+        assert!(result.bits_saved > 0);
+        let parsed = parse(&result.data, false).unwrap();
+        for (kept, source) in parsed.chunks[1..3].iter().zip(&damaged) {
+            assert_eq!(kept.encoded, source.as_slice());
+        }
+    }
 }
 
 fn image_png(idat: &[u8], before_idat: &[Vec<u8>]) -> Vec<u8> {

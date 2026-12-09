@@ -817,9 +817,7 @@ fn optimize_cached_compressed_parent(
 fn supported_compressed_metadata(chunk: &Chunk<'_>) -> bool {
     compressed_zlib_offset(chunk.kind, chunk.data)
         .and_then(|offset| chunk.data.get(offset..))
-        .is_some_and(|zlib| {
-            zlib.len() >= 6 && zlib::has_rfc1950_header(zlib) && zlib[1] & 0x20 == 0
-        })
+        .is_some_and(zlib::is_supported_stream)
 }
 
 fn metadata_stream_ids(parsed: &ParsedPng<'_>) -> Result<Vec<Option<usize>>> {
@@ -2045,14 +2043,16 @@ fn optimize_png_zlib_with_options(
         default_floor,
         grace,
     )?;
-    if let Some(info) = &result.info {
-        if info.size > budget.remaining {
-            return Err(Error::resource_limit(
-                "decoded PNG data exceeds configured safety limit",
-            ));
-        }
-        budget.remaining -= info.size;
+    let decoded_size = result
+        .info
+        .as_ref()
+        .map_or(result.lenient_decoded_bytes, |info| info.size);
+    if decoded_size > budget.remaining {
+        return Err(Error::resource_limit(
+            "decoded PNG data exceeds configured safety limit",
+        ));
     }
+    budget.remaining -= decoded_size;
     Ok(result)
 }
 
@@ -2079,11 +2079,13 @@ fn optimize_compressed_body(
         .ok_or_else(|| Error::new("PNG compressed metadata too large"))?;
     let source_header = data.get(zlib_offset..).and_then(|zlib| zlib.get(..2));
     let header_improved = optimized.data.get(..2) != source_header;
-    if !options.strict
-        && (body_len > data.len()
-            || (body_len == data.len()
-                && output_deflate_bits >= source_deflate_bits
-                && !header_improved))
+    // A stream returned unchanged without information was not optimized.
+    if optimized.info.is_none()
+        || (!options.strict
+            && (body_len > data.len()
+                || (body_len == data.len()
+                    && output_deflate_bits >= source_deflate_bits
+                    && !header_improved)))
     {
         return Ok(Some(CompressedBodyOptimization {
             replacement: None,

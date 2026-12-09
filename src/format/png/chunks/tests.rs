@@ -142,68 +142,35 @@ fn image_decoded_size_matches_scanline_and_adam7_geometry() {
 }
 
 #[test]
-fn validates_scal_floats_without_imposing_a_machine_numeric_range() {
-    let valid: &[&[u8]] = &[
-        b"1",
-        b"+1.",
-        b".5",
-        b"0.0001",
-        b"5e-324",
-        b"1E+999999999999999999999999999999999999999",
+fn copies_malformed_ancillary_chunks_without_reading_them() {
+    // Malformed, duplicate and misplaced chunks that Columbo copies unchanged
+    // or strips are checked only for length, type and CRC.
+    let mut input = SIGNATURE.to_vec();
+    input.extend(chunk(*b"IHDR", &ihdr()));
+    let malformed = [
+        chunk(*b"sCAL", &[1, b'0', 0, b'-', b'1']),
+        chunk(*b"sCAL", &[3]),
+        chunk(*b"cHRM", &[]),
+        chunk(*b"iCCP", &[0; 3]),
+        chunk(*b"zTXt", b"\0\x07"),
+        chunk(*b"iTXt", b"x"),
+        chunk(*b"sPLT", b"\0"),
+        chunk(*b"hIST", &[1]),
+        chunk(*b"bKGD", &[]),
     ];
-    for value in valid {
-        assert!(valid_positive_png_float(value), "{value:?}");
+    for extra in &malformed {
+        input.extend(extra);
     }
+    input.extend(chunk(*b"IDAT", &black_scanline_zlib()));
+    input.extend(chunk(*b"eXIf", &[]));
+    input.extend(chunk(*b"pHYs", &[0; 9]));
+    input.extend(chunk(*b"IEND", &[]));
 
-    let invalid: &[&[u8]] = &[
-        b"",
-        b"0",
-        b"+0.0e999",
-        b"-1",
-        b".",
-        b"+.",
-        b"1e",
-        b"1e+",
-        b"1 0",
-        b"1_0",
-        b"NaN",
-        b"inf",
-    ];
-    for value in invalid {
-        assert!(!valid_positive_png_float(value), "{value:?}");
+    for strip_metadata in [false, true] {
+        let parsed = parse(&input, strip_metadata).unwrap();
+        assert_eq!(parsed.chunks.len(), malformed.len() + 5);
+        assert!(!parsed.has_vestigial_rgba_trns);
     }
-}
-
-#[test]
-fn rejects_malformed_duplicate_and_misordered_scal_chunks() {
-    let valid = [1, b'+', b'1', b'.', b'0', b'e', b'-', b'9', 0, b'.', b'5'];
-    let mut state = ParseState::default();
-    validate_ancillary(*b"sCAL", &valid, &mut state).unwrap();
-
-    let duplicate = validate_ancillary(*b"sCAL", &valid, &mut state).unwrap_err();
-    assert_eq!(duplicate.message(), "invalid PNG sCAL");
-
-    let invalid: &[&[u8]] = &[
-        &[0, b'1', 0, b'1'],
-        &[3, b'1', 0, b'1'],
-        &[1, b'1'],
-        &[1, 0, b'1'],
-        &[1, b'1', 0],
-        &[1, b'1', 0, b'1', 0],
-        &[1, b'0', 0, b'1'],
-        &[1, b'1', 0, b'-', b'1'],
-    ];
-    for data in invalid {
-        let error = validate_ancillary(*b"sCAL", data, &mut ParseState::default()).unwrap_err();
-        assert_eq!(error.message(), "invalid PNG sCAL", "{data:?}");
-    }
-
-    let mut after_idat = ParseState {
-        saw_idat: true,
-        ..ParseState::default()
-    };
-    let misordered = validate_ancillary(*b"sCAL", &valid, &mut after_idat).unwrap_err();
-    assert_eq!(misordered.message(), "invalid PNG sCAL");
 }
 
 #[test]

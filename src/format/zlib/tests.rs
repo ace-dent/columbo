@@ -206,9 +206,63 @@ fn lenient_metadata_preserves_zlib_lookalikes_with_trailing_data() {
     )
     .unwrap();
     assert_eq!(result.data, input);
-    let info = result.info.unwrap();
-    assert_eq!(info.size, 0);
-    assert_eq!(info.deflate_bits, info.source_deflate_bits);
+    // It is returned before any search, with no stream information.
+    assert!(result.info.is_none());
+    assert_eq!(result.lenient_decoded_bytes, 0);
+}
+
+#[test]
+fn lenient_metadata_returns_damaged_streams_unchanged() {
+    // One final stored block holding "hello".
+    let mut stored = vec![0x78, 0x01, 0x01, 0x05, 0x00, 0xfa, 0xff];
+    stored.extend_from_slice(b"hello");
+    let mut wrong_adler = stored.clone();
+    wrong_adler.extend_from_slice(&crate::checksum::adler32_update(1, b"hello").to_be_bytes());
+    *wrong_adler.last_mut().unwrap() ^= 1;
+    let reserved_block_type = vec![0x78, 0x01, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00];
+    let truncated_stored = stored[..stored.len() - 2].to_vec();
+    // A fixed Huffman block of the eight literals "abcdefgh", cut after the
+    // seventh.
+    let truncated_fixed = vec![0x78, 0x01, 0x4b, 0x4c, 0x4a, 0x4e, 0x49, 0x4d, 0x4b, 0xcf];
+
+    // (input, bytes decoded before it was found damaged, error without
+    // leniency)
+    let cases = [
+        (&reserved_block_type, 0, "invalid Deflate block type"),
+        (&truncated_stored, 0, "truncated Deflate stream"),
+        (&truncated_fixed, 7, "truncated Deflate stream"),
+        (&stored, 5, "missing zlib Adler-32"),
+        (&wrong_adler, 5, "zlib Adler-32 mismatch"),
+    ];
+    for (input, decoded, message) in cases {
+        let run = |lenient_header| {
+            optimize_embedded(
+                input,
+                &Options::default(),
+                1024,
+                lenient_header,
+                DefaultFloor::Shared,
+                Duration::ZERO,
+            )
+        };
+        let result = run(true).unwrap();
+        assert_eq!(&result.data, input);
+        assert!(result.info.is_none());
+        assert_eq!(result.lenient_decoded_bytes, decoded, "{message}");
+        assert_eq!(run(false).unwrap_err().message(), message);
+    }
+
+    // Limits still fail a lenient stream.
+    let error = optimize_embedded(
+        &wrong_adler,
+        &Options::default(),
+        1,
+        true,
+        DefaultFloor::Shared,
+        Duration::ZERO,
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), crate::ErrorKind::ResourceLimit);
 }
 
 #[test]

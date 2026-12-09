@@ -44,7 +44,8 @@ pub(crate) use optimize::{
     SplitRefinementKeys, TerminalSearchMemo,
 };
 pub(crate) use parse::{
-    decoded_bytes_for_comparison, decoded_bytes_for_storage, raw_stream_decodes_to,
+    decoded_bytes_for_comparison, decoded_bytes_for_storage, parse_stream_reaching,
+    raw_stream_decodes_to,
 };
 pub(crate) use settled::{
     current_settled_streams, default_fixed_point_runs_beside, with_default_fixed_point_beside,

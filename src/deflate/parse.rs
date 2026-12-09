@@ -213,12 +213,30 @@ pub(crate) fn parse_stream_sharing(
     })
 }
 
+/// [`parse_stream`], or on failure its error and the number of bytes the
+/// stream decoded before it.
+pub(crate) fn parse_stream_reaching(
+    input: &[u8],
+    decoded_limit: u64,
+) -> std::result::Result<ParsedStream, (Error, u64)> {
+    parse_reaching(input, decoded_limit, ModelLimits::STREAM)
+}
+
 fn parse_stream_with_model_limits(
     input: &[u8],
     decoded_limit: u64,
     model_limits: ModelLimits,
 ) -> Result<ParsedStream> {
-    parse_stream_with_padding(input, decoded_limit, model_limits, &[], |_, _| Ok(()))
+    parse_reaching(input, decoded_limit, model_limits).map_err(|(error, _)| error)
+}
+
+fn parse_reaching(
+    input: &[u8],
+    decoded_limit: u64,
+    model_limits: ModelLimits,
+) -> std::result::Result<ParsedStream, (Error, u64)> {
+    let mut parser = Parser::new(input, decoded_limit, model_limits, &[]);
+    parse_blocks(&mut parser, |_, _| Ok(())).map_err(|error| (error, parser.decoded_position))
 }
 
 /// Parse and validate every block, calling `padding(start, end)` for each bit
@@ -228,25 +246,16 @@ fn parse_stream_with_padding<'a>(
     decoded_limit: u64,
     model_limits: ModelLimits,
     expected_plans: &'a [PlannedBlock],
+    padding: impl FnMut(u64, u64) -> Result<()>,
+) -> Result<ParsedStream> {
+    let mut parser = Parser::new(input, decoded_limit, model_limits, expected_plans);
+    parse_blocks(&mut parser, padding)
+}
+
+fn parse_blocks(
+    parser: &mut Parser<'_>,
     mut padding: impl FnMut(u64, u64) -> Result<()>,
 ) -> Result<ParsedStream> {
-    let mut parser = Parser {
-        reader: BitReader::new(input),
-        expected_plans,
-        expected_index: 0,
-        expected_start: 0,
-        window: [0; WINDOW_SIZE],
-        decoded_position: 0,
-        decoded_limit,
-        model_limits,
-        model_payload_bytes: 0,
-        current_model_payload_limit: None,
-        retained_blocks: 0,
-        crc32: 0,
-        adler32: 1,
-        max_distance: 0,
-    };
-
     let mut blocks = Vec::new();
     let mut source_blocks = 0;
     let mut empty_blocks = 0;
@@ -301,7 +310,6 @@ fn parse_stream_with_padding<'a>(
     let meaningful_bits = parser.reader.bit_position();
     let consumed = usize::try_from(meaningful_bits.div_ceil(8))
         .map_err(|_| Error::new("Deflate stream is too large"))?;
-    debug_assert!(consumed <= input.len());
     padding(meaningful_bits, consumed as u64 * 8)?;
 
     Ok(ParsedStream {
@@ -369,6 +377,30 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
+    fn new(
+        input: &'a [u8],
+        decoded_limit: u64,
+        model_limits: ModelLimits,
+        expected_plans: &'a [PlannedBlock],
+    ) -> Self {
+        Self {
+            reader: BitReader::new(input),
+            expected_plans,
+            expected_index: 0,
+            expected_start: 0,
+            window: [0; WINDOW_SIZE],
+            decoded_position: 0,
+            decoded_limit,
+            model_limits,
+            model_payload_bytes: 0,
+            current_model_payload_limit: None,
+            retained_blocks: 0,
+            crc32: 0,
+            adler32: 1,
+            max_distance: 0,
+        }
+    }
+
     fn parse_block(&mut self) -> Result<(ParsedBlock, bool)> {
         let start = self.reader.bit_position();
         self.refresh_model_payload_limit();
