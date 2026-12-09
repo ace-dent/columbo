@@ -498,7 +498,7 @@ fn raw_suffix_requires_explicit_format_to_avoid_false_detection() {
 }
 
 #[test]
-fn auto_detects_every_rfc_1950_window_and_emits_the_smallest_safe_window() {
+fn auto_detects_every_rfc_1950_window_and_keeps_an_unchanged_header() {
     for cinfo in 0..=7 {
         for flevel in 0..=3 {
             let mut input = zlib_header(cinfo, flevel, false).to_vec();
@@ -506,18 +506,8 @@ fn auto_detects_every_rfc_1950_window_and_emits_the_smallest_safe_window() {
             input.extend_from_slice(&1_u32.to_be_bytes()); // Adler-32("").
 
             let optimized = optimize(&input, Format::Auto, &Options::default()).unwrap();
-            assert_eq!(optimized.data[0], 0x08, "CINFO={cinfo}, FLEVEL={flevel}");
-            assert_eq!(optimized.data[1] >> 6, 3, "CINFO={cinfo}, FLEVEL={flevel}");
-            assert_eq!(
-                optimized.data[2..],
-                input[2..],
-                "CINFO={cinfo}, FLEVEL={flevel}"
-            );
-            assert_eq!(
-                u16::from_be_bytes(optimized.data[..2].try_into().unwrap()) % 31,
-                0,
-                "CINFO={cinfo}, FLEVEL={flevel}"
-            );
+            // The empty stream is unchanged, so it keeps its header.
+            assert_eq!(optimized.data, input, "CINFO={cinfo}, FLEVEL={flevel}");
         }
     }
 }

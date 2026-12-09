@@ -91,8 +91,7 @@ fn output_window_normalization_does_not_hide_an_invalid_source_window() {
     input.extend_from_slice(&[0x03, 0x06, 0x00, 0x00]);
     input.extend_from_slice(&crate::checksum::test_support::adler32(&[0; 260]).to_be_bytes());
     assert!(optimize(&input, &Options::default()).is_ok());
-    let source_cmf = input[0];
-    input[..2].copy_from_slice(&optimized_header(source_cmf, 0));
+    input[..2].copy_from_slice(&optimized_header(0));
     let error = optimize(
         &input,
         &Options {
@@ -114,15 +113,34 @@ fn rejects_too_short_stream() {
 }
 
 #[test]
-fn valid_empty_stream_advertises_smallest_window_and_maximum_compression() {
-    // Empty fixed-Huffman Deflate stream followed by Adler-32("").
+fn an_unchanged_stream_keeps_its_source_header() {
+    // Empty fixed-Huffman Deflate stream followed by Adler-32(""), which
+    // Columbo cannot improve, so the 32 KiB window and FLEVEL 0 (fastest)
+    // stay as they are.
     let input = [0x78, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01];
     let result = optimize(&input, &Options::default()).unwrap();
-    assert_eq!(&result.data[..2], &[0x08, 0xd7]);
-    assert_eq!(&result.data[2..], &input[2..]);
-    assert!(has_rfc1950_header(&result.data));
-    assert_eq!(result.data[1] >> 6, 3);
+    assert_eq!(result.data, input);
     assert!(!result.timed_out);
+}
+
+#[test]
+fn a_changed_stream_gets_the_smallest_window_and_maximum_compression() {
+    // A stored block of 1,000 bytes, which a Huffman block makes far smaller.
+    let decoded = [b'a'; 1_000];
+    for flevel in 0..4 {
+        let unchecked = 0x7800_u16 | (flevel << 6);
+        let flg = (flevel << 6) as u8 | ((31 - unchecked % 31) % 31) as u8;
+        let mut input = vec![0x78, flg, 0x01, 0xe8, 0x03, 0x17, 0xfc];
+        input.extend_from_slice(&decoded);
+        input.extend_from_slice(&crate::checksum::test_support::adler32(&decoded).to_be_bytes());
+        let result = optimize(&input, &Options::default()).unwrap();
+        assert!(result.data.len() < input.len());
+        assert!(has_rfc1950_header(&result.data));
+        // The stored literals stay literals, so the 256-byte minimum window
+        // is enough.
+        assert_eq!(result.data[0], 0x08, "source FLEVEL {flevel}");
+        assert_eq!(result.data[1] >> 6, 3, "source FLEVEL {flevel}");
+    }
 }
 
 #[test]
@@ -138,7 +156,7 @@ fn window_header_tracks_every_distance_boundary() {
         (16_385, 7),
         (32_768, 7),
     ] {
-        let header = optimized_header(0x78, distance);
+        let header = optimized_header(distance);
         assert_eq!(header[0] >> 4, expected_cinfo, "distance={distance}");
         assert_eq!(header[0] & 0x0f, 8, "distance={distance}");
         assert_eq!(header[1] >> 6, 3, "distance={distance}");

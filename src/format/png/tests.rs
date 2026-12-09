@@ -1487,7 +1487,7 @@ fn rebuilds_apng_frame_streams_and_sequence_numbers() {
 }
 
 #[test]
-fn relaxed_compressed_metadata_retains_flevel_only_improvement() {
+fn relaxed_compressed_metadata_keeps_an_unchanged_stream_header() {
     let empty_zlib = [0x78, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01];
     let mut metadata = b"Comment\0\0".to_vec();
     metadata.extend_from_slice(&empty_zlib);
@@ -1512,7 +1512,7 @@ fn relaxed_compressed_metadata_retains_flevel_only_improvement() {
         .find(|chunk| chunk.kind == *b"zTXt")
         .expect("compressed metadata should be retained");
     let offset = compressed_zlib_offset(metadata.kind, metadata.data).unwrap();
-    assert_maximum_flevel(&metadata.data[offset..]);
+    assert_eq!(metadata.data[offset..], empty_zlib);
 }
 
 #[test]

@@ -128,26 +128,26 @@ pub(super) fn optimize_embedded(
         return Err(Error::integrity_mismatch("zlib Adler-32 mismatch"));
     }
 
-    let output_size = raw
-        .data
-        .len()
-        .checked_add(6)
-        .ok_or_else(|| Error::new("zlib output is too large"))?;
-    let mut data = try_vec_with_capacity(output_size, OUTPUT_ALLOCATION)?;
-    data.extend_from_slice(&optimized_header(input[0], raw.output_max_distance));
-    data.extend_from_slice(&raw.data);
-    data.extend_from_slice(&input[checksum_start..stream_end]);
-
-    // Strict output can grow, since it may need a larger Huffman alphabet.
-    // Without strict mode or --strip, a larger result falls back to the
-    // source stream.
-    if data.len() > stream_end && !options.strict && !options.strip_metadata {
-        data.clear();
-        try_append_bytes(&mut data, &input[..stream_end], OUTPUT_ALLOCATION)?;
-        raw.output_max_distance = raw.info.max_distance;
-        data[..2].copy_from_slice(&optimized_header(input[0], raw.output_max_distance));
+    // An unchanged stream keeps its source header. Strict output can grow,
+    // since it may need a larger Huffman alphabet; without strict mode or
+    // --strip, a larger result also falls back to the source stream.
+    let keep_source = raw.data[..] == raw_input[..raw.consumed]
+        || (raw.data.len() > raw.consumed && !options.strict && !options.strip_metadata);
+    let mut data = if keep_source {
         raw.info.deflate_bits = raw.info.source_deflate_bits;
-    }
+        try_copy_bytes(&input[..stream_end], OUTPUT_ALLOCATION)?
+    } else {
+        let output_size = raw
+            .data
+            .len()
+            .checked_add(6)
+            .ok_or_else(|| Error::new("zlib output is too large"))?;
+        let mut data = try_vec_with_capacity(output_size, OUTPUT_ALLOCATION)?;
+        data.extend_from_slice(&optimized_header(raw.output_max_distance));
+        data.extend_from_slice(&raw.data);
+        data.extend_from_slice(&input[checksum_start..stream_end]);
+        data
+    };
 
     if !options.strip_metadata {
         try_append_bytes(&mut data, &input[stream_end..], OUTPUT_ALLOCATION)?;
@@ -165,21 +165,20 @@ pub(super) fn optimize_embedded(
     })
 }
 
-/// Build a header with the smallest sufficient RFC 1950 window and FLEVEL 3
-/// (maximum compression).
+/// Build the header for a stream Columbo changed: the smallest sufficient
+/// RFC 1950 window and FLEVEL 3 (maximum compression).
 ///
 /// FCHECK, the low five bits of FLG, makes the 16-bit header a multiple of 31.
 /// FDICT is clear because preset-dictionary streams are rejected earlier.
-fn optimized_header(cmf: u8, max_distance: u16) -> [u8; 2] {
-    const MAXIMUM_FLEVEL: u8 = 0b11 << 6;
+fn optimized_header(max_distance: u16) -> [u8; 2] {
+    const FLEVEL_MAXIMUM: u8 = 0b11 << 6;
 
     let required = u32::from(max_distance).max(1).next_power_of_two();
     let window_bits = required.ilog2().max(8);
-    let cinfo = (window_bits - 8) as u8;
-    let cmf = (cinfo << 4) | (cmf & 0x0f);
-    let unchecked = (u16::from(cmf) << 8) | u16::from(MAXIMUM_FLEVEL);
+    let cmf = (((window_bits - 8) as u8) << 4) | 8;
+    let unchecked = (u16::from(cmf) << 8) | u16::from(FLEVEL_MAXIMUM);
     let fcheck = (31 - unchecked % 31) % 31;
-    [cmf, MAXIMUM_FLEVEL | fcheck as u8]
+    [cmf, FLEVEL_MAXIMUM | fcheck as u8]
 }
 
 /// Recognize a valid two-byte RFC 1950 header (CM 8, CINFO at most 7, FCHECK).

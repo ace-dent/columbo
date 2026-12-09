@@ -10,7 +10,6 @@ use columbo::{optimize, optimize_with_runs, ErrorKind, Format, Options, MAX_EXPA
 
 const EMPTY_RAW: &[u8] = &[0x03, 0x00];
 const EMPTY_ZLIB: &[u8] = &[0x78, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01];
-const NORMALIZED_EMPTY_ZLIB: &[u8] = &[0x08, 0xd7, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01];
 /// One stored byte followed by an empty final fixed block. Its 0x78, 0x01
 /// prefix is also a valid RFC 1950 header, making byte-only detection
 /// ambiguous.
@@ -23,7 +22,8 @@ fn auto_detection_and_explicit_modes_agree() {
     let explicit = optimize(EMPTY_ZLIB, Format::Zlib, &options).unwrap();
 
     assert_eq!(automatic, explicit);
-    assert_eq!(automatic.data, NORMALIZED_EMPTY_ZLIB);
+    // Columbo cannot improve the empty stream, so it is returned unchanged.
+    assert_eq!(automatic.data, EMPTY_ZLIB);
 }
 
 #[test]
@@ -43,18 +43,18 @@ fn run_results_reach_the_caller_only_with_repeat() {
             ..Options::default()
         };
         let mut calls = 0;
-        let result = optimize_with_runs(EMPTY_ZLIB, Format::Zlib, &options, &mut |_| {
+        let result = optimize_with_runs(ZLIB_LIKE_RAW, Format::Raw, &options, &mut |_| {
             calls += 1;
             ControlFlow::Continue(())
         })
         .unwrap();
-        // Normalizing the header changes the bytes, so with repeat the first
-        // run is handed over, though it saves nothing worth writing; a second
-        // run changes nothing more.
+        // The first run re-encodes the stored byte, so with repeat it is
+        // handed over; a second run changes nothing more.
         assert_eq!(calls, usize::from(repeat));
+        assert!(result.data.len() < ZLIB_LIKE_RAW.len());
         assert_eq!(
             result,
-            optimize(EMPTY_ZLIB, Format::Zlib, &options).unwrap()
+            optimize(ZLIB_LIKE_RAW, Format::Raw, &options).unwrap()
         );
     }
 }
@@ -106,7 +106,7 @@ fn reusable_options_are_safe_across_threads() {
         .collect();
 
     for worker in workers {
-        assert_eq!(worker.join().unwrap().data, NORMALIZED_EMPTY_ZLIB);
+        assert_eq!(worker.join().unwrap().data, EMPTY_ZLIB);
     }
 }
 

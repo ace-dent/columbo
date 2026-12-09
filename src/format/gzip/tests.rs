@@ -847,5 +847,46 @@ fn other_extra_fields_are_copied_and_do_not_block() {
     let result = optimize(&input, &Options::default()).unwrap();
     assert_eq!(result.blocking_metadata(), None);
     assert!(result.bits_saved > 0);
-    assert_eq!(result.data[..12 + extra.len()], input[..12 + extra.len()]);
+    // Only XFL changes: the stream did, so it is marked maximum.
+    let mut header = input[..12 + extra.len()].to_vec();
+    header[8] = XFL_MAXIMUM;
+    assert_eq!(result.data[..header.len()], header);
+}
+
+#[test]
+fn xfl_marks_changed_members_maximum_and_keeps_unchanged_ones() {
+    // XFL 4 (fastest), with a header CRC that must follow the change.
+    let mut changed = member_with_extra(b"Ap\x00\x00");
+    changed[8] = 4;
+    changed[3] |= FHCRC;
+    let crc = crc32_update(0, &changed[..16]) as u16;
+    changed.splice(16..16, crc.to_le_bytes());
+    let mut unchanged = empty_member(FHCRC);
+    unchanged[8] = 4;
+    let crc = crc32_update(0, &unchanged[..10]) as u16;
+    unchanged[10..12].copy_from_slice(&crc.to_le_bytes());
+    for exhaustive in [false, true] {
+        let options = Options {
+            exhaustive,
+            timeout: Duration::from_secs(10),
+            ..Options::default()
+        };
+        let result = optimize(&changed, &options).unwrap();
+        assert!(result.bits_saved > 0);
+        assert_eq!(result.data[8], XFL_MAXIMUM);
+        // Preflight checks the recomputed header CRC.
+        preflight(&result.data, u64::MAX).unwrap();
+        assert_eq!(optimize(&unchanged, &options).unwrap().data, unchanged);
+
+        // A merged member's stream is always Columbo's.
+        let mut members = unchanged.clone();
+        members.extend_from_slice(&unchanged);
+        let strip = Options {
+            strip_metadata: true,
+            ..options
+        };
+        let merged = optimize(&members, &strip).unwrap();
+        assert_eq!(preflight(&merged.data, u64::MAX).unwrap().len(), 1);
+        assert_eq!(merged.data[8], XFL_MAXIMUM);
+    }
 }

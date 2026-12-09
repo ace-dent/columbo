@@ -32,6 +32,7 @@ fn ordering_entry(method: u16, compressed_size: u32, offset: usize) -> Entry {
         },
         method,
         flags: 0,
+        deflate_level: 0,
         skip: false,
         extra_policy: ExtraPolicy::Keep,
         source_deflate_bits: 0,
@@ -436,6 +437,7 @@ fn accepts_signatureless_descriptor_whose_crc_looks_like_a_signature() {
         uncompressed_size: 12,
         method: 8,
         flags: FLAG_DATA_DESCRIPTOR,
+        deflate_level: 0,
         skip: false,
         extra_policy: ExtraPolicy::Keep,
         source_deflate_bits: 0,
@@ -1614,6 +1616,75 @@ fn signed_archives_are_kept_unless_stripped() {
             assert_eq!(parsed.entries.len(), 1);
             assert_eq!(parsed.entries[0].local_offset_before, 0);
         }
+    }
+}
+
+#[test]
+fn deflate_level_bits_mark_changed_members_maximum_and_stored_members_none() {
+    // Bits 1–2 set to 0b10 (fast) in both headers of a member.
+    let with_level = |mut archive: Vec<u8>| {
+        let parsed = preflight(&archive, false, u64::MAX).unwrap();
+        let entry = &parsed.entries[0];
+        for offset in [entry.local_offset_before + 6, entry.central_offset + 8] {
+            let flags = le16(&archive, offset) | 0x0004;
+            put_le16(&mut archive, offset, flags);
+        }
+        archive
+    };
+    let level_bits = |archive: &[u8]| {
+        let parsed = preflight(archive, false, u64::MAX).unwrap();
+        let entry = &parsed.entries[0];
+        let local = le16(archive, entry.local_offset_before + 6) & FLAG_DEFLATE_LEVEL;
+        assert_eq!(
+            le16(archive, entry.central_offset + 8) & FLAG_DEFLATE_LEVEL,
+            local
+        );
+        (entry.method, local)
+    };
+
+    // A stored block of 1,000 bytes, which a Huffman block makes far smaller.
+    let decoded = [b'a'; 1_000];
+    let mut deflate = vec![0x01, 0xe8, 0x03, 0x17, 0xfc];
+    deflate.extend_from_slice(&decoded);
+    let changed = with_level(single_entry_archive(
+        8,
+        &deflate,
+        crc32_update(0, &decoded),
+        1_000,
+        false,
+        false,
+    ));
+    // zlib's stream for eight `x` bytes, which Columbo cannot shorten.
+    let unchanged_raw = [0xab, 0xa8, 0x80, 0x00, 0x00];
+    let unchanged = with_level(single_entry_archive(
+        8,
+        &unchanged_raw,
+        crc32_update(0, b"xxxxxxxx"),
+        8,
+        false,
+        false,
+    ));
+    // Members of at most four bytes are always stored.
+    let stored = with_level(single_entry_archive(
+        8,
+        &[0x01, 0x01, 0x00, 0xfe, 0xff, b'x'],
+        crc32_update(0, b"x"),
+        1,
+        false,
+        false,
+    ));
+    for exhaustive in [false, true] {
+        let options = Options {
+            exhaustive,
+            timeout: Duration::ZERO,
+            ..Options::default()
+        };
+        let result = optimize(&changed, &options).unwrap();
+        assert_eq!(level_bits(&result.data), (8, FLAG_DEFLATE_MAXIMUM));
+        let result = optimize(&unchanged, &options).unwrap();
+        assert_eq!(result.data, unchanged);
+        let result = optimize(&stored, &options).unwrap();
+        assert_eq!(level_bits(&result.data), (0, 0));
     }
 }
 

@@ -27,6 +27,10 @@ const ZIP64_END_OF_CENTRAL_DIRECTORY: u32 = 0x0606_4b50;
 
 const FLAG_ENCRYPTED: u16 = 0x0001;
 const FLAG_DATA_DESCRIPTOR: u16 = 0x0008;
+/// Bits 1–2 record a Deflate member's compression effort; `0b01` is maximum.
+/// Other methods leave them unused.
+const FLAG_DEFLATE_LEVEL: u16 = 0x0006;
+const FLAG_DEFLATE_MAXIMUM: u16 = 0x0002;
 const FLAG_UTF8_NAME: u16 = 0x0800;
 /// Info-ZIP Unicode Path: the member's UTF-8 name, which extractors use when
 /// it matches the header name's CRC-32 and the UTF-8 flag is clear.
@@ -136,7 +140,12 @@ struct Entry {
     compressed_size_after: u32,
     uncompressed_size: u32,
     method: u16,
+    /// The source's general-purpose flags, which preflight checked against the
+    /// local header.
     flags: u16,
+    /// The output's bits 1–2: the source's, or maximum once Columbo changed a
+    /// Deflate stream, or none once a member is stored.
+    deflate_level: u16,
     skip: bool,
     extra_policy: ExtraPolicy,
     source_deflate_bits: u64,
@@ -941,7 +950,9 @@ fn finalize_store_fallback(
                 .ok_or_else(|| Error::new("ZIP local entry too large"))?;
             let mut local = try_vec_with_capacity(local_size, LOCAL_ALLOCATION)?;
             local.extend_from_slice(&input[position..position + layout.prefix_size]);
-            put_le16(&mut local, 6, entry.flags & !FLAG_DATA_DESCRIPTOR);
+            // Stored data has no Deflate effort to record.
+            entry.deflate_level = 0;
+            put_le16(&mut local, 6, output_flags(entry));
             put_le16(&mut local, 8, 0);
             put_le32(&mut local, 14, entry.crc32);
             put_le32(&mut local, 18, entry.uncompressed_size);
@@ -1649,6 +1660,7 @@ fn parse_central_entries(
             uncompressed_size,
             method,
             flags,
+            deflate_level: flags & FLAG_DEFLATE_LEVEL,
             // A directory entry is dropped only if another entry lies inside
             // it; see `keep_empty_directories`.
             skip: strip_metadata
@@ -1798,6 +1810,13 @@ fn build_local_entry(
             entry.output_deflate_bits = raw.info.deflate_bits;
             payload = Cow::Owned(raw.data);
         }
+        // Mark the Deflate effort as maximum once Columbo changed the stream,
+        // and keep the source's otherwise.
+        entry.deflate_level = if *payload != *source_payload {
+            FLAG_DEFLATE_MAXIMUM
+        } else {
+            entry.flags & FLAG_DEFLATE_LEVEL
+        };
     }
 
     let name_end = 30 + le16(&input[position..position + 30], 26) as usize;
@@ -1813,7 +1832,7 @@ fn build_local_entry(
     let mut local = try_vec_with_capacity(local_size, LOCAL_ALLOCATION)?;
     local.extend_from_slice(&input[position..position + name_end]);
     local.extend_from_slice(&extra);
-    put_le16(&mut local, 6, entry.flags & !FLAG_DATA_DESCRIPTOR);
+    put_le16(&mut local, 6, output_flags(entry));
     // The kept field is never longer than its 16-bit source.
     put_le16(&mut local, 28, extra.len() as u16);
     put_le32(&mut local, 14, entry.crc32);
@@ -1903,11 +1922,14 @@ fn local_entry_layout(
     })
 }
 
+/// The flags both headers of an output member carry. Encrypted members keep
+/// theirs; others lose the data-descriptor bit, whose values move into the
+/// local header, and take the output's Deflate level bits.
 fn output_flags(entry: &Entry) -> u16 {
     if entry.flags & FLAG_ENCRYPTED != 0 {
         entry.flags
     } else {
-        entry.flags & !FLAG_DATA_DESCRIPTOR
+        (entry.flags & !(FLAG_DATA_DESCRIPTOR | FLAG_DEFLATE_LEVEL)) | entry.deflate_level
     }
 }
 
