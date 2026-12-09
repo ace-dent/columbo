@@ -499,15 +499,11 @@ fn parse_members(input: &[u8], max_decoded_bytes: u64) -> Result<Vec<Member>> {
     let mut decoded_remaining = max_decoded_bytes;
     while member_start < input.len() {
         let remaining = &input[member_start..];
-        if !members.is_empty() && !has_signature(remaining) {
-            // Trailing data containing a member signature (or ending with its
-            // first byte) may hide a damaged or partial member. Reject it
-            // rather than resynchronizing or removing it with --strip.
-            if remaining.windows(2).any(|bytes| bytes == [0x1f, 0x8b])
-                || remaining.last() == Some(&0x1f)
-            {
-                return Err(Error::new("ambiguous GZIP suffix or inter-member data"));
-            }
+        // Data that starts with a member signature, or is its lone first byte,
+        // is parsed as a member, so a damaged or truncated member is an error.
+        // Decoders stop at any other data after a member: it is kept, or
+        // removed with --strip.
+        if !members.is_empty() && !has_signature(remaining) && remaining != [0x1f] {
             break;
         }
         if members.len() >= MAX_GZIP_MEMBERS {

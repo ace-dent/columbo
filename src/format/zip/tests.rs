@@ -1541,25 +1541,33 @@ fn zip_suffix_can_exceed_the_eocd_comment_search_window() {
 }
 
 #[test]
-fn stripping_rejects_recognized_compound_zip_structures() {
+fn strip_keeps_a_self_extractor_stub_and_drops_other_prefixes() {
     let base = single_entry_archive(0, b"x", crc32_update(0, b"x"), 1, false, false);
-    for prefix in [
+    let strip = Options {
+        strip_metadata: true,
+        ..Options::default()
+    };
+    let stripped_base = optimize(&base, &strip).unwrap().data;
+    for stub in [
         b"MZ executable".as_slice(),
         b"\x7fELF executable",
+        b"\xcf\xfa\xed\xfe Mach-O executable",
         b"#!/bin/sh\n",
     ] {
-        let input = insert_unowned_bytes(&base, 0, prefix);
-        optimize(&input, &Options::default()).unwrap();
-        let error = optimize(
-            &input,
-            &Options {
-                strip_metadata: true,
-                ..Options::default()
-            },
-        )
-        .unwrap_err();
-        assert_eq!(error.kind(), crate::ErrorKind::UnsupportedFeature);
+        let input = insert_unowned_bytes(&base, 0, stub);
+        let kept = optimize(&input, &Options::default()).unwrap();
+        assert!(kept.data.starts_with(stub));
+        // The file still runs as the stub, so --strip keeps it in front of the
+        // stripped archive, with offsets that count it.
+        let stripped = optimize(&input, &strip).unwrap();
+        assert_eq!(stripped.data, insert_unowned_bytes(&stripped_base, 0, stub));
+        assert_eq!(stripped.removed_data_bytes, 0);
     }
+
+    let notes = insert_unowned_bytes(&base, 0, b"notes");
+    let stripped = optimize(&notes, &strip).unwrap();
+    assert_eq!(stripped.data, stripped_base);
+    assert_eq!(stripped.removed_data_bytes, 5);
 }
 
 #[test]

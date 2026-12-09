@@ -7458,7 +7458,14 @@ Rules shared by the wrappers:
   ([Strict and relaxed output](#strict-and-relaxed-output)).
 - **`--strip`.** Each wrapper removes its own metadata and extraneous payload,
   as listed below, and every selected Deflate stream gets zeroed padding bits
-  ([zlib and raw Deflate](#zlib-and-raw-deflate)).
+  ([zlib and raw Deflate](#zlib-and-raw-deflate)). Extraneous payload is any
+  byte outside the format's structure, which its decoders do not read: data
+  before, between or after a ZIP's records, after a GZIP file's last member,
+  after a zlib or raw stream (a second stream included), or after a PNG's IEND.
+  Without `--strip` it is kept byte for byte, so it never fails a file. One
+  prefix stays: a ZIP self-extractor's executable stub, which the file runs as
+  ([ZIP](#zip)). Damage is still an error: GZIP parses data that starts with a
+  member signature as a member ([GZIP](#gzip)).
   `Optimization::removed_data_bytes` counts only extraneous payload, such as
   bytes after a stream or after the wrapper's last record; it excludes stripped
   metadata fields and zeroed padding bits.
@@ -7715,8 +7722,6 @@ and rewrites both headers.
   pointing many entries at one large record.
 - The declared decoded sizes of all unencrypted method-0 and method-8 members
   must fit the decoded budget together.
-- With `--strip`, an archive behind a self-extracting prefix (`MZ`, ELF, `#!` or
-  Mach-O magic) is refused (`cannot strip a self-extracting ZIP prefix`).
 
 **Members.**
 
@@ -7827,7 +7832,10 @@ as on any other.
 
 **`--strip`** removes every file comment, the archive comment, and any bytes
 before the first local record, between records, before the central directory
-and after the archive. It removes a directory entry (a name ending in `/`, with
+and after the archive. A self-extractor's stub before the first local record
+stays: a prefix with `MZ`, ELF, Mach-O or `#!` magic is the program the file
+runs as, so the stripped archive is written behind it, with offsets that count
+it. It removes a directory entry (a name ending in `/`, with
 zero sizes) only when another entry's name lies inside that directory, since
 extracting that entry creates the directory; a directory that holds nothing
 exists only through its own entry, so that entry stays.
@@ -7866,9 +7874,10 @@ it merges the members.
    budget; check the trailer's CRC-32 and ISIZE. At most 16,384 members are
    accepted, because RFC 1952 allows any number and an empty member is only 20
    bytes. Record whether an extra field holds a size field (below).
-2. After the last member, data that contains `1F 8B`, or ends with `1F`, is
-   rejected, since it may hide a damaged or partial member; other trailing data
-   is kept unless `--strip`.
+2. After a member, data that starts with `1F 8B`, or is a lone `1F`, is parsed
+   as the next member, so a damaged or truncated member is an error. Decoders
+   stop at any other data, even data holding `1F 8B` or a whole member later
+   on, so it is trailing data: kept byte for byte, or removed with `--strip`.
 3. Optimize the members' Deflate streams, each in a slice of the file time:
    one at a time in Max, and on parallel lanes in Default when the file
    qualifies. Retry those that yield in the reclaim pass. Their order, slices

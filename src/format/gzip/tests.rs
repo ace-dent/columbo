@@ -116,13 +116,14 @@ fn gzip_member_order_survives_size_based_scheduling_and_merging() {
 }
 
 #[test]
-fn stripping_does_not_hide_damaged_or_separated_gzip_members() {
+fn damaged_members_fail_and_other_trailing_data_is_kept_unless_stripped() {
     let first = empty_member(0);
     let mut damaged = empty_member(0);
     damaged[12] ^= 1; // Trailer CRC.
-    let mut separated = b"gap".to_vec();
-    separated.extend(empty_member(0));
-    for tail in [vec![0x1f], vec![0x1f, 0x8b], damaged, separated] {
+
+    // Data that starts a member is parsed as one, so damage there fails in
+    // both modes.
+    for tail in [vec![0x1f], vec![0x1f, 0x8b], damaged] {
         let mut input = first.clone();
         input.extend(tail);
         for strip_metadata in [false, true] {
@@ -135,6 +136,32 @@ fn stripping_does_not_hide_damaged_or_separated_gzip_members() {
             )
             .is_err());
         }
+    }
+
+    // Decoders stop at any other data, even data holding a member signature
+    // or a whole member, so it is kept, or removed with --strip.
+    let mut separated = b"gap".to_vec();
+    separated.extend(empty_member(0));
+    for tail in [
+        b"trailer\x1f\x8bend".to_vec(),
+        b"abc\x1f".to_vec(),
+        separated,
+    ] {
+        let mut input = first.clone();
+        input.extend_from_slice(&tail);
+        let kept = optimize(&input, &Options::default()).unwrap();
+        assert_eq!(kept.data, input);
+        assert_eq!(kept.removed_data_bytes, 0);
+        let stripped = optimize(
+            &input,
+            &Options {
+                strip_metadata: true,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(stripped.data, first);
+        assert_eq!(stripped.removed_data_bytes, tail.len() as u64);
     }
 }
 

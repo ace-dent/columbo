@@ -296,35 +296,12 @@ pub(super) fn preflight(
     }) {
         return Err(Error::new("ambiguous ZIP end of central directory"));
     }
-    let first_local = physical_order
-        .first()
-        .map_or(central_offset, |&index| entries[index].local_offset_before);
-    let prefix = &input[..first_local];
-    if strip_metadata
-        && (prefix.starts_with(b"MZ")
-            || prefix.starts_with(b"\x7fELF")
-            || prefix.starts_with(b"#!")
-            || [
-                b"\xfe\xed\xfa\xce",
-                b"\xce\xfa\xed\xfe",
-                b"\xfe\xed\xfa\xcf",
-                b"\xcf\xfa\xed\xfe",
-                b"\xca\xfe\xba\xbe",
-                b"\xbe\xba\xfe\xca",
-            ]
-            .iter()
-            .any(|magic| prefix.starts_with(*magic)))
-    {
-        return Err(Error::unsupported_feature(
-            "cannot strip a self-extracting ZIP prefix",
-        ));
-    }
     // An APK signing block ends with its magic just before the central
     // directory; a CRX header starts the file. --strip drops either with the
     // other unreferenced bytes.
     let signature = if input[..central_offset].ends_with(b"APK Sig Block 42") {
         Some(BlockingMetadata::ApkSigningBlock)
-    } else if prefix.starts_with(b"Cr24") {
+    } else if input.starts_with(b"Cr24") {
         Some(BlockingMetadata::CrxHeader)
     } else {
         None
@@ -374,7 +351,13 @@ pub(super) fn optimize_preflight(
             .map(|entry| entry.local_size_before)
             .sum();
         let archive_end = parsed.eocd_offset + 22 + le16(input, parsed.eocd_offset + 20) as usize;
-        parsed.central_offset - local_bytes + input.len() - archive_end
+        let stub = kept_stub_size(
+            input,
+            &parsed.entries,
+            &parsed.physical_order,
+            parsed.central_offset,
+        );
+        parsed.central_offset - local_bytes - stub + input.len() - archive_end
     } else {
         0
     };
@@ -749,6 +732,40 @@ fn optimize_once(
     })
 }
 
+/// The size of the bytes before the first local record that `--strip` keeps:
+/// a self-extractor's stub (`MZ`, ELF, Mach-O or a `#!` script), the program
+/// the file runs as. Any other prefix is dropped.
+fn kept_stub_size(
+    input: &[u8],
+    entries: &[Entry],
+    physical_order: &[usize],
+    central_offset: usize,
+) -> usize {
+    const EXECUTABLE_MAGIC: [&[u8]; 9] = [
+        b"MZ",
+        b"\x7fELF",
+        b"#!",
+        b"\xfe\xed\xfa\xce",
+        b"\xce\xfa\xed\xfe",
+        b"\xfe\xed\xfa\xcf",
+        b"\xcf\xfa\xed\xfe",
+        b"\xca\xfe\xba\xbe",
+        b"\xbe\xba\xfe\xca",
+    ];
+    let first_local = physical_order
+        .first()
+        .map_or(central_offset, |&index| entries[index].local_offset_before);
+    let prefix = &input[..first_local];
+    if EXECUTABLE_MAGIC
+        .iter()
+        .any(|magic| prefix.starts_with(magic))
+    {
+        first_local
+    } else {
+        0
+    }
+}
+
 /// Rebuild a non-ZIP64 archive from completed local records. The Store pass
 /// reuses it, so both apply the same prefix, gap and metadata rules.
 fn rebuild_archive(
@@ -765,8 +782,12 @@ fn rebuild_archive(
 
     // Local records need not follow central directory order, so write them by
     // physical offset. Unreferenced bytes between them are kept, or dropped
-    // uninterpreted with --strip.
+    // uninterpreted with --strip, which keeps only a self-extractor's stub.
     let mut output = try_vec_with_capacity(input.len(), OUTPUT_ALLOCATION)?;
+    if options.strip_metadata {
+        let stub = kept_stub_size(input, entries, physical_order, central_offset);
+        try_append_bytes(&mut output, &input[..stub], OUTPUT_ALLOCATION)?;
+    }
     let mut cursor = 0_usize;
     for &index in physical_order {
         let entry = &mut entries[index];
