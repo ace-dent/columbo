@@ -1627,6 +1627,82 @@ fn signed_archives_are_kept_unless_stripped() {
     }
 }
 
+/// A minimal PE32+ header: `MZ`, `e_lfanew`, `PE\0\0`, a 240-byte optional
+/// header with 16 data directories, and the Certificate Table entry
+/// (directory 4) set to `certificate`, a file offset and size.
+fn pe_stub(certificate: (u32, u32)) -> Vec<u8> {
+    const PE: usize = 0x40;
+    const OPTIONAL: usize = PE + 24;
+    let mut stub = vec![0_u8; OPTIONAL + 240];
+    stub[..2].copy_from_slice(b"MZ");
+    stub[0x3c..0x40].copy_from_slice(&(PE as u32).to_le_bytes());
+    stub[PE..PE + 4].copy_from_slice(b"PE\0\0");
+    stub[PE + 20..PE + 22].copy_from_slice(&240_u16.to_le_bytes());
+    stub[OPTIONAL..OPTIONAL + 2].copy_from_slice(&0x20b_u16.to_le_bytes());
+    stub[OPTIONAL + 108..OPTIONAL + 112].copy_from_slice(&16_u32.to_le_bytes());
+    let entry = OPTIONAL + 112 + 4 * 8;
+    stub[entry..entry + 4].copy_from_slice(&certificate.0.to_le_bytes());
+    stub[entry + 4..entry + 8].copy_from_slice(&certificate.1.to_le_bytes());
+    stub
+}
+
+#[test]
+fn signed_self_extractors_are_kept_unless_stripped() {
+    // A stored block of 1,000 bytes, which a Huffman block makes far smaller.
+    let decoded = [b'a'; 1_000];
+    let mut deflate = vec![0x01, 0xe8, 0x03, 0x17, 0xfc];
+    deflate.extend_from_slice(&decoded);
+    let crc = crc32_update(0, &decoded);
+    let base = single_entry_archive(8, &deflate, crc, 1_000, false, false);
+    let unsigned_stub = pe_stub((0, 0));
+    // Signing appends the certificate table after the archive and points the
+    // stub's Certificate Table entry at it.
+    let archive_end = (unsigned_stub.len() + base.len()) as u32;
+    let mut input = insert_unowned_bytes(&base, 0, &pe_stub((archive_end, 16)));
+    input.extend_from_slice(&16_u32.to_le_bytes());
+    input.extend_from_slice(&[0x00, 0x02, 0x02, 0x00]); // Revision 2, PKCS#7.
+    input.extend_from_slice(&[0x30, 0x82, 0, 0, 0, 0, 0, 0]);
+    let signature = BlockingMetadata::AuthenticodeSignature;
+    assert_eq!(signature.to_string(), "Authenticode signature");
+
+    for exhaustive in [false, true] {
+        let options = Options {
+            exhaustive,
+            timeout: Duration::ZERO,
+            ..Options::default()
+        };
+        let kept = optimize(&input, &options).unwrap();
+        assert_eq!(kept.data, input);
+        assert!(!kept.should_replace());
+        assert_eq!(kept.blocking_metadata(), Some(signature));
+        let unsigned = insert_unowned_bytes(&base, 0, &unsigned_stub);
+        let rewritten = optimize(&unsigned, &options).unwrap();
+        assert_eq!(rewritten.blocking_metadata(), None);
+        assert!(rewritten.data.len() < unsigned.len());
+
+        // --strip drops the certificate table after the archive and clears
+        // the entry that pointed to it, leaving an unsigned executable.
+        let strip = Options {
+            strip_metadata: true,
+            ..options
+        };
+        let stripped = optimize(&input, &strip).unwrap();
+        assert_eq!(stripped.blocking_metadata(), None);
+        let stripped_base = optimize(&base, &strip).unwrap().data;
+        assert_eq!(
+            stripped.data,
+            insert_unowned_bytes(&stripped_base, 0, &unsigned_stub)
+        );
+        assert_eq!(stripped.removed_data_bytes, 16);
+        assert_eq!(
+            preflight(&stripped.data, false, u64::MAX)
+                .unwrap()
+                .signature,
+            None
+        );
+    }
+}
+
 #[test]
 fn deflate_level_bits_mark_changed_members_maximum_and_stored_members_none() {
     // Bits 1–2 set to 0b10 (fast) in both headers of a member.

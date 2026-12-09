@@ -55,6 +55,9 @@ pub enum BlockingMetadata {
     /// A `Cr24` header before a ZIP archive, which holds a Chrome extension's
     /// signatures over the archive's bytes.
     CrxHeader,
+    /// An Authenticode signature on a Windows executable before a ZIP archive,
+    /// a self-extractor, which also signs the archive's bytes.
+    AuthenticodeSignature,
 }
 
 impl fmt::Display for BlockingMetadata {
@@ -66,6 +69,7 @@ impl fmt::Display for BlockingMetadata {
             Self::Dictzip => ("dictzip", " extra field"),
             Self::ApkSigningBlock => ("APK", " signing block"),
             Self::CrxHeader => ("CRX", " header"),
+            Self::AuthenticodeSignature => ("Authenticode", " signature"),
         };
         formatter.write_str(name)?;
         formatter.write_str(kind)

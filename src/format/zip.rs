@@ -298,11 +298,15 @@ pub(super) fn preflight(
     }
     // An APK signing block ends with its magic just before the central
     // directory; a CRX header starts the file. --strip drops either with the
-    // other unreferenced bytes.
+    // other unreferenced bytes. A signed self-extractor's certificate table
+    // follows the archive, and --strip drops it the same way.
+    let stub = kept_stub_size(input, &entries, &physical_order, central_offset);
     let signature = if input[..central_offset].ends_with(b"APK Sig Block 42") {
         Some(BlockingMetadata::ApkSigningBlock)
     } else if input.starts_with(b"Cr24") {
         Some(BlockingMetadata::CrxHeader)
+    } else if authenticode_entry(&input[..stub]).is_some() {
+        Some(BlockingMetadata::AuthenticodeSignature)
     } else {
         None
     };
@@ -766,6 +770,31 @@ fn kept_stub_size(
     }
 }
 
+/// The offset of a Windows executable stub's Certificate Table entry (data
+/// directory 4) when the entry is not empty: the stub is Authenticode-signed,
+/// and the signature also hashes the archive after it.
+fn authenticode_entry(stub: &[u8]) -> Option<usize> {
+    if !stub.starts_with(b"MZ") {
+        return None;
+    }
+    let pe = read_le32(stub, 0x3c)? as usize;
+    if !stub.get(pe..)?.starts_with(b"PE\0\0") {
+        return None;
+    }
+    let optional = pe + 24;
+    let directories = match read_le16(stub, optional)? {
+        0x10b => optional + 96,  // PE32
+        0x20b => optional + 112, // PE32+
+        _ => return None,
+    };
+    let entry = directories + 4 * 8;
+    let optional_end = optional + read_le16(stub, pe + 20)? as usize;
+    (read_le32(stub, directories - 4)? > 4
+        && entry + 8 <= optional_end
+        && read_le32(stub, entry + 4)? != 0)
+        .then_some(entry)
+}
+
 /// Rebuild a non-ZIP64 archive from completed local records. The Store pass
 /// reuses it, so both apply the same prefix, gap and metadata rules.
 fn rebuild_archive(
@@ -787,6 +816,12 @@ fn rebuild_archive(
     if options.strip_metadata {
         let stub = kept_stub_size(input, entries, physical_order, central_offset);
         try_append_bytes(&mut output, &input[..stub], OUTPUT_ALLOCATION)?;
+        // A signed stub's certificate table goes with the bytes after the
+        // archive, so clear the entry that points to it, leaving a valid
+        // unsigned executable.
+        if let Some(entry) = authenticode_entry(&output) {
+            output[entry..entry + 8].fill(0);
+        }
     }
     let mut cursor = 0_usize;
     for &index in physical_order {

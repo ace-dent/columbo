@@ -924,7 +924,7 @@ flowchart TD
     IN["Input file or raw stream"] --> DETECT["Explicit format or auto-detection"]
     DETECT --> PARSE["Parse wrapper and Deflate stream<br/>validate structure, syntax, and size limits<br/>check GZIP trailers and PNG chunk CRCs<br/>record CRC-32, Adler-32, and decoded size"]
     PARSE --> BLOCKED{"Blocking metadata<br/>and no --strip?"}
-    BLOCKED -- "Yes" --> UNCHANGED["PNG signature or unknown unsafe-to-copy ancillary chunk,<br/>GZIP BGZF or dictzip size field,<br/>ZIP APK signing block or CRX header<br/>return the file unchanged"]
+    BLOCKED -- "Yes" --> UNCHANGED["PNG signature or unknown unsafe-to-copy ancillary chunk,<br/>GZIP BGZF or dictzip size field,<br/>ZIP APK signing block, CRX header or Authenticode signature<br/>return the file unchanged"]
     BLOCKED -- "No" --> STRICT{"Strict mode"}
     STRICT -- "Yes" --> NORMALIZE["Rewrite length-258 aliases to symbol 285<br/>drop those blocks' source bits and header"]
     STRICT -- "No" --> MODEL["Immutable parsed source model"]
@@ -7825,6 +7825,15 @@ writes a CRX's offsets relative to the archive after the header, a layout
 Columbo rejects as an unsupported format; only a CRX with file-relative offsets
 parses as a ZIP.
 
+A signed Windows self-extractor is a third case. Its stub is a PE executable
+whose Certificate Table entry (data directory 4) is not empty, and its
+certificate table follows the archive. Authenticode hashes the bytes after the
+executable's last section, the archive included, so a rewrite invalidates the
+signature, and a shorter archive also moves the table away from the offset the
+entry gives. Without `--strip`, Columbo returns the file byte for byte, as
+above. `--strip` drops the certificate table with the bytes after the archive
+and clears the entry, leaving a valid unsigned executable to sign again.
+
 **Whole-archive no-growth fallback.** In relaxed mode without `--strip`, a
 lineage whose rebuilt archive is larger than its input archive returns its input
 bytes and source aggregate bits instead. The Store pass then runs on that result
@@ -7835,7 +7844,8 @@ before the first local record, between records, before the central directory
 and after the archive. A self-extractor's stub before the first local record
 stays: a prefix with `MZ`, ELF, Mach-O or `#!` magic is the program the file
 runs as, so the stripped archive is written behind it, with offsets that count
-it. It removes a directory entry (a name ending in `/`, with
+it, and a signed stub's Certificate Table entry is cleared
+([Signed archives](#zip)). It removes a directory entry (a name ending in `/`, with
 zero sizes) only when another entry's name lies inside that directory, since
 extracting that entry creates the directory; a directory that holds nothing
 exists only through its own entry, so that entry stays.
@@ -11849,7 +11859,7 @@ error: a caution, once per batch, when strict mode is off, and a highlighted
 `Warning: <metadata> in <path> prevents optimization; run again with --strip to
 remove it` when metadata that a rewrite would invalidate (a PNG signature or
 unsafe-to-copy chunk, a GZIP BGZF or dictzip size field, a ZIP APK signing
-block or CRX header) leaves the file unchanged. That file's result then reads
+block, CRX header or Authenticode signature) leaves the file unchanged. That file's result then reads
 `not optimized: <metadata>`, also highlighted, in place of `no savings`.
 `--verbose` combines with `--dry-run`, which optimizes without writing. The
 spinner is described under
