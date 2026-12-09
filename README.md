@@ -50,7 +50,7 @@ Options that take a value also accept the `--option=value` form.
 
 - `--out` and `--stdout` always leave you with a complete file. When nothing was saved, `--stdout` emits the original and `--out` copies the input to `file`, or leaves `file` alone if it already exists.
 - An input of `-` reads standard input and writes to standard output unless `--out` names a file. Use `./-` for a file named `-`. See [standard input and output](docs/file-safety.md#standard-input-and-output) for how piped output differs from a replaced file.
-- `--strip` preserves the decoded content but not everything a file may rely on: on PNG it removes color information such as `iCCP` and `gAMA` along with other ancillary chunks. [Container methods](docs/routes-and-methods.md#container-methods) lists what each format loses and keeps.
+- `--strip` preserves the decoded content but not everything a file may rely on: on PNG it removes color information such as `iCCP` and `gAMA` along with other ancillary chunks, and on ZIP it removes directory entries that other entries recreate, with their permissions and timestamps, which Java programs may look up inside a JAR. [Container methods](docs/routes-and-methods.md#container-methods) lists what each format loses and keeps.
 - The exit status is 0 on success, 1 if any input failed, and 2 for a command-line error.
 
 ### Limits

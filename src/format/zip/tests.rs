@@ -1363,6 +1363,78 @@ fn strip_keeps_directory_entries_that_hold_no_other_entry() {
 }
 
 #[test]
+fn strip_drops_deflate_directory_entries_in_one_pass() {
+    // Java tools write a directory entry as an empty Deflate block.
+    let directory = |name, payload| ExtraMember {
+        name,
+        method: 8,
+        flags: 0,
+        payload,
+        crc: 0,
+        uncompressed_size: 0,
+        local_extra: &[],
+        central_extra: &[],
+    };
+    let file = |name| ExtraMember {
+        method: 0,
+        payload: b"hi",
+        crc: crc32_update(0, b"hi"),
+        uncompressed_size: 2,
+        ..directory(name, b"")
+    };
+    let empty_block = [0x03, 0x00];
+    let input = archive_with_extras(&[
+        directory(b"java/", &empty_block),
+        file(b"java/file"),
+        directory(b"lone/", &empty_block),
+        // An encrypted payload cannot be checked, so its entry stays.
+        ExtraMember {
+            flags: FLAG_ENCRYPTED,
+            payload: &[0; 12],
+            ..directory(b"locked/", b"")
+        },
+        file(b"locked/file"),
+    ]);
+    let names = |data: &[u8]| -> Vec<Vec<u8>> {
+        preflight(data, false, u64::MAX)
+            .unwrap()
+            .entries
+            .iter()
+            .map(|entry| entry_name(data, entry).to_vec())
+            .collect()
+    };
+
+    for exhaustive in [false, true] {
+        let options = Options {
+            strip_metadata: true,
+            exhaustive,
+            ..Options::default()
+        };
+        let stripped = optimize(&input, &options).unwrap();
+        assert_eq!(
+            names(&stripped.data),
+            [&b"java/file"[..], b"lone/", b"locked/", b"locked/file"]
+        );
+        assert_eq!(
+            optimize(&stripped.data, &options).unwrap().data,
+            stripped.data
+        );
+    }
+
+    // A directory entry whose stream holds data still fails the archive.
+    let damaged =
+        archive_with_extras(&[directory(b"java/", &[0x4b, 0x04, 0x00]), file(b"java/file")]);
+    let options = Options {
+        strip_metadata: true,
+        ..Options::default()
+    };
+    assert_eq!(
+        optimize(&damaged, &options).unwrap_err().message(),
+        "ZIP member expands beyond its declared size"
+    );
+}
+
+#[test]
 fn strip_keeps_every_extra_on_encrypted_members() {
     // WinZip AES keeps the real method in its extra field.
     let aes = extra_field(0x9901, &[2, 0, b'A', b'E', 3, 8, 0]);

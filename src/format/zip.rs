@@ -1718,11 +1718,14 @@ fn parse_central_entries(
             flags,
             deflate_level: flags & FLAG_DEFLATE_LEVEL,
             // A directory entry is dropped only if another entry lies inside
-            // it; see `keep_empty_directories`.
+            // it; see `keep_empty_directories`. Its payload is empty, or a
+            // Deflate stream (as Java tools write) that the build still decodes
+            // and checks against the CRC and size before the entry is dropped,
+            // so one pass drops what a second would.
             skip: strip_metadata
                 && name.last() == Some(&b'/')
-                && compressed_size == 0
-                && uncompressed_size == 0,
+                && uncompressed_size == 0
+                && (compressed_size == 0 || (method == 8 && flags & FLAG_ENCRYPTED == 0)),
             extra_policy,
             source_deflate_bits: 0,
             output_deflate_bits: 0,

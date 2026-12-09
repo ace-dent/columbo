@@ -7859,10 +7859,20 @@ and after the archive. A self-extractor's stub before the first local record
 stays: a prefix with `MZ`, ELF, Mach-O or `#!` magic is the program the file
 runs as, so the stripped archive is written behind it, with offsets that count
 it, and a signed stub's Certificate Table entry is cleared
-([Signed archives](#zip)). It removes a directory entry (a name ending in `/`, with
-zero sizes) only when another entry's name lies inside that directory, since
-extracting that entry creates the directory; a directory that holds nothing
-exists only through its own entry, so that entry stays.
+([Signed archives](#zip)). It removes a directory entry (a name ending in `/`,
+with a decoded size of zero and no data, or an unencrypted Deflate stream, as
+Java tools write) only when another entry's name lies inside that directory,
+since extracting that entry creates the directory; a directory that holds
+nothing exists only through its own entry, so that entry stays. A Deflate
+directory entry is still decoded and checked against its CRC and size before it
+is removed, so a damaged one fails the archive, and one pass removes every
+entry a second pass would.
+
+A removed directory entry takes its own information with it. Extractors then
+create the directory with default permissions and the extraction time, instead
+of the entry's permissions and timestamp, and programs that look up a directory
+inside a JAR, such as Java's `ClassLoader.getResource` or Spring's classpath
+scanning, no longer find it. Without `--strip`, every directory entry is kept.
 
 Unencrypted method-0 and method-8 members lose their extra fields in both
 headers, except the Info-ZIP Unicode path field `0x7075` when the UTF-8 flag
