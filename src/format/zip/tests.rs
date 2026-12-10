@@ -489,7 +489,7 @@ fn preserves_encrypted_entries_that_use_data_descriptors() {
 
     let result = optimize(&input, &Options::default()).unwrap();
     assert_eq!(result.data, input);
-    assert_eq!(deflate_stream_count(&input).unwrap(), 0);
+    assert_eq!(deflate_stream_count(&input, false).unwrap(), 0);
 }
 
 #[test]
@@ -497,7 +497,7 @@ fn default_always_stores_a_tiny_deflate_member() {
     // One-byte stored Deflate block containing "x".
     let deflate = [0x01, 0x01, 0x00, 0xfe, 0xff, b'x'];
     let input = single_entry_archive(8, &deflate, crc32_update(0, b"x"), 1, false, false);
-    assert_eq!(deflate_stream_count(&input).unwrap(), 1);
+    assert_eq!(deflate_stream_count(&input, false).unwrap(), 1);
     let result = optimize(&input, &Options::default()).unwrap();
 
     assert_eq!(result.data.len(), input.len() - 5);
@@ -1360,6 +1360,41 @@ fn strip_keeps_directory_entries_that_hold_no_other_entry() {
         optimize(&stripped.data, &options).unwrap().data,
         stripped.data
     );
+}
+
+#[test]
+fn stream_numbers_leave_out_entries_that_strip_drops() {
+    let deflate = |name, payload, decoded: &[u8]| ExtraMember {
+        name,
+        method: 8,
+        flags: 0,
+        payload,
+        crc: crc32_update(0, decoded),
+        uncompressed_size: decoded.len() as u32,
+        local_extra: &[],
+        central_extra: &[],
+    };
+    // An empty Deflate block, and a fixed block holding "a".
+    let (empty, a) = (&[0x03, 0x00][..], &[0x4b, 0x04, 0x00][..]);
+    let members = [
+        deflate(b"java/", empty, b""),
+        deflate(b"java/a", a, b"a"),
+        deflate(b"lone/", empty, b""),
+        deflate(b"b", a, b"a"),
+    ];
+    let input = archive_with_extras(&members);
+    let ids = |data: &[u8], strip_metadata| {
+        stream_ids(&preflight(data, strip_metadata, u64::MAX).unwrap().entries)
+    };
+
+    assert_eq!(deflate_stream_count(&input, false).unwrap(), 4);
+    assert_eq!(ids(&input, false), [Some(1), Some(2), Some(3), Some(4)]);
+    // --strip drops "java/", so it gets no number, and the rebuilt archive,
+    // without it, numbers each kept member as the source did.
+    assert_eq!(deflate_stream_count(&input, true).unwrap(), 3);
+    assert_eq!(ids(&input, true), [None, Some(1), Some(2), Some(3)]);
+    let rebuilt = archive_with_extras(&members[1..]);
+    assert_eq!(ids(&rebuilt, false), [Some(1), Some(2), Some(3)]);
 }
 
 #[test]

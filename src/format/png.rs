@@ -128,7 +128,7 @@ fn empty_chunk_replacements(chunk_count: usize) -> Result<Vec<Option<CompressedB
 
 pub(super) fn deflate_stream_count(input: &[u8], strip_metadata: bool) -> Result<usize> {
     let parsed = preflight(input, strip_metadata)?;
-    stream_count(&parsed)
+    stream_count(&parsed, strip_metadata)
 }
 
 pub(super) fn preflight(input: &[u8], strip_metadata: bool) -> Result<ParsedPng<'_>> {
@@ -146,11 +146,11 @@ pub(super) fn default_rerun_may_run_beside_max(input: &[u8], strip_metadata: boo
     })
 }
 
-pub(super) fn stream_count(parsed: &ParsedPng<'_>) -> Result<usize> {
+pub(super) fn stream_count(parsed: &ParsedPng<'_>, strip_metadata: bool) -> Result<usize> {
     let compressed_metadata = parsed
         .chunks
         .iter()
-        .filter(|chunk| supported_compressed_metadata(chunk))
+        .filter(|chunk| supported_compressed_metadata(chunk, strip_metadata))
         .count();
     1_usize
         .checked_add(parsed.fdat_frames.len())
@@ -241,7 +241,7 @@ fn optimize_preflight_once(
         remaining: options.max_decoded_bytes,
         deadline: SearchDeadline::new(options),
     };
-    let metadata_stream_ids = metadata_stream_ids(parsed)?;
+    let metadata_stream_ids = metadata_stream_ids(parsed, options.strip_metadata)?;
 
     // Default first gives small compressed metadata streams a short probe
     // (limits from Columbo's C implementation), so a profile or text comment
@@ -812,15 +812,22 @@ fn optimize_cached_compressed_parent(
 }
 
 /// Whether a compressed metadata body starts a zlib stream Columbo can
-/// optimize. Any other body only resembles zlib: it is copied unchanged and
-/// gets no stream identifier, so verbose output does not report it.
-fn supported_compressed_metadata(chunk: &Chunk<'_>) -> bool {
-    compressed_zlib_offset(chunk.kind, chunk.data)
-        .and_then(|offset| chunk.data.get(offset..))
-        .is_some_and(zlib::is_supported_stream)
+/// optimize, in a chunk the output keeps. Any other body only resembles zlib:
+/// it is copied unchanged and gets no stream identifier, so verbose output does
+/// not report it, and neither is a chunk that `--strip` removes counted.
+fn supported_compressed_metadata(chunk: &Chunk<'_>, strip_metadata: bool) -> bool {
+    // --strip removes every chunk kind that holds compressed metadata.
+    debug_assert!(
+        compressed_zlib_offset(chunk.kind, chunk.data).is_none()
+            || should_strip_kind(chunk.kind, true)
+    );
+    !strip_metadata
+        && compressed_zlib_offset(chunk.kind, chunk.data)
+            .and_then(|offset| chunk.data.get(offset..))
+            .is_some_and(zlib::is_supported_stream)
 }
 
-fn metadata_stream_ids(parsed: &ParsedPng<'_>) -> Result<Vec<Option<usize>>> {
+fn metadata_stream_ids(parsed: &ParsedPng<'_>, strip_metadata: bool) -> Result<Vec<Option<usize>>> {
     let mut next_id = parsed
         .fdat_frames
         .len()
@@ -830,7 +837,7 @@ fn metadata_stream_ids(parsed: &ParsedPng<'_>) -> Result<Vec<Option<usize>>> {
     ids.try_reserve_exact(parsed.chunks.len())
         .map_err(|_| Error::allocation("PNG stream identifiers"))?;
     for chunk in &parsed.chunks {
-        if supported_compressed_metadata(chunk) {
+        if supported_compressed_metadata(chunk, strip_metadata) {
             ids.push(Some(next_id));
             next_id = next_id
                 .checked_add(1)

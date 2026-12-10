@@ -591,16 +591,18 @@ fn compressed_metadata_counts_after_image_streams() {
     input.extend(chunk(*b"zTXt", &text));
     input.extend(chunk(*b"IEND", &[]));
 
-    assert_eq!(deflate_stream_count(&input, false).unwrap(), 2);
-    let parsed = parse(&input, false).unwrap();
-    assert_eq!(
-        metadata_stream_ids(&parsed)
+    let ids = |strip_metadata| {
+        metadata_stream_ids(&parse(&input, strip_metadata).unwrap(), strip_metadata)
             .unwrap()
             .into_iter()
             .flatten()
-            .collect::<Vec<_>>(),
-        vec![2]
-    );
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(deflate_stream_count(&input, false).unwrap(), 2);
+    assert_eq!(ids(false), vec![2]);
+    // --strip removes the zTXt, so it is neither counted nor reported.
+    assert_eq!(deflate_stream_count(&input, true).unwrap(), 1);
+    assert!(ids(true).is_empty());
 }
 
 #[test]
@@ -1794,7 +1796,7 @@ fn bounded_max_precomputes_complete_metadata_floors() {
         ..Options::default()
     };
     let parsed = parse(&input, false).unwrap();
-    let stream_ids = metadata_stream_ids(&parsed).unwrap();
+    let stream_ids = metadata_stream_ids(&parsed, false).unwrap();
     let mut cached = Vec::new();
     cached.resize_with(parsed.chunks.len(), || None);
     let mut budget = DecodeBudget {

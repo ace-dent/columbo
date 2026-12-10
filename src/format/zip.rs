@@ -221,8 +221,8 @@ fn has_consistent_end_layout(input: &[u8]) -> bool {
             || read_le32(input, central_offset as usize) == Some(CENTRAL_DIRECTORY_HEADER))
 }
 
-pub(super) fn deflate_stream_count(input: &[u8]) -> Result<usize> {
-    let parsed = preflight(input, false, u64::MAX)?;
+pub(super) fn deflate_stream_count(input: &[u8], strip_metadata: bool) -> Result<usize> {
+    let parsed = preflight(input, strip_metadata, u64::MAX)?;
     Ok(stream_count(&parsed))
 }
 
@@ -230,8 +230,30 @@ pub(super) fn stream_count(parsed: &ParsedZip) -> usize {
     parsed
         .entries
         .iter()
-        .filter(|entry| entry_is_deflate_stream(entry))
+        .filter(|entry| entry_has_stream_id(entry))
         .count()
+}
+
+/// Each entry's Deflate stream number in progress reports, counting from 1 in
+/// central directory order. The rebuilt archive keeps every entry `--strip`
+/// does not drop, in order and with its method, so numbering it again gives
+/// each member the number it had in the source.
+fn stream_ids(entries: &[Entry]) -> Vec<Option<usize>> {
+    let mut next_id = 0_usize;
+    entries
+        .iter()
+        .map(|entry| {
+            entry_has_stream_id(entry).then(|| {
+                next_id += 1;
+                next_id
+            })
+        })
+        .collect()
+}
+
+/// An unencrypted, non-empty Deflate member that `--strip` does not drop.
+fn entry_has_stream_id(entry: &Entry) -> bool {
+    entry_is_deflate_stream(entry) && !entry.skip
 }
 
 pub(super) fn preflight(
@@ -626,19 +648,7 @@ fn optimize_once(
     let eocd_offset = parsed.eocd_offset;
     let central_offset = parsed.central_offset;
     let mut entries = parsed.entries.clone();
-    let mut next_stream_id = 1_usize;
-    let stream_ids: Vec<Option<usize>> = entries
-        .iter()
-        .map(|entry| {
-            if entry_is_deflate_stream(entry) {
-                let id = next_stream_id;
-                next_stream_id = next_stream_id.saturating_add(1);
-                Some(id)
-            } else {
-                None
-            }
-        })
-        .collect();
+    let stream_ids = stream_ids(&entries);
     // `preflight` already limited the declared expanded size and rejected
     // overlapping local records, so a hostile central directory cannot point
     // many entries at one large record.
@@ -942,20 +952,8 @@ fn finalize_store_fallback(
         let parsed = preflight(input, false, options.max_decoded_bytes)?;
         let mut entries = parsed.entries;
         let report_store_changes = options.verbose;
-        let stream_ids: Vec<Option<usize>> = if report_store_changes {
-            let mut next_stream_id = 1_usize;
-            entries
-                .iter()
-                .map(|entry| {
-                    if entry_is_deflate_stream(entry) {
-                        let id = next_stream_id;
-                        next_stream_id = next_stream_id.saturating_add(1);
-                        Some(id)
-                    } else {
-                        None
-                    }
-                })
-                .collect()
+        let stream_ids = if report_store_changes {
+            stream_ids(&entries)
         } else {
             Vec::new()
         };

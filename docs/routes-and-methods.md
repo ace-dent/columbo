@@ -11867,7 +11867,11 @@ reclaim passes and all its lineages; concurrent lineages are labeled separately.
 - the format and the number of Deflate streams, then one report per stream
   titled `Deflate stream N`, with its lineage label (`metadata probe`, `default
   floor`, `direct max`, `refined default` or `reclaimed time`) and, for an APNG
-  frame, the `duplicates` it stands for;
+  frame, the `duplicates` it stands for. A PNG metadata chunk or ZIP directory
+  entry that `--strip` removes is neither counted nor numbered. A ZIP member of
+  at most 4 decoded bytes is numbered but not searched: the `ZIP method
+  changes` section lists it under its number when it is stored, as it does a
+  larger member that Max stores;
 - source opportunities: same-distance runs and balanced-tree opportunities, and
   in strict mode a `Strict normalization · … · canonicalized N blocks` line when
   length-258 aliases were rewritten;

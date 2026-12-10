@@ -516,7 +516,7 @@ fn optimize_pass(
         Format::Png => {
             let parsed = png::preflight(input, options.strip_metadata)?;
             let count = if reporting {
-                Some(png::stream_count(&parsed)?)
+                Some(png::stream_count(&parsed, options.strip_metadata)?)
             } else {
                 None
             };
@@ -571,7 +571,7 @@ pub(crate) fn deflate_stream_count(
         Format::Auto | Format::Raw | Format::Zlib => Ok(1),
         Format::Png => png::deflate_stream_count(input, options.strip_metadata),
         Format::Gzip => gzip::deflate_stream_count(input, options.max_decoded_bytes),
-        Format::Zip => zip::deflate_stream_count(input),
+        Format::Zip => zip::deflate_stream_count(input, options.strip_metadata),
     }
 }
 

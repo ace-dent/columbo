@@ -246,7 +246,8 @@ pub fn optimize_with_runs(
 /// Container declarations alone are not trusted: PNG/APNG and GZIP inputs are
 /// parsed far enough to distinguish physical streams, and only unencrypted,
 /// non-empty Deflate ZIP members are counted. PNG counts include fdAT frames
-/// and zlib-compressed metadata chunks.
+/// and zlib-compressed metadata chunks. Chunks and ZIP entries that
+/// [`Options::strip_metadata`] removes are not counted.
 pub fn deflate_stream_count(input: &[u8], format: Format, options: &Options) -> Result<usize> {
     format::deflate_stream_count(input, format, options)
 }
