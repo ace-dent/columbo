@@ -91,7 +91,7 @@ fn output_window_normalization_does_not_hide_an_invalid_source_window() {
     input.extend_from_slice(&[0x03, 0x06, 0x00, 0x00]);
     input.extend_from_slice(&crate::checksum::test_support::adler32(&[0; 260]).to_be_bytes());
     assert!(optimize(&input, &Options::default()).is_ok());
-    input[..2].copy_from_slice(&optimized_header(0));
+    input[..2].copy_from_slice(&zlib_header(0, FLEVEL_MAXIMUM));
     let error = optimize(
         &input,
         &Options {
@@ -113,13 +113,16 @@ fn rejects_too_short_stream() {
 }
 
 #[test]
-fn an_unchanged_stream_keeps_its_source_header() {
+fn an_unchanged_stream_gets_the_smallest_window_and_keeps_its_flevel() {
     // Empty fixed-Huffman Deflate stream followed by Adler-32(""), which
-    // Columbo cannot improve, so the 32 KiB window and FLEVEL 0 (fastest)
-    // stay as they are.
+    // Columbo cannot improve: the 32 KiB window shrinks to 256 bytes, and
+    // FLEVEL 0 (fastest) stays, since the source's encoder made the stream.
     let input = [0x78, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01];
     let result = optimize(&input, &Options::default()).unwrap();
-    assert_eq!(result.data, input);
+    assert_eq!(
+        result.data,
+        [0x08, 0x1d, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]
+    );
     assert!(!result.timed_out);
 }
 
@@ -156,7 +159,7 @@ fn window_header_tracks_every_distance_boundary() {
         (16_385, 7),
         (32_768, 7),
     ] {
-        let header = optimized_header(distance);
+        let header = zlib_header(distance, FLEVEL_MAXIMUM);
         assert_eq!(header[0] >> 4, expected_cinfo, "distance={distance}");
         assert_eq!(header[0] & 0x0f, 8, "distance={distance}");
         assert_eq!(header[1] >> 6, 3, "distance={distance}");

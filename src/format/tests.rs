@@ -465,6 +465,20 @@ fn raw_suffix_is_preserved_or_explicitly_stripped() {
 }
 
 #[test]
+fn stripping_does_not_write_a_header_only_change() {
+    // An empty stream Columbo cannot improve, with a 32 KiB window: its window
+    // shrinks, which saves no byte or meaningful bit.
+    let input = [0x78, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01];
+    let options = Options {
+        strip_metadata: true,
+        ..Options::default()
+    };
+    let result = optimize(&input, Format::Zlib, &options).unwrap();
+    assert_ne!(result.data, input);
+    assert!(!result.should_replace());
+}
+
+#[test]
 fn stripping_only_padding_does_not_replace_the_file() {
     let result = optimize(
         &[0x03, 0xfc],
@@ -499,7 +513,7 @@ fn raw_suffix_requires_explicit_format_to_avoid_false_detection() {
 }
 
 #[test]
-fn auto_detects_every_rfc_1950_window_and_keeps_an_unchanged_header() {
+fn auto_detects_every_rfc_1950_window_and_emits_the_smallest_window() {
     for cinfo in 0..=7 {
         for flevel in 0..=3 {
             let mut input = zlib_header(cinfo, flevel, false).to_vec();
@@ -507,8 +521,16 @@ fn auto_detects_every_rfc_1950_window_and_keeps_an_unchanged_header() {
             input.extend_from_slice(&1_u32.to_be_bytes()); // Adler-32("").
 
             let optimized = optimize(&input, Format::Auto, &Options::default()).unwrap();
-            // The empty stream is unchanged, so it keeps its header.
-            assert_eq!(optimized.data, input, "CINFO={cinfo}, FLEVEL={flevel}");
+            // The empty stream is unchanged, so it keeps its FLEVEL and its
+            // window shrinks to 256 bytes.
+            let context = format!("CINFO={cinfo}, FLEVEL={flevel}");
+            assert_eq!(
+                optimized.data[..2],
+                zlib_header(0, flevel, false),
+                "{context}"
+            );
+            assert_eq!(optimized.data[2..], input[2..], "{context}");
+            assert!(!optimized.should_replace(), "{context}");
         }
     }
 }

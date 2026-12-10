@@ -1535,7 +1535,7 @@ fn rebuilds_apng_frame_streams_and_sequence_numbers() {
 }
 
 #[test]
-fn relaxed_compressed_metadata_keeps_an_unchanged_stream_header() {
+fn relaxed_compressed_metadata_gives_an_unchanged_stream_the_smallest_window() {
     let empty_zlib = [0x78, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01];
     let mut metadata = b"Comment\0\0".to_vec();
     metadata.extend_from_slice(&empty_zlib);
@@ -1560,7 +1560,9 @@ fn relaxed_compressed_metadata_keeps_an_unchanged_stream_header() {
         .find(|chunk| chunk.kind == *b"zTXt")
         .expect("compressed metadata should be retained");
     let offset = compressed_zlib_offset(metadata.kind, metadata.data).unwrap();
-    assert_eq!(metadata.data[offset..], empty_zlib);
+    // The stream is unchanged, so only its window shrinks, to 256 bytes.
+    assert_eq!(metadata.data[offset..offset + 2], [0x08, 0x1d]);
+    assert_eq!(metadata.data[offset + 2..], empty_zlib[2..]);
 }
 
 #[test]

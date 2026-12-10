@@ -10,6 +10,8 @@ use columbo::{optimize, optimize_with_runs, ErrorKind, Format, Options, MAX_EXPA
 
 const EMPTY_RAW: &[u8] = &[0x03, 0x00];
 const EMPTY_ZLIB: &[u8] = &[0x78, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01];
+/// `EMPTY_ZLIB` with the smallest window, 256 bytes, and its FLEVEL 0 kept.
+const NORMALIZED_EMPTY_ZLIB: &[u8] = &[0x08, 0x1d, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01];
 /// One stored byte followed by an empty final fixed block. Its 0x78, 0x01
 /// prefix is also a valid RFC 1950 header, making byte-only detection
 /// ambiguous.
@@ -22,8 +24,9 @@ fn auto_detection_and_explicit_modes_agree() {
     let explicit = optimize(EMPTY_ZLIB, Format::Zlib, &options).unwrap();
 
     assert_eq!(automatic, explicit);
-    // Columbo cannot improve the empty stream, so it is returned unchanged.
-    assert_eq!(automatic.data, EMPTY_ZLIB);
+    // Columbo cannot improve the empty stream, so only its window shrinks.
+    assert_eq!(automatic.data, NORMALIZED_EMPTY_ZLIB);
+    assert!(!automatic.should_replace());
 }
 
 #[test]
@@ -106,7 +109,7 @@ fn reusable_options_are_safe_across_threads() {
         .collect();
 
     for worker in workers {
-        assert_eq!(worker.join().unwrap().data, EMPTY_ZLIB);
+        assert_eq!(worker.join().unwrap().data, NORMALIZED_EMPTY_ZLIB);
     }
 }
 
