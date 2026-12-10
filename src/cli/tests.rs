@@ -257,7 +257,7 @@ fn padding_only_rewrite_without_a_meaningful_saving_does_not_replace_in_place() 
 }
 
 #[test]
-fn strip_writes_padding_cleanup_even_without_a_size_or_bit_saving() {
+fn strip_keeps_a_file_whose_only_change_is_zeroed_padding() {
     let directory = unique_test_directory();
     let input = directory.join("input.deflate");
     fs::write(&input, [0x03, 0xfc]).unwrap();
@@ -274,7 +274,8 @@ fn strip_writes_padding_cleanup_even_without_a_size_or_bit_saving() {
         destination: Destination::InPlace,
     })
     .unwrap();
-    assert_eq!(fs::read(input).unwrap(), [0x03, 0]);
+    // Zeroing the padding saves no byte or meaningful bit.
+    assert_eq!(fs::read(input).unwrap(), [0x03, 0xfc]);
     fs::remove_dir_all(directory).unwrap();
 }
 

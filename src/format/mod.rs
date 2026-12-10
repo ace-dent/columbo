@@ -541,14 +541,7 @@ fn optimize_pass(
         }
     };
     crate::progress::finish_file(options);
-    result.map(|mut optimized| {
-        // --strip requests a rewrite even when it saves no bytes or strict
-        // mode makes the stream larger.
-        if options.strip_metadata && optimized.data != input {
-            optimized.require_rewrite();
-        }
-        optimized
-    })
+    result
 }
 
 pub(crate) fn deflate_stream_count(

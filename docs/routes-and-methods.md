@@ -513,8 +513,9 @@ For example, take a 1,000-byte raw source stream with 7,996 meaningful bits. A
 bits saves 8 bits, one whole byte, although its meaningful bits fell by only 4.
 
 The CLI replaces a file only when `Optimization::should_replace()` is true:
-`bits_saved` is nonzero, `--strip` changed the output, or ZIP's mandatory Store
-normalization of a tiny member applies ([ZIP](#zip)). Otherwise it leaves the
+`bits_saved` is nonzero, or ZIP's mandatory Store normalization of a tiny member
+applies ([ZIP](#zip)). With `--strip`, what it removes counts as saved bytes;
+a change that saves no byte or meaningful bit is not written. Otherwise it leaves the
 file unchanged, or copies the input to a missing `--out` file. With `--dry-run`,
 it only reports.
 
@@ -527,8 +528,9 @@ bits are kept, since they belong to the source bytes.
 With `--strip`, Columbo zeroes the stored-block alignment bits and the
 final-byte padding of the selected stream, a kept source included
 ([`src/deflate/parse.rs`](../src/deflate/parse.rs) `normalize_padding`). The
-zeroed bits are not counted in `removed_data_bytes`, but any changed output is
-written under `--strip`.
+zeroed bits are not counted in `removed_data_bytes` and save no meaningful bit,
+so zeroed padding alone does not replace a file; a file that `--strip` replaces
+for another saving carries it.
 
 ### Bit alignment
 
@@ -879,11 +881,11 @@ Which container streams take it after the file deadline is in
 
 **Library versus CLI.** The library returns the selected bytes in
 `Optimization::data`, even when a strict repair made them larger. A larger
-output has `bits_saved` of 0, so `should_replace()` is false unless a rewrite is
-required ([Meaningful bits](#meaningful-bits)). The CLI therefore writes a
-larger strict output only when a rewrite is required anyway: `--strip` changed
-the file, or ZIP's mandatory Store normalization applies. It does not write an
-equal-size strict repair that saves no meaningful bit either.
+output has `bits_saved` of 0, so `should_replace()` is false unless ZIP's
+mandatory Store normalization requires a rewrite
+([Meaningful bits](#meaningful-bits)). The CLI therefore does not write a file
+that strict repairs made larger, with or without `--strip`, nor an equal-size
+strict repair that saves no meaningful bit.
 
 **Wrapper rebuilds.** A wrapper can change without a saving. A zlib stream that
 Columbo changed, by an equal-size strict repair for example, gets a new header

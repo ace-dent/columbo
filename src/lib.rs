@@ -130,10 +130,11 @@ impl Optimization {
 
     /// Whether the selected bytes should replace the source representation.
     ///
-    /// Usually equivalent to `bits_saved != 0`. Also true for a mandatory
-    /// equal-sized wrapper normalization (a ZIP member of at most four decoded
-    /// bytes changed from Deflate to Store), and for any changed output when
-    /// [`Options::strip_metadata`] is set.
+    /// Usually equivalent to `bits_saved != 0`, with [`Options::strip_metadata`]
+    /// too: what it removes counts as saved bytes, and zeroed padding alone
+    /// saves nothing. Also true for a mandatory equal-sized wrapper
+    /// normalization (a ZIP member of at most four decoded bytes changed from
+    /// Deflate to Store).
     pub fn should_replace(&self) -> bool {
         self.bits_saved != 0 || self.rewrite_required
     }

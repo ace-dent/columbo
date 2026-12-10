@@ -25,7 +25,7 @@ columbo - < image.png > smaller.png     # read stdin, write stdout
 The format of each input is detected automatically, and several inputs are processed one after another.
 
 > [!IMPORTANT]
-> Inputs are optimized **in place** unless you pass `--out`, `--stdout`, or `--dry-run`. A file is replaced only when Columbo saves at least one bit or `--strip` removes something.
+> Inputs are optimized **in place** unless you pass `--out`, `--stdout`, or `--dry-run`. A file is replaced only when Columbo saves at least one byte or meaningful Deflate bit, counting what `--strip` removes.
 
 ### Options
 

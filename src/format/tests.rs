@@ -465,7 +465,7 @@ fn raw_suffix_is_preserved_or_explicitly_stripped() {
 }
 
 #[test]
-fn stripping_padding_is_written_without_claiming_compression_savings() {
+fn stripping_only_padding_does_not_replace_the_file() {
     let result = optimize(
         &[0x03, 0xfc],
         Format::Raw,
@@ -476,10 +476,11 @@ fn stripping_padding_is_written_without_claiming_compression_savings() {
         },
     )
     .unwrap();
+    // The padding is zeroed, but that saves no byte or meaningful bit.
     assert_eq!(result.data, [0x03, 0]);
     assert_eq!(result.bits_saved, 0);
     assert_eq!(result.removed_data_bytes, 0);
-    assert!(result.should_replace());
+    assert!(!result.should_replace());
 }
 
 #[test]
