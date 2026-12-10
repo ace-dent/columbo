@@ -874,15 +874,13 @@ fn other_extra_fields_are_copied_and_do_not_block() {
     let result = optimize(&input, &Options::default()).unwrap();
     assert_eq!(result.blocking_metadata(), None);
     assert!(result.bits_saved > 0);
-    // Only XFL changes: the stream did, so it is marked maximum.
-    let mut header = input[..12 + extra.len()].to_vec();
-    header[8] = XFL_MAXIMUM;
-    assert_eq!(result.data[..header.len()], header);
+    // The header, extra field included, is copied unchanged.
+    assert_eq!(result.data[..12 + extra.len()], input[..12 + extra.len()]);
 }
 
 #[test]
-fn xfl_marks_changed_members_maximum_and_keeps_unchanged_ones() {
-    // XFL 4 (fastest), with a header CRC that must follow the change.
+fn xfl_stays_the_sources_for_changed_and_merged_members() {
+    // XFL 4 (fastest), with a header CRC that must still match.
     let mut changed = member_with_extra(b"Ap\x00\x00");
     changed[8] = 4;
     changed[3] |= FHCRC;
@@ -900,12 +898,12 @@ fn xfl_marks_changed_members_maximum_and_keeps_unchanged_ones() {
         };
         let result = optimize(&changed, &options).unwrap();
         assert!(result.bits_saved > 0);
-        assert_eq!(result.data[8], XFL_MAXIMUM);
-        // Preflight checks the recomputed header CRC.
+        assert_eq!(result.data[..18], changed[..18]);
+        // Preflight checks the header CRC.
         preflight(&result.data, u64::MAX).unwrap();
         assert_eq!(optimize(&unchanged, &options).unwrap().data, unchanged);
 
-        // A merged member's stream is always Columbo's.
+        // A merged member keeps the first member's XFL.
         let mut members = unchanged.clone();
         members.extend_from_slice(&unchanged);
         let strip = Options {
@@ -914,6 +912,6 @@ fn xfl_marks_changed_members_maximum_and_keeps_unchanged_ones() {
         };
         let merged = optimize(&members, &strip).unwrap();
         assert_eq!(preflight(&merged.data, u64::MAX).unwrap().len(), 1);
-        assert_eq!(merged.data[8], XFL_MAXIMUM);
+        assert_eq!(merged.data[8], 4);
     }
 }

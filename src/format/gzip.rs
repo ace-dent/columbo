@@ -23,8 +23,6 @@ const FEXTRA: u8 = 0x04;
 const FNAME: u8 = 0x08;
 const FCOMMENT: u8 = 0x10;
 const RESERVED_FLAGS: u8 = 0xe0;
-/// XFL value for "compressor used maximum compression, slowest algorithm".
-const XFL_MAXIMUM: u8 = 2;
 const OUTPUT_ALLOCATION: &str = "GZIP output";
 /// Bounds per-member parser and checksum work: RFC 1952 allows any number of
 /// members, and an empty member is only 20 bytes.
@@ -277,7 +275,6 @@ fn write_member(
     options: &Options,
     output: &mut Vec<u8>,
 ) -> Result<()> {
-    let header_start = output.len();
     let has_optional_metadata = member.flags & (FEXTRA | FNAME | FCOMMENT | FHCRC) != 0;
     if options.strip_metadata && has_optional_metadata {
         let mut header = [0_u8; 10];
@@ -291,17 +288,6 @@ fn write_member(
             &input[member.start..member.payload_start],
             OUTPUT_ALLOCATION,
         )?;
-    }
-    // XFL records the compressor's effort: maximum once Columbo changed the
-    // stream, the source's otherwise. A kept header CRC covers it.
-    if *payload != input[member.payload_start..member.trailer_start] {
-        let header = &mut output[header_start..];
-        header[8] = XFL_MAXIMUM;
-        if header[3] & FHCRC != 0 {
-            let crc_start = header.len() - 2;
-            let crc = crc32_update(0, &header[..crc_start]) as u16;
-            header[crc_start..].copy_from_slice(&crc.to_le_bytes());
-        }
     }
     try_append_bytes(output, payload, OUTPUT_ALLOCATION)?;
     try_append_bytes(
@@ -439,15 +425,13 @@ fn write_member_run(
     let mut header = [0_u8; 10];
     header.copy_from_slice(&input[first.start..first.start + 10]);
     // FTEXT says the decoded data is probably text, so the merged member keeps
-    // it only when every member set it. MTIME and OS are the first member's,
-    // which is the header gzip itself reads for the whole file. XFL marks the
-    // joined stream, which Columbo wrote, as maximum compression.
+    // it only when every member set it. MTIME, XFL and OS are the first
+    // member's, which is the header gzip itself reads for the whole file.
     header[3] = if members.iter().all(|member| member.flags & FTEXT != 0) {
         FTEXT
     } else {
         0
     };
-    header[8] = XFL_MAXIMUM;
     try_append_bytes(output, &header, OUTPUT_ALLOCATION)?;
     try_append_bytes(output, &joined.data, OUTPUT_ALLOCATION)?;
     try_append_bytes(output, &joined.crc32.to_le_bytes(), OUTPUT_ALLOCATION)?;

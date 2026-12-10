@@ -27,10 +27,9 @@ const ZIP64_END_OF_CENTRAL_DIRECTORY: u32 = 0x0606_4b50;
 
 const FLAG_ENCRYPTED: u16 = 0x0001;
 const FLAG_DATA_DESCRIPTOR: u16 = 0x0008;
-/// Bits 1–2 record a Deflate member's compression effort; `0b01` is maximum.
-/// Other methods leave them unused.
+/// Bits 1–2 record a Deflate member's compression effort, which Columbo keeps,
+/// since it keeps the encoder's matches. Other methods leave them unused.
 const FLAG_DEFLATE_LEVEL: u16 = 0x0006;
-const FLAG_DEFLATE_MAXIMUM: u16 = 0x0002;
 const FLAG_UTF8_NAME: u16 = 0x0800;
 /// Info-ZIP Unicode Path: the member's UTF-8 name, which extractors use when
 /// it matches the header name's CRC-32 and the UTF-8 flag is clear.
@@ -143,8 +142,7 @@ struct Entry {
     /// The source's general-purpose flags, which preflight checked against the
     /// local header.
     flags: u16,
-    /// The output's bits 1–2: the source's, or maximum once Columbo changed a
-    /// Deflate stream, or none once a member is stored.
+    /// The output's bits 1–2: the source's, or none once a member is stored.
     deflate_level: u16,
     skip: bool,
     extra_policy: ExtraPolicy,
@@ -1867,13 +1865,6 @@ fn build_local_entry(
             entry.output_deflate_bits = raw.info.deflate_bits;
             payload = Cow::Owned(raw.data);
         }
-        // Mark the Deflate effort as maximum once Columbo changed the stream,
-        // and keep the source's otherwise.
-        entry.deflate_level = if *payload != *source_payload {
-            FLAG_DEFLATE_MAXIMUM
-        } else {
-            entry.flags & FLAG_DEFLATE_LEVEL
-        };
     }
 
     let name_end = 30 + le16(&input[position..position + 30], 26) as usize;

@@ -117,17 +117,17 @@ pub(super) fn optimize_embedded(
     let stream_end =
         checked_stream_end(input, raw.consumed, raw.info.max_distance, raw.info.adler32)?;
 
-    // An unchanged stream keeps its source Deflate data and FLEVEL hint. Strict
-    // output can grow, since it may need a larger Huffman alphabet; without
-    // strict mode or --strip, a larger result also falls back to the source
+    // Strict output can grow, since it may need a larger Huffman alphabet;
+    // without strict mode or --strip, a larger result falls back to the source
     // stream.
     let keep_source = raw.data[..] == raw_input[..raw.consumed]
         || (raw.data.len() > raw.consumed && !options.strict && !options.strip_metadata);
-    let mut data = if keep_source {
+    let (max_distance, mut data) = if keep_source {
         raw.info.deflate_bits = raw.info.source_deflate_bits;
-        let mut data = try_copy_bytes(&input[..stream_end], OUTPUT_ALLOCATION)?;
-        data[..2].copy_from_slice(&zlib_header(raw.info.max_distance, input[1]));
-        data
+        (
+            raw.info.max_distance,
+            try_copy_bytes(&input[..stream_end], OUTPUT_ALLOCATION)?,
+        )
     } else {
         let output_size = raw
             .data
@@ -135,11 +135,12 @@ pub(super) fn optimize_embedded(
             .checked_add(6)
             .ok_or_else(|| Error::new("zlib output is too large"))?;
         let mut data = try_vec_with_capacity(output_size, OUTPUT_ALLOCATION)?;
-        data.extend_from_slice(&zlib_header(raw.output_max_distance, FLEVEL_MAXIMUM));
+        data.extend_from_slice(&input[..2]);
         data.extend_from_slice(&raw.data);
         data.extend_from_slice(&input[checksum_start..stream_end]);
-        data
+        (raw.output_max_distance, data)
     };
+    data[..2].copy_from_slice(&zlib_header(max_distance, input[1]));
 
     if !options.strip_metadata {
         try_append_bytes(&mut data, &input[stream_end..], OUTPUT_ALLOCATION)?;
@@ -201,12 +202,11 @@ pub(super) fn is_supported_stream(input: &[u8]) -> bool {
     input.len() >= 6 && has_rfc1950_header(input) && input[1] & 0x20 == 0
 }
 
-/// FLG with FLEVEL 3, maximum compression: the hint for a stream Columbo
-/// changed.
-const FLEVEL_MAXIMUM: u8 = 0b11 << 6;
-
 /// Build a zlib header with the smallest sufficient RFC 1950 window for
-/// `max_distance` and the FLEVEL hint from the top two bits of `flg`.
+/// `max_distance`, keeping FLEVEL from the source's FLG, `flg`.
+///
+/// FLEVEL records the effort of the encoder's match search, and Columbo keeps
+/// the source's matches, so the source's FLEVEL still describes the stream.
 ///
 /// FCHECK, the low five bits of FLG, makes the 16-bit header a multiple of 31.
 /// FDICT is clear because preset-dictionary streams are rejected earlier.

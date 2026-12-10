@@ -40,9 +40,10 @@ fn feedback_ihdr() -> [u8; 13] {
     data
 }
 
-fn assert_maximum_flevel(stream: &[u8]) {
-    assert!(zlib::has_rfc1950_header(stream));
-    assert_eq!(stream[1] >> 6, 3);
+/// `black_scanline_zlib`'s header after a rewrite: the smallest window, 256
+/// bytes, and the source's FLEVEL 0.
+fn assert_rebuilt_black_scanline_header(stream: &[u8]) {
+    assert_eq!(stream[..2], [0x08, 0x1d]);
 }
 
 #[test]
@@ -113,7 +114,7 @@ fn optimizes_and_revalidates_a_minimal_png() {
     let result = optimize(&input, &Options::default()).unwrap();
     assert!(result.data.len() <= input.len());
     let parsed = parse(&result.data, false).unwrap();
-    assert_maximum_flevel(&parsed.idat);
+    assert_rebuilt_black_scanline_header(&parsed.idat);
 }
 
 #[test]
@@ -1530,8 +1531,8 @@ fn rebuilds_apng_frame_streams_and_sequence_numbers() {
     let parsed = parse(&result.data, false).unwrap();
     assert_eq!(parsed.fdat_frames.len(), 1);
     assert_eq!(parsed.fdat_decoded_sizes, [2]);
-    assert_maximum_flevel(&parsed.idat);
-    assert_maximum_flevel(&parsed.fdat_frames[0]);
+    assert_rebuilt_black_scanline_header(&parsed.idat);
+    assert_rebuilt_black_scanline_header(&parsed.fdat_frames[0]);
 }
 
 #[test]

@@ -91,7 +91,8 @@ fn output_window_normalization_does_not_hide_an_invalid_source_window() {
     input.extend_from_slice(&[0x03, 0x06, 0x00, 0x00]);
     input.extend_from_slice(&crate::checksum::test_support::adler32(&[0; 260]).to_be_bytes());
     assert!(optimize(&input, &Options::default()).is_ok());
-    input[..2].copy_from_slice(&zlib_header(0, FLEVEL_MAXIMUM));
+    let header = zlib_header(0, input[1]);
+    input[..2].copy_from_slice(&header);
     let error = optimize(
         &input,
         &Options {
@@ -127,7 +128,7 @@ fn an_unchanged_stream_gets_the_smallest_window_and_keeps_its_flevel() {
 }
 
 #[test]
-fn a_changed_stream_gets_the_smallest_window_and_maximum_compression() {
+fn a_changed_stream_gets_the_smallest_window_and_keeps_its_flevel() {
     // A stored block of 1,000 bytes, which a Huffman block makes far smaller.
     let decoded = [b'a'; 1_000];
     for flevel in 0..4 {
@@ -140,9 +141,13 @@ fn a_changed_stream_gets_the_smallest_window_and_maximum_compression() {
         assert!(result.data.len() < input.len());
         assert!(has_rfc1950_header(&result.data));
         // The stored literals stay literals, so the 256-byte minimum window
-        // is enough.
+        // is enough. Columbo keeps the source's matches, so FLEVEL stays.
         assert_eq!(result.data[0], 0x08, "source FLEVEL {flevel}");
-        assert_eq!(result.data[1] >> 6, 3, "source FLEVEL {flevel}");
+        assert_eq!(
+            u16::from(result.data[1] >> 6),
+            flevel,
+            "source FLEVEL {flevel}"
+        );
     }
 }
 
@@ -159,7 +164,7 @@ fn window_header_tracks_every_distance_boundary() {
         (16_385, 7),
         (32_768, 7),
     ] {
-        let header = zlib_header(distance, FLEVEL_MAXIMUM);
+        let header = zlib_header(distance, 0xda);
         assert_eq!(header[0] >> 4, expected_cinfo, "distance={distance}");
         assert_eq!(header[0] & 0x0f, 8, "distance={distance}");
         assert_eq!(header[1] >> 6, 3, "distance={distance}");

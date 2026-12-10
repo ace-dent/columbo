@@ -1811,7 +1811,7 @@ fn signed_self_extractors_are_kept_unless_stripped() {
 }
 
 #[test]
-fn deflate_level_bits_mark_changed_members_maximum_and_stored_members_none() {
+fn deflate_level_bits_stay_the_sources_and_stored_members_lose_them() {
     // Bits 1–2 set to 0b10 (fast) in both headers of a member.
     let with_level = |mut archive: Vec<u8>| {
         let parsed = preflight(&archive, false, u64::MAX).unwrap();
@@ -1871,7 +1871,8 @@ fn deflate_level_bits_mark_changed_members_maximum_and_stored_members_none() {
             ..Options::default()
         };
         let result = optimize(&changed, &options).unwrap();
-        assert_eq!(level_bits(&result.data), (8, FLAG_DEFLATE_MAXIMUM));
+        assert!(result.data.len() < changed.len());
+        assert_eq!(level_bits(&result.data), (8, 0x0004));
         let result = optimize(&unchanged, &options).unwrap();
         assert_eq!(result.data, unchanged);
         let result = optimize(&stored, &options).unwrap();

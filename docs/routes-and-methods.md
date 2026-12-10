@@ -891,22 +891,18 @@ strict repair that saves no meaningful bit.
 Columbo writes gets a header with the smallest sufficient window, one whose
 Deflate data it left unchanged included
 ([zlib and raw Deflate](#zlib-and-raw-deflate)). A change that saves no
-meaningful bit has `bits_saved` of 0, so the CLI does not write it on its own. In relaxed mode without `--strip`, each wrapper (zlib, GZIP, PNG and
-ZIP) also falls back to its source data when the rebuilt result is larger than
-the input.
+meaningful bit has `bits_saved` of 0, so the CLI does not write it on its own.
+In relaxed mode without `--strip`, each wrapper (zlib, GZIP, PNG and ZIP) also
+falls back to its source data when the rebuilt result is larger than the input.
 
 **Compression-level hints.** zlib's FLEVEL (in PNG streams too), GZIP's XFL and
-ZIP's general-purpose bits 1–2 record how hard the compressor worked. A Deflate
-stream that Columbo changed is marked maximum: FLEVEL 3, XFL 2, bits 1–2 `01`.
-A stream whose Deflate data it left byte for byte unchanged keeps the source's
-hint, since the source's encoder still produced it, though a zlib stream still
-gets the smallest window. Zeroed padding counts as a change: under `--strip`, a
-kept source stream with non-zero padding bits
-([Meaningful bits](#meaningful-bits)) comes out with different bytes, so it is
-marked maximum too. A merged
-GZIP member's joined stream is always Columbo's. A ZIP member converted to Store
-clears bits 1–2, which only Deflate defines; a zlib or GZIP stream of stored
-blocks is still Deflate and is marked like any other.
+ZIP's general-purpose bits 1–2 record how hard the encoder worked, chiefly at
+finding matches. Columbo keeps the source's matches, so it keeps every hint as
+the source set it, on changed and unchanged streams alike, as DeflOpt, Defluff
+and deft4j do. A zlib stream still gets the smallest window
+([zlib and raw Deflate](#zlib-and-raw-deflate)). A merged GZIP member keeps the
+first member's XFL, as it keeps that member's MTIME and OS. A ZIP member
+converted to Store clears bits 1–2, which only Deflate defines.
 
 ## Overall pipeline
 
@@ -2052,7 +2048,7 @@ The terminal methods R1–R22 close the second table in label order; the
 | [PNG geometry, chunk coalescing, and APNG renumbering](#png-and-apng) | Checks IHDR/fcTL decoded sizes, Adam7 included; writes one IDAT and one fdAT per frame, saving 12 bytes per removed IDAT, 16 per fdAT; renumbers sequences. | Both | 🟢 | **PNG/APNG** / **Columbo** |
 | [GZIP member merging](#gzip) | Under `--strip`, joins consecutive members' optimized streams into one member within the parser's single-stream limits, then runs R16 at the former boundaries in balanced rounds; Max also merges the members' Default endpoints and keeps the smaller file. | Both | 🟢–🔴 | **RFC 1952** / **Columbo** |
 | [ZIP members and Store](#zip) | Optimizes unencrypted method-8 members; members decoding to 0–4 bytes always become Store; Max stores larger ones only at a ≥10% payload saving. | Both | 🟡–🔴 | **Columbo** |
-| [zlib header normalization](#zlib-and-raw-deflate) | Rebuilds every stream's header: smallest CINFO covering the output's largest distance, valid FCHECK, and FLEVEL 3 if the stream changed, else the source's; rejects preset dictionaries. | Both | 🟢 | **RFC 1950** / **Columbo** |
+| [zlib header normalization](#zlib-and-raw-deflate) | Rebuilds every stream's header: smallest CINFO covering the output's largest distance, the source's FLEVEL, valid FCHECK; rejects preset dictionaries. | Both | 🟢 | **RFC 1950** / **Columbo** |
 | [GZIP member scheduling](#gzip) | Optimizes members smallest compressed member first, with decoded-size-weighted slices and reclaim, on parallel lanes in Default; writes them in physical order; `--strip` drops optional header fields. | Both | 🟡 | **RFC 1952** / **Columbo** |
 
 ### Block, Huffman, and token methods
@@ -7919,8 +7915,8 @@ it merges the members.
    qualifies. Retry those that yield in the reclaim pass. Their order, slices
    and floor policies are under **GZIP** in
    [Wrapper and floor-policy routing](#wrapper-and-floor-policy-routing).
-4. Rebuild the file in physical member order, with XFL set as described under
-   [Compression-level hints](#strict-and-relaxed-output). In relaxed mode
+4. Rebuild the file in physical member order, keeping each member's XFL
+   ([Compression-level hints](#strict-and-relaxed-output)). In relaxed mode
    without `--strip`, a result larger than the input returns the input.
 
 **`--strip`** drops the FEXTRA, FNAME, FCOMMENT and FHCRC fields and clears
@@ -7956,10 +7952,9 @@ one member ([`src/deflate/concat.rs`](../src/deflate/concat.rs)):
 2. Run R16 at the boundaries between the members (below).
 3. Parse the joined stream and check its decoded size, CRC-32 and meaningful
    bits. Write the first member's 10-byte header, the stream, and the CRC-32 and
-   ISIZE (the size modulo 2^32) of the concatenated data. MTIME and OS are the
-   first member's, the header gzip itself reads for the whole file, and XFL is 2
-   (maximum compression), since Columbo wrote the joined stream. FTEXT, which
-   says the data is probably text, stays only if every member set it.
+   ISIZE (the size modulo 2^32) of the concatenated data. MTIME, XFL and OS are
+   the first member's, the header gzip itself reads for the whole file. FTEXT,
+   which says the data is probably text, stays only if every member set it.
 
 The joined stream is never longer than the members' streams, each padded to a
 byte: Huffman-coded bits do not depend on their position, so a block that
@@ -8086,15 +8081,15 @@ PNG.
 4. Build a new header. CINFO is chosen for the smallest window, at least 256
    bytes, that covers the output's largest distance:
    CINFO = max(log2 of the next power of two at or above that distance, 8) − 8.
-   CM is 8, FLEVEL is 3 (maximum compression) if the raw stream changed and the
-   source's otherwise ([Compression-level hints](#strict-and-relaxed-output)),
-   FDICT is clear, and FCHECK makes `CMF × 256 + FLG` a multiple of 31. The
-   Adler-32 is copied. For example, a stream whose largest distance is 300
-   needs a 512-byte window, so CINFO = 9 − 8 = 1 and the header is `18 D3`. A
-   largest distance of 100 still gets the 256-byte minimum (CINFO 0, header
-   `08 D7`), and 32,768 gives CINFO 7 and the familiar `78 DA`.
+   CM is 8, FLEVEL is the source's
+   ([Compression-level hints](#strict-and-relaxed-output)), FDICT is clear, and
+   FCHECK makes `CMF × 256 + FLG` a multiple of 31. The Adler-32 is copied. For
+   example, a stream whose largest distance is 300 needs a 512-byte window, so
+   CINFO = 9 − 8 = 1, and a source header `78 DA` (FLEVEL 3) becomes `18 D3`. A
+   largest distance of 100 still gets the 256-byte minimum (CINFO 0, so `78 DA`
+   becomes `08 D7`), and 32,768 keeps CINFO 7 and `78 DA`.
 5. In relaxed mode without `--strip`, a result larger than the source stream
-   falls back to the source stream, which keeps its FLEVEL.
+   falls back to the source stream under the new header.
 6. Keep bytes after the Adler-32 unless `--strip`.
 
 The output's largest distance comes from the validated parse of the selected
