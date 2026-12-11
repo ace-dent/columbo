@@ -565,7 +565,7 @@ The reports of 10 November come from `cb4641a1…` (`bf80a75`, whose source
 | Benchmark | Result |
 | --- | --- |
 | Defluff, 66 pairs | Byte- and bit-identical; no misses |
-| DeflOpt Default, 957 rows | 956 identical; `ctzn0g04.png` 25 bytes smaller from uncompressed text chunks (`f3c1cce`); 233.7 → 230.1 s |
+| DeflOpt Default, 957 rows | 956 identical; `ctzn0g04.png` 25 bytes smaller from uncompressed text chunks (`f3c1cce`; `a3b670c` removed the rewrite, so these 25 bytes are no longer saved); 233.7 → 230.1 s |
 | DeflOpt Max, 957 rows | 35 smaller, 910 identical, 12 larger; net +242 bytes / +1,248 bits; no row worse than Default |
 | Timed deft4j, 1,621 rows | 61 smaller, 1,531 identical, 29 larger (one of them 4 bits smaller); net −585 bytes / −5,372 bits |
 | Reference misses | DeflOpt's four and timed deft4j's 12 strict-policy floors, the same rows with the same gaps |
