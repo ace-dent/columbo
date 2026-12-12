@@ -11777,9 +11777,13 @@ The Speed column rates the work each site runs, in the classes of the
   In verbose mode the report coordinator starts it once the format and stream
   count are known, pauses it while it prints reports and stops it before the
   footer. From one second on it redraws `optimizing · (timeout in N s)` every
-  second, then `(concluding work)` once the countdown reaches zero; consoles
-  without escape-code support get ASCII frames. It only presents and changes no
-  result.
+  second. Once the countdown reaches zero it shows `(concluding work)` and,
+  from one second past the timeout, counts up: `(concluding work, N s)`, so
+  the line still changes each second while work in flight finishes. Under
+  `--repeat` each later run has its own allowance: the CLI spinner restarts
+  the countdown and shows the run, `optimizing · run 2 · (timeout in N s)`.
+  Consoles without escape-code support get ASCII frames. It only presents and
+  changes no result.
 
 Apart from the planning steps, thread counts have no global cap, and nested
 sites multiply. In the APNG Max

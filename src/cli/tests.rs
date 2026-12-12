@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use crate::{Format, Options};
+use crate::{optimize, Format, Options};
 
 use super::test_support::unique_test_directory;
 use super::*;

@@ -13,7 +13,7 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::{optimize, optimize_with_runs, Optimization};
+use crate::{optimize_with_runs, Optimization};
 
 use crate::terminal;
 use crate::terminal::spinner::Spinner;
@@ -205,28 +205,33 @@ fn execute_file(
     // The bytes the last run published, which the output now holds.
     let mut published: Option<Vec<u8>> = None;
     let mut run_failure = None;
-    let result = match run_output {
-        Some(output) => {
-            let mut publish_run = |run: &Optimization| {
-                if !run.should_replace() {
-                    return ControlFlow::Continue(());
-                }
-                let expected = published.as_deref().unwrap_or(&input);
-                match publish(output, overwrites_input, expected, &run.data) {
-                    Ok(()) => {
-                        published = Some(run.data.clone());
-                        ControlFlow::Continue(())
-                    }
-                    Err(failure) => {
-                        run_failure = Some(failure);
-                        ControlFlow::Break(())
-                    }
-                }
-            };
-            optimize_with_runs(&input, command.format, &command.options, &mut publish_run)
+    let mut publish_run = |run: &Optimization| {
+        // Another run may follow, with its own allowance.
+        spinner.next_run(
+            Instant::now()
+                .checked_add(command.options.timeout)
+                .unwrap_or_else(Instant::now),
+        );
+        let Some(output) = run_output else {
+            return ControlFlow::Continue(());
+        };
+        if !run.should_replace() {
+            return ControlFlow::Continue(());
         }
-        None => optimize(&input, command.format, &command.options),
+        let expected = published.as_deref().unwrap_or(&input);
+        match publish(output, overwrites_input, expected, &run.data) {
+            Ok(()) => {
+                published = Some(run.data.clone());
+                ControlFlow::Continue(())
+            }
+            Err(failure) => {
+                run_failure = Some(failure);
+                ControlFlow::Break(())
+            }
+        }
     };
+    // Without `--repeat` the callback is never called.
+    let result = optimize_with_runs(&input, command.format, &command.options, &mut publish_run);
     spinner.stop();
     let optimize_elapsed = optimize_started.map_or(Duration::ZERO, |started| started.elapsed());
     let optimized = match result {

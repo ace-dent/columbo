@@ -67,11 +67,30 @@ pub(crate) fn plural_u64<'a>(count: u64, singular: &'a str, plural: &'a str) -> 
 }
 
 /// Round the remaining time up to whole seconds, so a fresh 30-second timeout
-/// shows 30, not 29, and an expired deadline shows 0 during the grace period.
+/// shows 30, not 29, and an expired deadline shows 0.
 pub(crate) fn countdown_seconds(remaining: Duration) -> u64 {
     remaining
         .as_secs()
         .saturating_add(u64::from(remaining.subsec_nanos() != 0))
+}
+
+/// Where a spinner frame's run stands against its timeout, in whole seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SpinnerTime {
+    /// Until the timeout, rounded up.
+    Left(u64),
+    /// Since the timeout, rounded down, while running work concludes.
+    Past(u64),
+}
+
+impl SpinnerTime {
+    /// The time `left` until the timeout, or `past` it once none is left.
+    pub(crate) fn new(left: Duration, past: Duration) -> Self {
+        match countdown_seconds(left) {
+            0 => Self::Past(past.as_secs()),
+            seconds => Self::Left(seconds),
+        }
+    }
 }
 
 /// How a spinner frame replaces the previous frame on its line.
@@ -88,12 +107,15 @@ pub(crate) enum SpinnerStyle {
 ///
 /// Styling uses only standard ANSI attributes and 16-color foreground codes.
 /// Resetting just the foreground keeps the whole line bold while the spinner
-/// and final countdown change color. A plain frame is padded to
-/// `previous_width` columns. Returns the frame's own width.
+/// and final countdown change color. A `--repeat` run after the first shows
+/// its number. Past the timeout the frame counts the seconds up, so the line
+/// still changes each second while running work concludes. A plain frame is
+/// padded to `previous_width` columns. Returns the frame's own width.
 pub(crate) fn write_spinner_line(
     output: &mut dyn Write,
     frame: &str,
-    seconds: u64,
+    run: usize,
+    time: SpinnerTime,
     style: SpinnerStyle,
     previous_width: usize,
 ) -> io::Result<usize> {
@@ -109,20 +131,31 @@ pub(crate) fn write_spinner_line(
         write!(output, "{frame} optimizing")?;
     }
     let mut width = frame.chars().count() + " optimizing".len();
-    if seconds == 0 {
-        let status = " · (concluding work)";
-        write!(output, "{status}")?;
-        width += status.chars().count();
-    } else {
-        write!(output, " · (timeout in ")?;
-        if styled && seconds <= 3 {
-            write!(output, "\x1b[31m{seconds} s\x1b[39m")?;
-        } else {
-            write!(output, "{seconds} s")?;
+    if run > 1 {
+        write!(output, " · run {run}")?;
+        width += " · run ".chars().count() + decimal_digits(run as u64);
+    }
+    match time {
+        SpinnerTime::Left(seconds) => {
+            write!(output, " · (timeout in ")?;
+            if styled && seconds <= 3 {
+                write!(output, "\x1b[31m{seconds} s\x1b[39m")?;
+            } else {
+                write!(output, "{seconds} s")?;
+            }
+            write!(output, ")")?;
+            width += " · (timeout in ".chars().count() + decimal_digits(seconds) + " s)".len();
         }
-        write!(output, ")")?;
-        let digits = seconds.checked_ilog10().map_or(1, |log| log as usize + 1);
-        width += " · (timeout in ".chars().count() + digits + " s)".len();
+        SpinnerTime::Past(0) => {
+            let status = " · (concluding work)";
+            write!(output, "{status}")?;
+            width += status.chars().count();
+        }
+        SpinnerTime::Past(seconds) => {
+            write!(output, " · (concluding work, {seconds} s)")?;
+            width +=
+                " · (concluding work, ".chars().count() + decimal_digits(seconds) + " s)".len();
+        }
     }
     if styled {
         write!(output, "\x1b[0m")?;
@@ -131,6 +164,10 @@ pub(crate) fn write_spinner_line(
         write!(output, "{:1$}", "", previous_width.saturating_sub(width))?;
     }
     Ok(width)
+}
+
+fn decimal_digits(value: u64) -> usize {
+    value.checked_ilog10().map_or(1, |log| log as usize + 1)
 }
 
 /// Remove a spinner frame of `width` columns, leaving the cursor at the start
