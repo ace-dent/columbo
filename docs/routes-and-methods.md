@@ -1355,7 +1355,7 @@ and rounds fractions up; it rejects zero. The library's `Options::timeout` takes
 any `Duration`, zero included, and a container can hand one stream a zero slice
 of the file's time.
 
-Four rules turn the timeout into stopping points
+Five rules turn the timeout into stopping points
 ([`src/deflate/stop.rs`](../src/deflate/stop.rs)):
 
 - **Soft deadline.** The timeout itself. A new timed route starts only before
@@ -1369,6 +1369,13 @@ Four rules turn the timeout into stopping points
   deadline plus the grace. Active routes poll it and, once it is reached, return
   their best complete candidate. A route that fails cancels its siblings, which
   then reach the hard stop at once.
+- **Search trials.** The Max-only terminal searches (R6–R11, R21 and R22) work
+  through a stream one block at a time, and R21 and R22 through a block one
+  proposal at a time. None starts a block or a proposal after the soft deadline
+  of the stop it polls; the one in flight finishes under the hard stop. For
+  these searches the grace completes the trial that is running and starts no
+  other. Before this rule they searched until the hard stop
+  ([search trials](benchmark-miss-regression-audit.md#search-trials-12-december)).
 - **Linear finalization.** Cheap linear steps may start after the soft deadline,
   until the hard stop: the fixed-tree boundary slide (R1c), the finishing steps
   from the distance-alphabet ladder (R13) through the terminal token replay
@@ -3514,7 +3521,9 @@ by 987 bits.
 - **Bounds:** 2^31 work units per invocation, shared by its blocks and charged
   as R4 charges; R4's depth limit of 9 and its scratch; header repricing, at
   most one per R4 plan, is not charged. The stop and budget are checked before
-  each proposal and inside R4's search. A block search that ran to its end and
+  each proposal and inside R4's search. No proposal starts after the soft
+  deadline; one being solved finishes under the hard stop
+  ([Time limits](#time-limits)). A block search that ran to its end and
   found nothing is kept in the stream's memo of repeated searches.
 - **After a win:** in Max, R12 may sweep again.
 
@@ -3635,7 +3644,9 @@ at their allowance and at twice it, gave sizes `77a5de6` also gave.
   R7 run with their own per-invocation allowances for each candidate. At most
   four plans per proposal, 16 candidates per block and four fitting passes. The
   stop and budget are checked between steps and inside R1's search, R4 and
-  R21; a refused charge ends the block's search with nothing. A block search
+  R21; a refused charge ends the block's search with nothing. No proposal and
+  no finishing search starts after the soft deadline; the candidates found by
+  then are still fitted ([Time limits](#time-limits)). A block search
   that ran to its end is kept in the stream's memo of repeated searches, keyed
   also by the block's intervals, with the plan it found, if any.
 - **After a win:** in Max, R12 may sweep again.
@@ -9728,7 +9739,8 @@ with a strictly smaller whole stream:
 4. Max only, under G0: R6–R9 (alphabet boundaries, code-length tree, code-length
    rotations, coupled swaps), then R10 and R11 (header-directed match response,
    length exchange), then R21 (code-length code proposals) and R22
-   (proposed-code restoration).
+   (proposed-code restoration). None starts a block or a proposal after the
+   soft deadline.
 5. Fixed-tree boundary slide (R1c), until the hard stop.
 6. Distance-alphabet ladder (R13), smoothed-tree finish (R14) and entropy cuts
    (R15), until the hard stop, each followed by one more R1c after a win.
@@ -10099,7 +10111,9 @@ the [terminal sweep order](#terminal-sweep-order).
   Mandatory work checks neither.
 - **Stop.** Each method polls its stop. When the stop arrives partway through,
   blocks already re-planned keep their new plans, the rest keep their current
-  encoding, and the complete result still competes.
+  encoding, and the complete result still competes. R6–R11, R21 and R22 also
+  leave the blocks they have not started once the soft deadline passes
+  ([Time limits](#time-limits)).
 - **No replay.** A method emits its proposal with zero replays, so the stream
   keeps exactly the proposed tokens and tables, and it is reparsed and verified
   like every candidate ([Verification](#verification)).
@@ -10127,7 +10141,8 @@ the [terminal sweep order](#terminal-sweep-order).
   same blocks many times: in each R12 sweep, on its Default endpoints, in each
   lineage's finish and on the candidates M14 closes. It keeps one memo per
   stream, shared by its threads, of the block searches that ran to their end and
-  found nothing: no stop, no refused charge, and work and prices left. R7–R11
+  found nothing: no stop, no soft deadline passed, no refused charge, and work
+  and prices left. R7–R11
   and R21 read only the block (tokens, decoded bytes, source boundaries and
   type, alignment and strictness) and its parent's encoding, and R22 also the
   source certificates within the block, so the same search of the same input is
@@ -10185,6 +10200,9 @@ the earlier incumbent ([Candidate ordering](#candidate-ordering)).
   stream by containers
   ([Wrapper and floor-policy routing](#wrapper-and-floor-policy-routing)). Once
   it is reached, a route returns its best complete candidate.
+- **Search trials:** the Max-only terminal searches start no block and no
+  proposal after the soft deadline of the stop they poll
+  ([Time limits](#time-limits)).
 - **Linear finalization and clock-free work:** linear finalization may start
   until the hard stop, and clock-free work ignores the clock;
   [Time limits](#time-limits) lists both. An active atomic price or validation

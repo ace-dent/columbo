@@ -9,7 +9,7 @@ means Columbo is larger. A guard failure means only that the build did not
 reproduce an older Columbo result; its output can still be much smaller than
 DeflOpt's, Defluff's or deft4j's.
 
-The 5 December 2026 entry, the 2 December entry, the 24 November entry, the 23 November entry, the 20 November entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
+The 12 December 2026 entry, the 5 December entry, the 2 December entry, the 24 November entry, the 23 November entry, the 20 November entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
 their evidence; older ones are summarized under
 [Earlier refreshes](#earlier-refreshes), and their full text is in this file's
 Git history.
@@ -37,6 +37,113 @@ Conventions:
   floors for the latest 100 unique `(format, source)` identities; a recurring
   file is deduplicated on insertion.
 - Private machine-readable states live under `work/`, which Git ignores.
+
+<a id="search-trials-12-december"></a>
+
+## Search trials at the timeout on 12 December 2026
+
+### Starting state
+
+The reports of 11 December come from `66f81265…` (`2541bb1`). Their Max rows
+run further past their timeouts than a month earlier. Rows by where they
+ended, counting a row within the first twentieth of its grace as at the
+timeout:
+
+| Benchmark | Report | Finished early | At the timeout | In the grace | Past the hard stop | Seconds past the timeouts |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| DeflOpt Max, 957 rows | 10 November | 549 | 9 | 395 | 4 | 642 |
+| | 11 December | 299 | 99 | 487 | 72 | 783 |
+| Timed deft4j, 1,621 rows | 10 November | 1,135 | 36 | 445 | 5 | 826 |
+| | 11 December | 861 | 107 | 610 | 43 | 1,027 |
+| APNG Max, 2,431 rows | 8 December, a 20 November build | 61 | 2,035 | 335 | 0 | 200 |
+| | 11 December | 100 | 121 | 1,749 | 461 | 4,918 |
+
+### Causes
+
+An instrumented `2541bb1` logged every call, schedule stage and step with its
+thread and time on eight files. On a 306 KB APNG at 56 seconds, R21 was in
+flight at its frames' soft deadlines for 55 seconds of thread time over 54
+frame calls, and 47 of the 60 frame calls ended past their own hard stop.
+
+A build with switches then turned four behaviors off, one after another, on
+14 deadline-bound files (5 PNG, 2 GZIP, 2 ZIP and 5 APNG; 187 seconds of
+allowance), 10 seconds apart. Together the files ran 32.4 seconds past their
+timeouts:
+
+| Work after the timeout | Seconds | Bytes it earns |
+| --- | ---: | --- |
+| R6–R11, R21 and R22 starting blocks and proposals | 7.3 | 84, on three APNGs |
+| M16's Default passes | 9.0 | 508, which a Default `--repeat` over the output returns |
+| M14's closes of kept candidates | 1.9 | 62 |
+| Routes in flight, which poll only the hard stop | 14.2 | Not measured |
+
+The byte column leaves out `BNDT…png`, which ends near 828,465 or 828,700
+bytes under every setting.
+
+### Accepted change
+
+R6–R11, R21 and R22 start no block and no proposal after the soft deadline of
+the stop they poll, and R22 no finishing search. The trial in flight finishes
+under the hard stop, and a block search the soft deadline cut short is not
+remembered as empty ([Time limits](routes-and-methods.md#time-limits)).
+Default runs none of these searches, and a search that ends before its
+timeout is unchanged.
+
+On the 14 files the time past the timeouts falls from 32.4 to 25.0 seconds
+and the files past their hard stop from six to four; the 306 KB APNG ends at
+57.9 seconds instead of 64.1. Eight small PNGs whose Max run finishes write
+the same bytes in the same time. The shipped executable is 1,205,792 bytes,
+one page more than 1,189,376, for 504 bytes of code.
+
+### Rows that grew
+
+On the 14 files, three APNGs grow: 3 bytes each on two at 10 seconds, and 78
+on the 306 KB one at 56 seconds.
+
+A size-spaced sample of each benchmark, two files per format and family, then
+ran on the change's build `5a888447…` against the 11 December reports:
+
+| Benchmark | Result |
+| --- | --- |
+| Defluff, 66 rows | No misses; identical |
+| DeflOpt, 34 files | One miss, the strict-policy floor `sample-green-400x300.png`. Default identical. Max: 32 identical, `BNDT…png` 237 bytes smaller, `parachute.png` 5 bits larger; Max never above Default; 29.4 → 27.3 seconds past the timeouts |
+| Timed deft4j, 48 files | No misses. 40 identical, 2 smaller and 6 larger; −19 bytes / −165 bits; 69.7 → 63.7 seconds past the timeouts |
+
+The six larger rows were rerun alone, 10 seconds apart, alternating the build
+before the change (`b0d7819c…`, `9917128`) and the change's build, three
+times each and twice for `3d2.png`; the four that repeated, also with more
+time:
+
+| Row | Allowance | Before | With the change | Run time | At 2× | At 4× |
+| --- | ---: | --- | --- | --- | --- | --- |
+| `apng-medium/clock.png` | 10 | 22,989–22,991 bytes | 22,995–22,997 | 11.6 → 10.3 | 22,992 | 22,990 |
+| `apng-small/Animated.png` | 10 | 5,873 bytes / 41,342 bits | 5,875 / 41,366–41,369 | 11.3 → 10.1 | 5,875 / 41,361 | 5,873 / 41,352 |
+| `imageworsener/rings1.png` | 10 | 83,193 bits | 83,194 | 11.4 → 10.4 | 83,193 | |
+| `medium/parachute.png` | 10 | 2,474 bytes / 14,905 bits | 2,474 / 14,910 | 11.8 → 11.8 | 2,473 / 14,903 | |
+| `8x8-zip/Lines.playdate-pulp.zip` | 19 | 22,546–22,567 bytes | 22,550–22,554 | 19.2 → 19.2 | | |
+| `apng-large/3d2.png` | 29 | 363,926–363,934 bytes | 363,926–363,927 | 30.4 → 30.4 | | |
+
+- **Host variation.** `Lines.playdate-pulp.zip` and `3d2.png` overlap between
+  the builds.
+- **The change.** The first four give the same result on every run: bits the
+  searches used to find after the timeout. `rings1.png` and `parachute.png`
+  return at twice the allowance. The two APNGs need four times: the build
+  before the change gives `clock.png` 22,983 bytes at 20 seconds and
+  `Animated.png` 5,873 bytes and 41,342 bits at 20 and 40.
+- **Why APNG frames return slowly.** Under its search share,
+  [G0t](routes-and-methods.md#g0t-max-terminal-share) gives terminal work the
+  allowance after the primary deadline and the grace: the last fifth and the
+  grace on a standalone stream, the last twentieth and the grace on an APNG
+  frame. The Max-only searches now have only the part inside the allowance,
+  which on a frame is the smaller part.
+
+### Not changed
+
+- The reference misses, all strict-policy floors.
+- M16's Default passes, M14's closes and the routes' use of the grace, which
+  are the other three rows of the table under Causes.
+- G0t's shares.
+- The hundred-file guard was not rerun, and guard floors are not lowered.
 
 <a id="deadline-rows-5-december"></a>
 

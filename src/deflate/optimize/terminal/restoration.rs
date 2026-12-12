@@ -84,7 +84,7 @@ pub(super) fn plan_restoration_proposals(
     let original = block.original?;
     if !parent.has_strictly_compatible_huffman_codes()
         || block.tokens.len() > MAX_BLOCK_TOKENS
-        || stop.reached()
+        || !stop.may_start_trial()
     {
         return None;
     }
@@ -93,7 +93,9 @@ pub(super) fn plan_restoration_proposals(
     let mut planned: Vec<PlannedBlock> = Vec::new();
     let mut candidates: Vec<PlannedBlock> = Vec::new();
     for proposal in proposals {
-        if candidates.len() == MAX_CANDIDATES {
+        // A proposal is one trial: none starts after the soft deadline, and
+        // the candidates found so far are fitted.
+        if candidates.len() == MAX_CANDIDATES || !stop.may_start_trial() {
             break;
         }
         let candidate = refine(
@@ -127,7 +129,7 @@ pub(super) fn plan_restoration_proposals(
     }
     let mut best = best?;
     for search in FINISH {
-        if best.bits < original.len {
+        if best.bits < original.len || !stop.may_start_trial() {
             break;
         }
         let before = best.bits;

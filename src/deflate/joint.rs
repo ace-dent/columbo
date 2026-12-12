@@ -820,14 +820,15 @@ fn proposed_counts(counts: &[u32; 19], proposals: &mut Vec<[u32; 19]>) -> Option
 /// below its bits, while it finds one. A round's best refined plan below the
 /// incumbent becomes the incumbent, and rounds repeat while one improves. A
 /// code already solved is solved again only below a higher bar after it found
-/// nothing.
+/// nothing. No proposal starts after the soft deadline; one being solved
+/// finishes under the hard stop.
 pub(crate) fn plan_code_length_proposals(
     block: &ParsedBlock,
     budget: &mut JointBudget,
     stop: &mut SearchStop<'_>,
 ) -> Option<DynamicPlan> {
     let parent = block.original_dynamic.as_ref()?;
-    if !parent.has_strictly_compatible_huffman_codes() || stop.reached() {
+    if !parent.has_strictly_compatible_huffman_codes() || !stop.may_start_trial() {
         return None;
     }
     let original = block.original?.len;
@@ -859,7 +860,8 @@ pub(crate) fn plan_code_length_proposals(
         }
         let mut round: Option<DynamicPlan> = None;
         for proposed in &proposals {
-            if budget.work_left == 0 || stop.reached() {
+            // A proposal is one trial: none starts after the soft deadline.
+            if budget.work_left == 0 || !stop.may_start_trial() {
                 return round.or(best);
             }
             let mut costs = [0_u8; 19];

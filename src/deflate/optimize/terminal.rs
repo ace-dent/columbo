@@ -1222,6 +1222,9 @@ fn plan_terminal_blocks(
                 }
                 result
             }
+            // R6–R11, R21 and R22 search one block at a time: after the soft
+            // deadline the blocks not searched yet keep their plans.
+            _ if search.max_only() && !stop.may_start_trial() => None,
             _ => plan_remembering_empty_searches(
                 search,
                 block,
@@ -1484,8 +1487,9 @@ impl PendingSearch<'_> {
         let Some(after) = budget.max_allowance(self.search) else {
             return;
         };
-        // A stop may also have cut the search short.
-        if stop.reached() || !after.ended_unbounded_from(self.before, self.counts_prices()) {
+        // A stop or the soft deadline may also have cut the search short.
+        if !stop.may_start_trial() || !after.ended_unbounded_from(self.before, self.counts_prices())
+        {
             return;
         }
         let work = self.before.work.saturating_sub(after.work);

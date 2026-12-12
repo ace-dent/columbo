@@ -302,6 +302,24 @@ impl<'a> SearchStop<'a> {
             Self::Callback(callback, _) => callback(),
         }
     }
+
+    /// Whether a search that tries one proposal after another may start the
+    /// next: the stop is not reached and the soft deadline has not passed. A
+    /// trial already running finishes under [`Self::reached`], so the grace
+    /// period completes work and starts none.
+    #[inline(never)]
+    pub(crate) fn may_start_trial(&mut self) -> bool {
+        if self.reached() {
+            return false;
+        }
+        match self {
+            Self::Deadline { deadline, .. } | Self::Window { deadline, .. } => {
+                !deadline.soft_expired()
+            }
+            Self::Callback(_, Some(shared)) => shared.stop().may_start_trial(),
+            Self::Never | Self::Always | Self::Callback(_, None) => true,
+        }
+    }
 }
 
 #[cfg(test)]
