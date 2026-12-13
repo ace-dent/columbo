@@ -1172,6 +1172,114 @@ fn max_terminal_sweep_keeps_what_route_gated_methods_replace() {
 }
 
 #[test]
+fn max_terminal_sweep_closes_what_it_replaces_between_sweeps() {
+    // The same generated stream, whose R1–R9 sweep wins.
+    let input = crate::deflate::header::test_support::coupled_swap_test_stream();
+    let parsed = parse_stream(&input, 16384).unwrap();
+    let identity = StreamIdentity {
+        decoded_size: parsed.decoded_size,
+        crc32: parsed.crc32,
+        adler32: parsed.adler32,
+    };
+    let source = CandidateInput {
+        compressed: &input,
+        blocks: &parsed.blocks,
+        meaningful_bits: parsed.meaningful_bits,
+        decoded_limit: 16384,
+        identity,
+        search_memo: None,
+    };
+    let parent = Candidate {
+        data: input.clone(),
+        bits: parsed.meaningful_bits,
+        output_max_distance: Some(parsed.max_distance),
+        plans: Vec::new(),
+        block_report: None,
+        route: "generated terminal parent",
+        max_planner_is_stable: false,
+        replaced_parents: Vec::new(),
+    };
+    let options = Options {
+        exhaustive: true,
+        timeout: Duration::MAX,
+        ..Options::default()
+    };
+    let deadline = deadline_with_grace(Instant::now(), Duration::MAX);
+    let progress = Progress::begin(
+        &options,
+        deadline.started,
+        StreamProgress {
+            blocks: parsed.source_block_count,
+            compressed_bytes: input.len(),
+            decoded_bytes: parsed.decoded_size,
+            empty_blocks: parsed.source_empty_block_count,
+            meaningful_bits: parsed.meaningful_bits,
+            parse_elapsed: Duration::ZERO,
+        },
+    );
+    let work = DefaultFloorWork::Timed(&deadline);
+    let sweep = |closes: Option<&mut SweepCloses<'_>>| {
+        improve_with_terminal_searches_noting_fit(
+            source,
+            &options,
+            work,
+            work,
+            progress,
+            HeaderFit::InSweep,
+            true,
+            &mut (0, 0),
+            closes,
+            parent.clone(),
+        )
+        .unwrap()
+    };
+    let kept = sweep(None);
+    assert!(!kept.replaced_parents.is_empty());
+    let mut closes = SweepCloses::new(&deadline);
+    let closed = sweep(Some(&mut closes));
+    // Closing between sweeps changes no sweep, and leaves nothing unclosed
+    // while a route may start.
+    assert_eq!((&closed.data, closed.bits), (&kept.data, kept.bits));
+    assert!(closed.replaced_parents.is_empty());
+    let smallest = closes
+        .into_smallest()
+        .expect("each replaced candidate is closed");
+    assert!(smallest.replaced_parents.is_empty());
+    // The closed candidate is a complete stream no larger than the newest
+    // candidate the sweeps replaced.
+    let check = parse_validated_rewrite(&smallest.data, 16384, identity, &[]).unwrap();
+    assert_eq!(smallest.bits, check.meaningful_bits);
+    assert!(!kept
+        .replaced_parents
+        .last()
+        .unwrap()
+        .is_strictly_smaller_than(&smallest));
+}
+
+#[test]
+fn a_later_sweep_leaves_time_for_the_longest_close() {
+    let deadline = deadline_with_grace(Instant::now(), Duration::from_secs(3_600));
+    let work = DefaultFloorWork::Timed(&deadline);
+    assert!(later_sweep_may_start(work, None));
+    let mut closes = SweepCloses::new(&deadline);
+    assert!(later_sweep_may_start(work, Some(&closes)));
+    closes.longest = Duration::from_secs(1_800);
+    assert!(later_sweep_may_start(work, Some(&closes)));
+    closes.longest = Duration::from_secs(3_600);
+    assert!(!later_sweep_may_start(work, Some(&closes)));
+    // The reserve does not stop a route: only another sweep.
+    assert!(work.can_start_route());
+    // Past the soft deadline no sweep starts, whatever the closes took.
+    let expired = deadline_with_grace(Instant::now(), Duration::ZERO);
+    let work = DefaultFloorWork::Timed(&expired);
+    assert!(!later_sweep_may_start(work, None));
+    assert!(!later_sweep_may_start(
+        work,
+        Some(&SweepCloses::new(&expired))
+    ));
+}
+
+#[test]
 fn terminal_max_closure_revisits_methods_after_a_later_tree_or_split_win() {
     // Generated frequencies and source-certified matches, with a stored
     // history prefix. One R1–R9 sweep stops at 36,729 bits: its alphabet

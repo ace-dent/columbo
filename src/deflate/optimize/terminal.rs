@@ -8,9 +8,12 @@
 //! (R19), the payload/header chain (R20) and the parse cache that the methods
 //! share.
 
+use std::time::{Duration, Instant};
+
 use crate::progress::Progress;
 use crate::{Options, Result};
 
+use super::tree_floor::improve_with_terminal_tree_floors;
 use super::{
     build_candidate_and_parse, build_candidate_from_plans, candidate_progress,
     parse_validated_rewrite, rewritten_input, Candidate, CandidateInput, DefaultFloorWork,
@@ -31,7 +34,7 @@ use crate::deflate::restore::{
     MAX_RESTORATION_BYTES,
 };
 use crate::deflate::search::plan_terminal_token_replay;
-use crate::deflate::stop::SearchStop;
+use crate::deflate::stop::{Deadline, SearchStop};
 use crate::deflate::workers;
 use memo::{EmptySearch, SearchKey, SearchReads};
 pub(crate) use memo::{SplitRefinementKeys, TerminalSearchMemo};
@@ -715,14 +718,109 @@ pub(super) fn improve_with_terminal_searches(
         header_fit,
         keep_replaced,
         &mut (0, 0),
+        None,
         candidate,
     )
+}
+
+/// Max's closes of the candidates its sweeps replace (M14), run between the
+/// sweeps of a stream that finalizes replaced candidates. Each sweep win owes
+/// one close, so closes left to the end grow with the sweeps' time and would
+/// all start after the soft deadline.
+pub(super) struct SweepCloses<'a> {
+    /// The stream's terminal deadline: a close starts before its soft
+    /// deadline and runs under its hard stop.
+    deadline: &'a Deadline,
+    smallest: Option<Candidate>,
+    /// The longest close so far, which a later sweep leaves before the soft
+    /// deadline for the closes it will owe.
+    longest: Duration,
+}
+
+impl<'a> SweepCloses<'a> {
+    pub(super) fn new(deadline: &'a Deadline) -> Self {
+        Self {
+            deadline,
+            smallest: None,
+            longest: Duration::ZERO,
+        }
+    }
+
+    /// The smallest closed candidate, if any close ran.
+    pub(super) fn into_smallest(self) -> Option<Candidate> {
+        self.smallest
+    }
+
+    /// Give `replaced` the tree floors, then the finishing steps that need no
+    /// route start (R1c, R13–R18), as M14's final close does.
+    fn close(
+        &mut self,
+        source: CandidateInput<'_>,
+        options: &Options,
+        default_work: DefaultFloorWork<'_>,
+        max_work: DefaultFloorWork<'_>,
+        progress: Progress,
+        replaced: Candidate,
+    ) -> Result<()> {
+        let started = Instant::now();
+        let mut closed = improve_with_terminal_tree_floors(
+            source,
+            options,
+            max_work,
+            progress,
+            replaced.clone(),
+        )?;
+        let finalization = self.deadline.finalization_only();
+        let work = DefaultFloorWork::Timed(&finalization);
+        let restoration_work = if default_work.is_mandatory() {
+            default_work
+        } else {
+            work
+        };
+        let finished = improve_with_terminal_searches_noting_fit(
+            source,
+            options,
+            restoration_work,
+            work,
+            progress,
+            HeaderFit::InSweep,
+            true,
+            &mut (0, 0),
+            None,
+            replaced,
+        )?;
+        let finished =
+            improve_with_terminal_tree_floors(source, options, work, progress, finished)?;
+        closed.replace_if_smaller(finished);
+        closed.replaced_parents.clear();
+        match &mut self.smallest {
+            Some(smallest) => {
+                smallest.replace_if_smaller(closed);
+            }
+            None => self.smallest = Some(closed),
+        }
+        self.longest = self.longest.max(started.elapsed());
+        Ok(())
+    }
+}
+
+/// Whether Max may start another sweep: while a route may start and, where
+/// closes run between sweeps, while the time left before the soft deadline
+/// exceeds the longest close so far. The sweep yields early enough for the
+/// closes it owes to start before that deadline.
+fn later_sweep_may_start(max_work: DefaultFloorWork<'_>, closes: Option<&SweepCloses<'_>>) -> bool {
+    max_work.can_start_route()
+        && closes.map_or(true, |closes| closes.deadline.remaining() > closes.longest)
 }
 
 /// [`improve_with_terminal_searches`], setting `fitted` to the candidate's
 /// score when R2–R5 last saw it: on entry, then after each of them. Default's
 /// closing header fit ([`improve_with_closing_header_fit`]) runs only when
 /// the finish ends on another score.
+///
+/// With `closes`, each sweep's replaced candidates are closed before the next
+/// sweep, newest first, while a route may start. Those a deadline leaves
+/// unclosed stay among the result's `replaced_parents`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn improve_with_terminal_searches_noting_fit(
     source: CandidateInput<'_>,
@@ -733,6 +831,7 @@ pub(super) fn improve_with_terminal_searches_noting_fit(
     header_fit: HeaderFit,
     keep_replaced: bool,
     fitted: &mut (usize, u64),
+    mut closes: Option<&mut SweepCloses<'_>>,
     mut candidate: Candidate,
 ) -> Result<Candidate> {
     *fitted = (candidate.data.len(), candidate.bits);
@@ -783,7 +882,8 @@ pub(super) fn improve_with_terminal_searches_noting_fit(
             // later search. R1c and R13–R15 still run once no later sweep can
             // start, as in Default.
             let later_sweep_possible = options.exhaustive
-                && !(search.slides_or_finishes_sweep() && !max_work.can_start_route());
+                && !(search.slides_or_finishes_sweep()
+                    && !later_sweep_may_start(max_work, closes.as_deref()));
             if later_sweep_possible && search.waits_for_settled_sweep() && score != before {
                 continue;
             }
@@ -828,7 +928,9 @@ pub(super) fn improve_with_terminal_searches_noting_fit(
             let finish_changed = matches!(search, TerminalHeaderSearch::EntropyCuts)
                 && finish_start
                     .is_some_and(|start| start != (candidate.data.len(), candidate.bits));
-            if finish_changed && (!options.exhaustive || !max_work.can_start_route()) {
+            if finish_changed
+                && (!options.exhaustive || !later_sweep_may_start(max_work, closes.as_deref()))
+            {
                 candidate = improve_with_repeated_tree_finish(
                     TREE_FINISH_REPEATS,
                     source,
@@ -840,9 +942,20 @@ pub(super) fn improve_with_terminal_searches_noting_fit(
                 )?;
             }
         }
+        if let Some(closes) = closes.as_deref_mut() {
+            while let Some(replaced) = kept.pop() {
+                if !closes.deadline.can_start_route() {
+                    kept.push(replaced);
+                    break;
+                }
+                if replaced.data != candidate.data {
+                    closes.close(source, options, default_work, max_work, progress, replaced)?;
+                }
+            }
+        }
         let settled = !options.exhaustive
             || (candidate.data.len(), candidate.bits) == before
-            || !max_work.can_start_route();
+            || !later_sweep_may_start(max_work, closes.as_deref());
         if settled {
             // R16 waits for the settled finish, so it never redirects R13–R15.
             let score = (candidate.data.len(), candidate.bits);
@@ -861,7 +974,7 @@ pub(super) fn improve_with_terminal_searches_noting_fit(
             // it can.
             if !options.exhaustive
                 || (candidate.data.len(), candidate.bits) == score
-                || !max_work.can_start_route()
+                || !later_sweep_may_start(max_work, closes.as_deref())
             {
                 if keep_replaced {
                     candidate.replaced_parents = kept;

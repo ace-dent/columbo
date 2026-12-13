@@ -88,7 +88,7 @@ use source_routes::{
 use terminal::{
     improve_with_closing_header_fit, improve_with_final_header_fit,
     improve_with_terminal_searches_noting_fit, refine_with_payload_header_chain,
-    refine_with_relaxed_distance_codes, TerminalParseCache,
+    refine_with_relaxed_distance_codes, SweepCloses, TerminalParseCache,
 };
 pub(crate) use terminal::{SplitRefinementKeys, TerminalSearchMemo};
 use tree_floor::{improve_with_terminal_tree_floors, refine_with_compact_balanced_tree_floor};
@@ -292,7 +292,8 @@ enum TerminalShare {
     /// Primary routes use the whole allowance.
     None,
     /// Within the terminal header size limit: primary work keeps four fifths
-    /// (an APNG child nineteen twentieths) of its slice.
+    /// (an APNG child nineteen twentieths) of its slice, less the call's
+    /// grace.
     Search,
     /// Outside that limit only linear finalization (the bounded-depth tree
     /// floor, R1c and R13–R17) uses terminal time, so primary work keeps

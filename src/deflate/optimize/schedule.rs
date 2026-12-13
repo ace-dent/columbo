@@ -51,8 +51,8 @@ use super::{
     source_run_match_count_exceeds, spawn_route, BoundedFollowUpCandidates, BoundedPhaseCandidates,
     BoundedPngMaxPolicy, BoundedRoutes, Candidate, CandidateInput, CompactSplitSeed,
     CompleteDefaultFloor, ContinuationSourceMax, DefaultEndpoint, DefaultFloor, DefaultFloorWork,
-    HeaderFit, RawInfo, RawOptimization, ReplayPlanner, StreamIdentity, TerminalParseCache,
-    TerminalSearchMemo, TerminalShare, COMPACT_SPLIT_FLOOR_MAX_COMPRESSED,
+    HeaderFit, RawInfo, RawOptimization, ReplayPlanner, StreamIdentity, SweepCloses,
+    TerminalParseCache, TerminalSearchMemo, TerminalShare, COMPACT_SPLIT_FLOOR_MAX_COMPRESSED,
     DEFAULT_RAW_REPLAY_LIMIT, MAX_RAW_REPLAY_LIMIT, WEAK_DEFT4J_GAIN_BASIS_POINTS,
 };
 use crate::deflate::block::release_thread_block_plans;
@@ -64,7 +64,7 @@ use crate::deflate::search::{
     PROVEN_SUBMATCH_FULL_MATCH_LIMIT,
 };
 use crate::deflate::settled::{BesideFixedPoint, FixedPointRun, SettledKey, StreamContent};
-use crate::deflate::stop::{initial_bounded_phase_share, Deadline, SearchStop};
+use crate::deflate::stop::{initial_bounded_phase_share, timeout_grace, Deadline, SearchStop};
 use crate::deflate::stream::fragmented_collect_seed;
 
 pub(crate) fn optimize_raw_prefix_with_floor_and_grace(
@@ -618,6 +618,14 @@ impl StreamDeadlines {
         // The search share gives primary work no grace, so it cannot eat into
         // the terminal share. The finalization share keeps it, since primary
         // work still ends one twentieth before the full hard stop.
+        //
+        // The terminal searches start no trial after the soft deadline, so
+        // the search share also ends primary work earlier by the grace: the
+        // terminal stage keeps, inside the allowance, the time it once had
+        // with it. A call that holds the rest of a file's grace (a
+        // container's last stream, or the last frame of an APNG lane) moves
+        // by no more than the grace a stream of its allowance has on its own,
+        // and a short timeout's grace takes at most half the primary window.
         let primary = match share {
             TerminalShare::None => Deadline::with_grace(started, options.timeout, grace),
             TerminalShare::Finalization => {
@@ -629,6 +637,10 @@ impl StreamDeadlines {
                 } else {
                     initial_bounded_phase_share(options.timeout)
                 };
+                let moved = grace
+                    .min(timeout_grace(options.timeout))
+                    .min(primary_share / 2);
+                let primary_share = primary_share - moved;
                 Deadline::with_grace(started, primary_share, Duration::ZERO)
             }
         };
@@ -2849,7 +2861,9 @@ fn finish_terminal_searches(
     // The terminal sweeps keep each candidate a method that needs a route
     // start replaced: a deadline just before that method would have handed it
     // to the finishing steps that need none, R1c and R13–R18, and those are
-    // not monotone in their starting size. A parent whose finish could not
+    // not monotone in their starting size. A stream that finalizes replaced
+    // candidates has closed them between its sweeps, so only those a deadline
+    // left unclosed reach here. A parent whose finish could not
     // start above is in the same position, since a deadline just before the
     // route that replaced it would have handed it to those steps; the parents
     // come first, as the oldest. Each candidate is closed with the tree floors
@@ -2929,7 +2943,12 @@ fn finish_candidate_by(
     } else {
         HeaderFit::InSweep
     };
-    // Max keeps what the sweeps replace for `finish_terminal_searches`.
+    // Max keeps what the sweeps replace for `finish_terminal_searches`. A
+    // stream that finalizes replaced candidates closes them between its
+    // sweeps, so only those a deadline leaves unclosed wait for that final
+    // close.
+    let mut closes = (options.exhaustive && default_floor.finalizes_replaced_candidates())
+        .then(|| SweepCloses::new(terminal_deadline));
     let mut fitted = (0, 0);
     let candidate = improve_with_terminal_searches_noting_fit(
         source,
@@ -2940,15 +2959,24 @@ fn finish_candidate_by(
         header_fit,
         options.exhaustive,
         &mut fitted,
+        closes.as_mut(),
         candidate,
     )?;
     // R18: the blocks R13–R17 cut, merged or re-spelled have not had the
     // bounded-depth and compact tree families, nor have APNG Default frames,
     // which skip the first floors.
-    let candidate =
+    let mut candidate =
         improve_with_terminal_tree_floors(source, options, terminal_work, progress, candidate)?;
     // Max repeats its sweeps (R12) and the whole file (M15) instead.
     if options.exhaustive {
+        // A closed candidate replaces the endpoint only when strictly
+        // smaller, and the endpoint's unclosed candidates stay.
+        if let Some(mut closed) = closes.and_then(SweepCloses::into_smallest) {
+            if closed.is_strictly_smaller_than(&candidate) {
+                closed.replaced_parents = std::mem::take(&mut candidate.replaced_parents);
+                candidate = closed;
+            }
+        }
         return Ok(candidate);
     }
     let mut parse_cache = TerminalParseCache::default();

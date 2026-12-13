@@ -28,10 +28,12 @@ fn reserved_terminal_work_gives_the_primary_window_no_grace() {
     let started = Instant::now();
     let options = max_options(Duration::from_secs(100));
     let grace = timeout_grace(options.timeout);
+    assert_eq!(grace, Duration::from_secs(11));
+    // Four fifths, or nineteen twentieths of a frame's slice, less the grace.
     for (floor, primary) in [
-        (DefaultFloor::Complete, Duration::from_secs(80)),
-        (DefaultFloor::CompleteThenBounded, Duration::from_secs(80)),
-        (DefaultFloor::ApngMax, Duration::from_secs(95)),
+        (DefaultFloor::Complete, Duration::from_secs(69)),
+        (DefaultFloor::CompleteThenBounded, Duration::from_secs(69)),
+        (DefaultFloor::ApngMax, Duration::from_secs(84)),
     ] {
         let deadlines = StreamDeadlines::new(started, grace, &options, floor, &parsed);
         assert!(deadlines.reserve_terminal, "{floor:?}");
@@ -40,6 +42,45 @@ fn reserved_terminal_work_gives_the_primary_window_no_grace() {
         assert_eq!(deadlines.terminal.duration, options.timeout, "{floor:?}");
         assert_eq!(deadlines.terminal.grace, grace, "{floor:?}");
         assert!(std::ptr::eq(deadlines.terminal_work(), &deadlines.terminal));
+    }
+}
+
+#[test]
+fn a_call_holding_a_file_grace_moves_by_its_own_allowance_grace() {
+    let parsed = parsed_source();
+    let started = Instant::now();
+    let options = max_options(Duration::from_secs(10));
+    // A container's last stream, or an APNG lane's last frame, holds the rest
+    // of the file's grace, which can be many times its slice. Its primary
+    // window moves by the 2 seconds a 10-second stream has on its own.
+    let grace = Duration::from_secs(100);
+    for (floor, primary) in [
+        (DefaultFloor::Complete, Duration::from_secs(6)),
+        (DefaultFloor::ApngMax, Duration::from_millis(7_500)),
+    ] {
+        let deadlines = StreamDeadlines::new(started, grace, &options, floor, &parsed);
+        assert_eq!(deadlines.primary.duration, primary, "{floor:?}");
+        assert_eq!(deadlines.primary.grace, Duration::ZERO, "{floor:?}");
+        assert_eq!(deadlines.terminal.grace, grace, "{floor:?}");
+    }
+}
+
+#[test]
+fn a_short_timeout_grace_takes_at_most_half_the_primary_window() {
+    let parsed = parsed_source();
+    let started = Instant::now();
+    let options = max_options(Duration::from_secs(2));
+    let grace = timeout_grace(options.timeout);
+    assert_eq!(grace, Duration::from_millis(1_200));
+    for (floor, primary) in [
+        (DefaultFloor::Complete, Duration::from_millis(800)),
+        (DefaultFloor::ApngMax, Duration::from_millis(950)),
+    ] {
+        let deadlines = StreamDeadlines::new(started, grace, &options, floor, &parsed);
+        assert_eq!(deadlines.primary.duration, primary, "{floor:?}");
+        assert_eq!(deadlines.primary.grace, Duration::ZERO, "{floor:?}");
+        assert_eq!(deadlines.terminal.duration, options.timeout, "{floor:?}");
+        assert_eq!(deadlines.terminal.grace, grace, "{floor:?}");
     }
 }
 

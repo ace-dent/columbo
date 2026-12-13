@@ -9,7 +9,7 @@ means Columbo is larger. A guard failure means only that the build did not
 reproduce an older Columbo result; its output can still be much smaller than
 DeflOpt's, Defluff's or deft4j's.
 
-The 12 December 2026 entry, the 5 December entry, the 2 December entry, the 24 November entry, the 23 November entry, the 20 November entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
+The 13 December 2026 entry, the 12 December entry, the 5 December entry, the 2 December entry, the 24 November entry, the 23 November entry, the 20 November entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
 their evidence; older ones are summarized under
 [Earlier refreshes](#earlier-refreshes), and their full text is in this file's
 Git history.
@@ -37,6 +37,118 @@ Conventions:
   floors for the latest 100 unique `(format, source)` identities; a recurring
   file is deduplicated on insertion.
 - Private machine-readable states live under `work/`, which Git ignores.
+
+<a id="terminal-stage-13-december"></a>
+
+## Terminal stage inside the allowance on 13 December 2026
+
+### Starting state
+
+Since [12 December](#search-trials-12-december) (`2b3a97f`, build
+`5a888447…`) the Max-only searches start nothing after a stream's soft
+deadline. Under its search share,
+[G0t](routes-and-methods.md#g0t-max-terminal-share) then left a stream's
+terminal stage only the allowance after the primary deadline: the last fifth
+on a standalone stream and the last twentieth on an APNG frame. Four sample
+rows grew for that reason.
+[M14](routes-and-methods.md#m14-replaced-candidate-close) still closed every
+candidate its sweeps had replaced after the last sweep, running into the
+grace.
+
+### Causes
+
+A build with switches ran 14 deadline-bound files (11 APNG and 3 PNG; 3.48 MB
+of output, 296 seconds of allowance) under each setting, 10 seconds apart
+after a 15-minute cool-down. Together the files ran 18.3 seconds past their
+timeouts (19.2 in the first batch, which measured the first setting):
+
+| Setting | Bytes | Seconds past the timeouts |
+| --- | ---: | ---: |
+| Primary deadline earlier by the grace | −216 | +5.9 |
+| Closes between the sweeps, primary deadline unchanged | +334 | −3.9 |
+| Both | −179 | −3.9 |
+| Both, and no close starting after the soft deadline | −71 | −5.4 |
+
+- **An earlier primary deadline alone lengthens the run.** The longer sweeps
+  replace more candidates, and M14 closed each of them after the soft
+  deadline. On `animation_icos4d.ref.png` at 73 seconds (8 lanes of 6 frames,
+  slices of 11.7 seconds with 1.3 seconds of grace), one frame ran 41 sweeps
+  where it had run 9, and its closes took 1.4 seconds after the soft
+  deadline where they had taken 0.4. The file ran 3 seconds longer.
+- **Closes between the sweeps alone take the sweeps' time.** With the
+  primary deadline unchanged they share a frame's last twentieth.
+- **The last frame of each APNG lane holds the rest of the file's grace**, 8
+  seconds on that file, so a move by the whole grace halved its primary
+  window.
+
+### Accepted change
+
+Under the search share the primary deadline moves earlier by the call's
+grace, by no more than the grace a stream of its allowance has on its own and
+no more than half the primary window. A stream that finalizes replaced
+candidates closes each sweep's replaced candidates before the next sweep, and
+starts another sweep only while the time left before the soft deadline
+exceeds the longest close so far
+([M14](routes-and-methods.md#m14-replaced-candidate-close)). The closes owed
+at the deadline are then one sweep's. Default is unchanged, and so is a Max
+search that ends before its timeout.
+
+On the 14 files the output is 179 bytes smaller and the time past the
+timeouts falls from 18.3 to 14.4 seconds. Two small PNGs whose Max run
+finishes write the same bytes. The shipped executable stays 1,205,792 bytes;
+its code grows by 3,948 bytes.
+
+### Rows that grew
+
+On the 14 files, `animation_icos4d.ref.png` grows by 17 bytes and
+`Lotus-buddha-APNG-animation.png` by 1 bit.
+
+The size-spaced sample of [12 December](#search-trials-12-december) then ran
+on the change's build `02c1625b…` against that entry's build:
+
+| Benchmark | Result |
+| --- | --- |
+| Defluff, 66 rows | No misses; identical |
+| DeflOpt, 34 files | One miss, the strict-policy floor `sample-green-400x300.png`. Default identical. Max: 32 identical, `parachute.png` 1 byte smaller, `BNDT…png` 4 bytes larger; Max never above Default; 27.3 → 25.5 seconds past the timeouts |
+| Timed deft4j, 48 files | No misses. 38 identical, 7 smaller and 3 larger; −52 bytes / −417 bits; 63.7 → 60.3 seconds past the timeouts |
+
+The four rows that grew on 12 December return: `clock.png` 22,996 → 22,985
+bytes, `Animated.png` 5,875 → 5,873, `rings1.png` 1 bit and `parachute.png`
+7 bits.
+
+The four larger rows were rerun alone, 10 seconds apart after a 15-minute
+cool-down, alternating the two builds, three times each; the two that
+repeated, also with more time:
+
+| Row | Allowance | Before | With the change | Run time | At 2× | At 4× |
+| --- | ---: | --- | --- | --- | --- | --- |
+| `apng-large/animation_icos4d.ref.png` | 73 | 1,466,990 bytes | 1,467,006–1,467,009 | 76.1 → 74.7 | 1,466,882 | 1,466,590 |
+| `apng-medium/Lotus-buddha-APNG-animation.png` | 14 | 146,215 bytes / 1,161,969 bits | 146,215 / 1,161,970 | 14.1 → 13.5 | 146,213 / 1,161,951 | |
+| `8x8-zip/Lines.playdate-pulp.zip` | 19 | 22,547 bytes | 22,546–22,547 | 19.9 → 20.0 | | |
+| `medium/BNDT…png` | 10 | 828,458–828,464 bytes | 828,458–828,462 | 12.0 → 12.0 | | |
+
+- **Host variation.** `Lines.playdate-pulp.zip` and `BNDT…png` overlap
+  between the builds.
+- **The change.** `Lotus-buddha-APNG-animation.png` is 1 bit larger on every
+  run and returns at twice the allowance. `animation_icos4d.ref.png` is 16 to
+  19 bytes larger (0.0012%) on every run and ends 1.4 seconds sooner: the
+  closes that ran in each frame's grace now share the frame's slice with the
+  sweeps. At twice the allowance it is 108 bytes below the earlier build's
+  result at 73 seconds. The loss is accepted for the shorter run.
+- **Six more of the 14 files**, once each: four APNGs are 4 to 93 bytes
+  smaller and `drive-blue-disk-fs8.png` 1 byte, and a 286 KB APNG is 1 byte
+  larger with 23 fewer Deflate bits and ends 0.6 seconds sooner.
+
+### Not changed
+
+- The reference misses, all strict-policy floors.
+- M14's last step, which still closes in the grace the kept candidates it
+  could not start and any replaced candidate a deadline left unclosed. With
+  no close starting after the soft deadline the 14 files run another 1.5
+  seconds shorter and 108 bytes larger, half of that on one APNG.
+- M16's Default passes and the routes' use of the grace.
+- The APNG lanes and frame slices.
+- The hundred-file guard was not rerun, and guard floors are not lowered.
 
 <a id="search-trials-12-december"></a>
 

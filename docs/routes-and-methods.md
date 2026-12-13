@@ -1063,8 +1063,9 @@ What happens to one stream:
      to the finish instead, and the finishing steps are not monotone in their
      starting size. Max therefore closes and finishes the incumbent, then
      closes and finishes each replaced candidate it kept, newest first, while
-     terminal work may start, and keeps the smallest endpoint. It then closes
-     the candidates its sweeps replaced. Only `Complete`'s Default endpoint,
+     terminal work may start, and keeps the smallest endpoint. It closes the
+     candidates its sweeps replaced between the sweeps where the stream may
+     finalize them, and the rest at the end. Only `Complete`'s Default endpoint,
      which is compared whatever the deadline, discards the kept list when it
      wins ([M14: replaced-candidate close](#m14-replaced-candidate-close)).
    - **Max, last:** Default's own finish of the complete Default endpoint (R1c,
@@ -1379,8 +1380,9 @@ Five rules turn the timeout into stopping points
 - **Linear finalization.** Cheap linear steps may start after the soft deadline,
   until the hard stop: the fixed-tree boundary slide (R1c), the finishing steps
   from the distance-alphabet ladder (R13) through the terminal token replay
-  (R17), the bounded-depth tree floor, and Max's closes of the candidates its
-  sweeps replaced. A stream whose search used its whole allowance therefore
+  (R17), the bounded-depth tree floor, and the closes Max still owes the
+  candidates it kept ([M14](#m14-replaced-candidate-close)). A stream whose
+  search used its whole allowance therefore
   still gets them. Before R1c could start late, Max never slid the
   final incumbent of its largest streams, although Default slid them
   ([linear finalization share](benchmark-miss-regression-audit.md#linear-finalization-share-on-8-october-2026)).
@@ -1418,8 +1420,9 @@ Max divides a stream's allowance further:
 **Example.** A standalone stream with the CLI's default 180-second timeout has a
 grace of 1 + 18 = 19 seconds. New timed routes start until 180 seconds, and
 active work hands over its best complete candidate by 199 seconds. Under a G0t
-search share in Max, primary routes stop at 144 seconds (4/5) with no grace,
-while terminal work keeps the full 199 seconds. Under a finalization share,
+search share in Max, primary routes stop at 125 seconds (4/5 of the allowance,
+less the grace) with no grace of their own, while terminal work keeps the full
+199 seconds. Under a finalization share,
 primary routes start until 171 seconds (19/20) and stop by 190 seconds, 9
 seconds (1/20 of 180) before the full hard stop.
 
@@ -1519,8 +1522,10 @@ finishes the candidate it replaces.
 The finishes of what lineage steps and routes replaced are optional terminal
 work: each starts only under the G0 of the deadline that governs terminal work,
 after the incumbent's own finish, so it cannot push that finish past the hard
-stop. The closes of what the sweeps replaced run as linear finalization once the
-endpoints are complete, so they can only lower the result.
+stop. The closes of what the sweeps replaced can only lower the result. A
+stream that owns its time, or an `ApngMax` frame, runs them between its sweeps,
+and each sweep leaves time for them before the soft deadline; whatever is still
+unclosed then runs as linear finalization once the endpoints are complete.
 [M14: replaced-candidate close](#m14-replaced-candidate-close) gives the timing
 rules and the measured failure behind each.
 
@@ -2816,7 +2821,7 @@ sample of 25 PNGs at 60 seconds saved 244 bytes on 7 files; two files grew by
   ends with R18 just as Default does
   ([Floors and the Max guarantee](#floors-and-the-max-guarantee) gives what Max
   guarantees). D4's lineage gets it as part of its
-  finish. In Max, M14 then closes the candidates the sweeps replaced, and the
+  finish. In Max, M14 closes the candidates the sweeps replaced, and the
   kept candidates it could not finish, with the same floors, and again after
   R1c and R13–R17 in a stream that owns its time or an `ApngMax` frame
   ([M14](#m14-replaced-candidate-close)).
@@ -8897,7 +8902,7 @@ and each stream's fixed point runs beside Max's search and is compared last
 | `CompleteThenBounded` | Complete endpoint and Max seed in [M0](#m0-bounded-floor-prebuild)'s cases, else none | Yes | Yes | Yes | Yes | Search in the class, else Finalization |
 | `Shared` | Bounded floor | Yes | No | No | No | None |
 | `SharedExact` | Complete endpoint and Max seed | Yes | No | No | No | None |
-| `ApngMax` | APNG Default endpoint and bounded floor | Yes | No | Yes | No | Search (primary 19/20) in the class, else Finalization |
+| `ApngMax` | APNG Default endpoint and bounded floor | Yes | No | Yes | No | Search (primary 19/20, less the grace) in the class, else Finalization |
 | `Established` | Copies the input; in strict mode only a strictly compatible one | Yes | No | No | No | Finalization outside the class only |
 
 [G0t: Max terminal share](#g0t-max-terminal-share) defines the two shares. M10d
@@ -9685,7 +9690,7 @@ flowchart TD
     R18MAX --> M14FIN{"M14: next kept candidate, newest first,<br/>+ terminal G0"}
     M14FIN -- "Yes" --> M14FINRUN["Close it with the tree floors, finish it through R1–R18;<br/>keep the smaller endpoint, ties keep the earlier"]
     M14FINRUN --> M14FIN
-    M14FIN -- "No" --> SWEPT["Close each kept candidate not started and each that R1–R11<br/>replaced in the sweeps with the tree floors, then, when the stream<br/>owns its time or is an ApngMax frame, with R1c and R13–R18, until the hard stop"]
+    M14FIN -- "No" --> SWEPT["Close each kept candidate not started and each that R1–R11<br/>replaced in the sweeps and that is still unclosed with the tree floors, then, when the stream<br/>owns its time or is an ApngMax frame, with R1c and R13–R18, until the hard stop"]
     SWEPT --> PICKMAX["Select the byte/meaningful-bit winner,<br/>including Default's final competitor,<br/>or the relaxed raw source"]
 ```
 
@@ -9695,7 +9700,7 @@ smaller complete candidate. The middle stretch (terminal tree floors to R18) is
 the terminal stage: the tree floors, then the sweep and its R12 loop, detailed
 in [Terminal sweep order](#terminal-sweep-order). The bottom stretch closes and
 finishes each kept replaced candidate in turn and closes the candidates the
-sweeps replaced.
+sweeps replaced that were not closed between the sweeps.
 
 Only `Complete` still holds its complete Default endpoint at the "Complete only"
 node; the other exact policies joined theirs earlier, and every exact policy
@@ -9775,25 +9780,32 @@ both checks ([Shared terminal rules](#shared-terminal-rules)).
 **Max** runs the same sweep repeatedly:
 
 1. The full sweep, R6–R11, R21 and R22 included. While another sweep can still
-   start (G0 on the terminal deadline), R10, R11, R21, R22, R1c and R13–R15 run
-   only if the stream is unchanged since this sweep began, before R1; fitting
-   payloads, boundaries or trees too early can redirect a later search, and the
-   next sweep will revisit them.
-2. Once G0 on the terminal deadline has closed, so that no later sweep can start
-   (the "last sweep" of the [late max diagram](#late-max-sequence)), R1c and
-   R13–R15 run regardless, as in Default, and R13–R15 get Default's single extra
-   pass when they changed the stream. R10, R11, R21 and R22 need G0, so they
-   cannot run then.
-3. If the sweep changed the stream and G0 allows, [R12](#sweep-repetition-r12)
-   starts another sweep.
-4. Otherwise the sweep has settled, and R16 and R17 run as in Default.
-5. If R16 or R17 changed the stream and G0 allows, R12 sweeps again; otherwise
-   R18 runs.
-6. M14 then closes and finishes each kept replaced candidate and closes the
-   candidates the sweeps replaced ([Late max sequence](#late-max-sequence)).
+   start, R10, R11, R21, R22, R1c and R13–R15 run only if the stream is
+   unchanged since this sweep began, before R1; fitting payloads, boundaries or
+   trees too early can redirect a later search, and the next sweep will revisit
+   them. Another sweep can start under G0 on the terminal deadline; where M14
+   closes between sweeps (step 3), it also needs more time left before the soft
+   deadline than the longest of those closes has taken.
+2. Once no later sweep can start (the "last sweep" of the
+   [late max diagram](#late-max-sequence)), R1c and R13–R15 run regardless, as
+   in Default, and R13–R15 get Default's single extra pass when they changed
+   the stream. R10, R11, R21 and R22 need G0, so they cannot run once it has
+   closed.
+3. In a stream that owns its time or an `ApngMax` frame, M14 closes each
+   candidate the sweep replaced, newest first, while G0 allows
+   ([M14: replaced-candidate close](#m14-replaced-candidate-close)).
+4. If the sweep changed the stream and another sweep can start,
+   [R12](#sweep-repetition-r12) starts it.
+5. Otherwise the sweep has settled, and R16 and R17 run as in Default.
+6. If R16 or R17 changed the stream and another sweep can start, R12 sweeps
+   again; otherwise R18 runs.
+7. M14 then closes and finishes each kept replaced candidate and closes the
+   candidates the sweeps replaced that are still unclosed
+   ([Late max sequence](#late-max-sequence)).
 
 In Max's own sweeps, each candidate that R1, R1b–R11, R21 or R22 replaces is
-kept, and M14 closes it at the end; candidates that R1c and R13–R17 replace are
+kept for M14, which closes it after its sweep or, in the other policies and
+past the soft deadline, at the end; candidates that R1c and R13–R17 replace are
 not kept ([Shared terminal rules](#shared-terminal-rules),
 [M14: replaced-candidate close](#m14-replaced-candidate-close)).
 
@@ -9889,11 +9901,13 @@ finite: a stream of L bytes has at most 8L positive meaningful-bit scores.
 3. Run the sweep under Max's rules above
    ([Terminal sweep order](#terminal-sweep-order)).
 4. The sweep has settled when the score equals the score recorded before R1, or
-   when G0 no longer allows a route to start. If it has not settled, sweep
-   again.
+   when no later sweep can start: G0 no longer allows a route to start, or,
+   where M14 closes between sweeps, the time left before the soft deadline is
+   no more than the longest of those closes so far. If it has not settled,
+   sweep again.
 5. Once settled, run R16 and R17 unless a nineteenth score, shared by R16, its
    follow-up R15 and R17, already holds the current score. If they changed the
-   stream and G0 allows, sweep again; otherwise finish with R18.
+   stream and another sweep can start, sweep again; otherwise finish with R18.
 
 **Example.** Max, with G0 open throughout. Sweep 1 starts at (1,000 bytes, 7,995
 bits). R1, R1b, R2 and R3 find nothing, and R4 wins, giving (1,000, 7,990).
@@ -10157,8 +10171,9 @@ the [terminal sweep order](#terminal-sweep-order).
   and R22 and keeps no memo
   ([measured](benchmark-miss-regression-audit.md#max-search-memo-28-november)).
 - **Kept candidates.** In Max's own finish, a win by R1, R1b–R11, R21 or R22,
-  the methods that need G0, keeps the replaced candidate for M14's sweep closes.
-  R1c and R13–R17 keep nothing.
+  the methods that need G0, keeps the replaced candidate for M14's sweep closes,
+  which run after each sweep in a stream that owns its time or an `ApngMax`
+  frame, and at the end otherwise. R1c and R13–R17 keep nothing.
 - **Mandatory floors.** Max's mandatory Default floors run R1 and R1b–R5 as
   mandatory work, with no G0 test and no stop. Default's own finish (R1c,
   R13–R18) runs the same way but yields only a final competitor
@@ -10257,13 +10272,25 @@ routes, and the full allowance for terminal work and for the timeout report.
 | Policy | Source inside the 1 MiB class | Source outside it |
 | --- | --- | --- |
 | `Complete`, `CompleteThenBounded` | Search share | Finalization share |
-| `ApngMax` (per frame) | Search share, at 19/20 | Finalization share |
+| `ApngMax` (per frame) | Search share, from 19/20 | Finalization share |
 | `Established` | None | Finalization share |
 | `Shared`, `SharedExact`, `MandatoryComplete` | None | None |
 
 - **Search share:** the primary deadline ends at 4/5 of the allowance, or 19/20
-  of an `ApngMax` frame's slice, with no grace, so primary work cannot eat into
-  the terminal share. Terminal work gets the full allowance and its grace.
+  of an `ApngMax` frame's slice, less the call's grace, and has no grace of its
+  own, so primary work cannot eat into the terminal share. Terminal work gets
+  the full allowance and its grace.
+  - The Max-only terminal searches start no trial after the soft deadline
+    ([Time limits](#time-limits)). Ending primary work earlier by the grace
+    gives the terminal stage, inside the allowance, the time it had when its
+    searches also ran in the grace. The stage holds the sweeps and the closes
+    of what they replace
+    ([M14](#m14-replaced-candidate-close)).
+  - A call that holds the rest of a file's grace, which is a container's last
+    stream or the last frame of an APNG lane, moves by no more than the grace
+    a stream of its allowance has on its own (1 s plus a tenth of it).
+  - The grace takes at most half the primary window, which a timeout of about
+    3 seconds or less reaches.
 - **Finalization share:** the primary deadline ends at 19/20 of the allowance
   and keeps the call's grace, so primary work still stops 1/20 of the allowance
   before the full hard stop. Every grace Columbo computes, a container slice's
@@ -10274,7 +10301,8 @@ routes, and the full allowance for terminal work and for the timeout report.
 - **Example:** a standalone stream with a 10-second allowance has a grace of 2 s
   (1 s plus 10% of the timeout), so the full soft deadline falls at 10 s and the
   full hard stop at 12 s. Under the search share, primary routes may start until
-  8 s and must stop at 8 s, leaving 8–12 s to terminal work. Under the
+  6 s (8 s less the grace) and must stop at 6 s, leaving 6–12 s to terminal
+  work, whose Max-only searches start trials until 10 s. Under the
   finalization share, primary routes may start until 9.5 s and run until 11.5 s
   at most. A route that uses that whole time ends after the full soft deadline,
   so no sweep method that needs G0 can start. Only linear finalization uses the
@@ -10310,6 +10338,11 @@ routes, and the full allowance for terminal work and for the timeout report.
   finalization share's primary routes no grace, like the search share, cost
   about 2.3 seconds of search on a 10-second allowance and was rejected
   ([finalization evidence](benchmark-miss-regression-audit.md#linear-finalization-share-on-8-october-2026)).
+  On 12 December the Max-only terminal searches stopped starting trials after
+  the soft deadline, which left an `ApngMax` frame's searches as little as a
+  fifth of their time. On 13 December the search share's primary deadline
+  moved earlier by the grace to return it
+  ([terminal stage evidence](benchmark-miss-regression-audit.md#terminal-stage-13-december)).
 
 See: [Time limits](#time-limits),
 [Floors and the Max guarantee](#floors-and-the-max-guarantee).
@@ -10927,13 +10960,18 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
   1. Collect the kept candidates, distinct by bytes and different from the
      incumbent.
   2. Run the terminal tree floors on the incumbent, then finish it through
-     R1–R18.
+     R1–R18. In a stream that owns its time (`Complete`,
+     `CompleteThenBounded`) or an `ApngMax` frame, give each candidate a sweep
+     replaced step 4's close before the next sweep starts, newest first, while
+     terminal work's G0 allows. Another sweep starts only while the time left
+     before the soft deadline exceeds the longest of these closes so far.
   3. For each kept candidate, newest first, while terminal work's G0 allows:
-     run the tree floors on it, finish it through R1–R18, and keep the smaller
-     endpoint; a tie keeps the earlier one.
+     run the tree floors on it, finish it through R1–R18 in the same way, and
+     keep the smaller endpoint; a tie keeps the earlier one.
   4. Close each distinct kept candidate that step 3 could not start, as the
      oldest, and each that R1 or R1b–R11 replaced during any of these
-     finishes, as linear finalization until the full allowance's hard stop:
+     finishes and that is still unclosed, as linear finalization until the
+     full allowance's hard stop:
      first each with the tree floors; then, in a stream that owns its time
      (`Complete`, `CompleteThenBounded`) or an `ApngMax` frame, each again,
      newest first, with the finishing steps that need no G0, R1c and R13–R17
@@ -10943,8 +10981,10 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
 - **Timing:** step 3 starts each candidate under the G0 of the deadline that
   governs terminal work: the full allowance with a G0t share, the primary
   deadline without one. The work inside a started step uses the full allowance,
-  as do steps 2 and 4. An `ApngMax` frame's full allowance is its slice plus
-  its share of the file's grace, so step 4 stays within the file's budget.
+  as do steps 2 and 4. Step 2's closes between sweeps start under that same G0
+  and run under the full allowance's hard stop. An `ApngMax` frame's full
+  allowance is its slice plus its share of the file's grace, so step 4 stays
+  within the file's budget.
 - **Why:** neither the tree floors nor R1–R18 is monotone in its starting size,
   and a deadline just before any replacement would have handed the replaced
   candidate to the floors and finish of step 2. Finishing each kept
@@ -10990,6 +11030,18 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
     before that finish, after the route deadline too, made `monarch.PNG` 2–3
     bytes larger in every run: the closes took 170 ms, and the incumbent's
     final bounded-depth floor then met the hard stop.
+  - Step 2 closes what a sweep replaced before the next sweep, not at the
+    end. Each sweep win owes one close, so the closes owed grow with the
+    sweeps' time, and at the end they all start after the soft deadline. When
+    G0t's search share gave the sweeps more time, one frame of
+    `animation_icos4d.ref.png` ran 41 sweeps where it had run 9, and its
+    closes took 1.4 s after the frame's soft deadline where they had taken
+    0.4 s, to the frame's hard stop; over a lane's six frames the file ran
+    3 s longer. Closed between sweeps, they share the terminal stage with the
+    sweeps, and only the last sweep's can be left to step 4. A sweep that
+    could not leave time for the longest close so far does not start, so the
+    closes it would owe start before the soft deadline
+    ([13 December](benchmark-miss-regression-audit.md#terminal-stage-13-december)).
   - Step 3 finishes every kept candidate rather than the one that closes
     smallest, because a size after the tree floors does not show which
     candidate finishes smallest: on `dossier-green-normal-fs8.png` the
