@@ -9,7 +9,7 @@ means Columbo is larger. A guard failure means only that the build did not
 reproduce an older Columbo result; its output can still be much smaller than
 DeflOpt's, Defluff's or deft4j's.
 
-The 14 December 2026 entry, the 13 December entry, the 12 December entry, the 5 December entry, the 2 December entry, the 24 November entry, the 23 November entry, the 20 November entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
+The two 14 December 2026 entries, the 13 December entry, the 12 December entry, the 5 December entry, the 2 December entry, the 24 November entry, the 23 November entry, the 20 November entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
 their evidence; older ones are summarized under
 [Earlier refreshes](#earlier-refreshes), and their full text is in this file's
 Git history.
@@ -37,6 +37,78 @@ Conventions:
   floors for the latest 100 unique `(format, source)` identities; a recurring
   file is deduplicated on insertion.
 - Private machine-readable states live under `work/`, which Git ignores.
+
+<a id="route-searches-14-december"></a>
+
+## Route searches at the timeout on 14 December 2026
+
+### Starting state
+
+After [Default re-plans moved inside the allowance](#m16-inside-the-allowance-14-december)
+(`3f08166`, build `d86944b9…`), the 9 single-stream files of that entry's 19
+still ran 8.4 seconds past their timeouts in all. That entry put this down
+to M15's passes and late closes, which a probe build did not confirm.
+
+### Causes
+
+A build that logs each stage ran the 9 files once at 10 seconds:
+
+- **A route in flight at the deadline searched to the hard stop**: about 7.6
+  of the 8.4 seconds. These are streams with no terminal share
+  ([G0t](routes-and-methods.md#g0t-max-terminal-share)): the early lineage's
+  `Established` refinement in a single-image PNG, and `Shared` or
+  `SharedExact` archive and GZIP members. Their routes polled only the hard
+  stop.
+- **The rest is finishing work**: M14's finishing step 0.5 seconds and the
+  fixed-point collection 0.3. M15 never ran, as the deadline cut every first
+  pass, and no Default re-plan started late.
+
+Two forms of "start nothing new after the timeout" changed nothing on
+`drive-blue-disk-fs8.png` (11.4 seconds, as before): no replay round after the
+soft deadline, and no new piece of work in the split planner's 16 loop
+checks. The time is inside one planning call whose stages follow one
+another, each polling only its stop. Ending every deadline-bound search at
+the soft deadline, in every mode, ended that file in 9.8 seconds with the
+same bytes, but on the 19 files it also cut APNG frames' stage graces: +430
+bytes, +403 of them on the APNGs, whose time did not change.
+
+### Accepted change
+
+A Max stream with no terminal share ends its optional route searches at the
+soft deadline and returns its best complete candidate; the timed Default
+floor work inside Max, the finishing steps and the rescues keep the grace
+([Time limits](routes-and-methods.md#time-limits)). Default, APNG frames and
+streams with a terminal share are unchanged.
+
+Each file run by the committed build and the new build in turn, 10 seconds
+apart after a 15-minute cool-down:
+
+| Files | Bytes | Larger / smaller | Seconds past the timeouts before | After |
+| --- | ---: | ---: | ---: | ---: |
+| 9 single-stream | −17 | 1 / 4 | 8.6 | 0.2 |
+| 10 APNGs | −9 | 4 / 2 | 0.8 | 0.9 |
+| All 19 | −26 | 5 / 6 | 9.4 | 1.2 |
+
+No file ran past its hard stop in either build. The executable's size is
+unchanged.
+
+### Rows that grew
+
+| File | Allowance | Bytes | Elapsed before | Elapsed after |
+| --- | ---: | ---: | ---: | ---: |
+| `2885870_412485_….png` | 10 s | +13 | 10.4 s | 9.5 s |
+| `BNDT_on_X____stack__https___t_co_3VRfGVC7bX____X.png` | 10 s | +7 | 9.6 s | 10.1 s |
+| `clock.png` | 10 s | +2 | 9.9 s | 9.9 s |
+| `2715650_284409_….png` | 56 s | +1 | 56.3 s | 56.2 s |
+| `3d2.png` | 29 s | +1 | 28.5 s | 28.4 s |
+
+The four APNGs are run-to-run variation, as the change does not reach APNG
+frames: the committed build alone gave `2885870_412485_….png` 286,490 bytes
+in one batch and 286,377 in the next. The BNDT PNG, in six runs per build,
+gave 828,656–828,663 bytes before and 828,663–828,666 after, both with a
+median of 828,663. `animation_icos4d.ref.png`, 315 bytes larger under the
+every-mode form, gave 1,467,005–1,467,010 before and 1,467,002–1,467,006
+after in six runs each.
 
 <a id="m16-inside-the-allowance-14-december"></a>
 

@@ -1377,6 +1377,18 @@ Five rules turn the timeout into stopping points
   these searches the grace completes the trial that is running and starts no
   other. Before this rule they searched until the hard stop
   ([search trials](benchmark-miss-regression-audit.md#search-trials-12-december)).
+- **Route searches without a terminal share.** A Max stream with no
+  [G0t](#g0t-max-terminal-share) share (a `Shared` or `SharedExact` member,
+  and an `Established` stream inside the 1 MiB class) has nothing else that
+  bounds a search in flight at the soft deadline. Its optional routes
+  therefore end their searches at the soft deadline and return their best
+  complete candidate. The grace is left to work that completes a result
+  already held: the timed Default floor work inside Max, the finishing steps
+  below, and the rescues after the hard stop. A planner search chains stages
+  that each poll only their stop, so before this rule one in flight searched
+  through the whole grace, and a rule that only started no new trial changed
+  nothing
+  ([route searches](benchmark-miss-regression-audit.md#route-searches-14-december)).
 - **Linear finalization.** Cheap linear steps may start after the soft deadline,
   until the hard stop: the fixed-tree boundary slide (R1c), the finishing steps
   from the distance-alphabet ladder (R13) through the terminal token replay
@@ -10225,7 +10237,10 @@ the earlier incumbent ([Candidate ordering](#candidate-ordering)).
   timeout or for the primary deadline of a G0t search share, and computed per
   stream by containers
   ([Wrapper and floor-policy routing](#wrapper-and-floor-policy-routing)). Once
-  it is reached, a route returns its best complete candidate.
+  it is reached, a route returns its best complete candidate. A Max stream
+  with no G0t share ends its optional route searches at the soft deadline
+  instead, and only finishing work keeps the grace
+  ([Time limits](#time-limits)).
 - **Search trials:** the Max-only terminal searches start no block and no
   proposal after the soft deadline of the stop they poll
   ([Time limits](#time-limits)).

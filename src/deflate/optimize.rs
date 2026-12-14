@@ -759,7 +759,7 @@ impl<'a> DefaultFloorWork<'a> {
 
     fn stop(self) -> SearchStop<'a> {
         match self {
-            Self::Timed(deadline) => deadline.hard_stop(),
+            Self::Timed(deadline) => deadline.finishing_stop(),
             Self::Window(window) => window.stop(),
             Self::Mandatory => SearchStop::never(),
         }

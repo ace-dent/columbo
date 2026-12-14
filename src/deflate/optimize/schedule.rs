@@ -627,6 +627,13 @@ impl StreamDeadlines {
         // by no more than the grace a stream of its allowance has on its own,
         // and a short timeout's grace takes at most half the primary window.
         let primary = match share {
+            // Without a terminal share nothing else bounds a search in flight
+            // at the soft deadline, so a Max stream ends its optional
+            // searches there and keeps the grace for finishing work.
+            TerminalShare::None if options.exhaustive && !options.timeout.is_zero() => {
+                Deadline::with_grace(started, options.timeout, grace)
+                    .ending_searches_at_soft_deadline()
+            }
             TerminalShare::None => Deadline::with_grace(started, options.timeout, grace),
             TerminalShare::Finalization => {
                 Deadline::with_grace(started, options.timeout.saturating_mul(19) / 20, grace)

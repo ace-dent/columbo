@@ -30,6 +30,9 @@ pub(crate) struct Deadline {
     pub(crate) started: Instant,
     pub(crate) duration: Duration,
     pub(crate) grace: Duration,
+    /// Whether a route's search ends at the soft deadline, leaving the grace
+    /// to finishing work; see [`Deadline::ending_searches_at_soft_deadline`].
+    searches_end_at_soft_deadline: bool,
     /// Timeout and route-cancellation flags share one atomic, so a stop check
     /// is one load. They guard no other data, so relaxed ordering is enough.
     state: AtomicU8,
@@ -41,8 +44,20 @@ impl Deadline {
             started,
             duration,
             grace,
+            searches_end_at_soft_deadline: false,
             state: AtomicU8::new(0),
         }
+    }
+
+    /// This deadline with every route search under [`Self::hard_stop`] ending
+    /// at the soft deadline. A planner search chains stages that each poll
+    /// only their stop, so one in flight at the soft deadline would otherwise
+    /// search through the whole grace. It returns its best complete result
+    /// instead, and the grace is left to [`Self::finishing_stop`] work and to
+    /// bounded finalization.
+    pub(crate) fn ending_searches_at_soft_deadline(mut self) -> Self {
+        self.searches_end_at_soft_deadline = true;
+        self
     }
 
     pub(crate) fn remaining(&self) -> Duration {
@@ -109,14 +124,28 @@ impl Deadline {
     pub(crate) fn hard_stop(&self) -> SearchStop<'_> {
         SearchStop::Deadline {
             deadline: self,
-            stop_at_soft_deadline: false,
+            ends: StopEnds::Hard,
+        }
+    }
+
+    /// Hard stop for work that completes a result already held, such as the
+    /// Default floor inside Max: it keeps the grace even when this deadline
+    /// ends its searches at the soft deadline.
+    pub(crate) fn finishing_stop(&self) -> SearchStop<'_> {
+        SearchStop::Deadline {
+            deadline: self,
+            ends: StopEnds::Finishing,
         }
     }
 
     pub(crate) fn bounded_stop(&self, stop_at_soft_deadline: bool) -> SearchStop<'_> {
         SearchStop::Deadline {
             deadline: self,
-            stop_at_soft_deadline,
+            ends: if stop_at_soft_deadline {
+                StopEnds::Soft
+            } else {
+                StopEnds::Hard
+            },
         }
     }
 }
@@ -169,11 +198,23 @@ impl<'a> RouteWindow<'a> {
     }
 }
 
+/// Where a deadline stop ends the work that polls it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StopEnds {
+    /// At the hard stop, or at the soft deadline when the deadline ends its
+    /// searches there.
+    Hard,
+    /// At the soft deadline.
+    Soft,
+    /// At the hard stop.
+    Finishing,
+}
+
 /// A [`SearchStop`] that worker threads can rebuild: every stop but a
 /// callback, whose closure stays on its own thread.
 #[derive(Clone, Copy)]
 pub(crate) enum SharedStop<'a> {
-    Deadline(&'a Deadline, bool),
+    Deadline(&'a Deadline, StopEnds),
     Window(&'a Deadline, Option<Duration>),
     Never,
     Always,
@@ -182,10 +223,7 @@ pub(crate) enum SharedStop<'a> {
 impl<'a> SharedStop<'a> {
     pub(crate) fn stop(self) -> SearchStop<'a> {
         match self {
-            Self::Deadline(deadline, stop_at_soft_deadline) => SearchStop::Deadline {
-                deadline,
-                stop_at_soft_deadline,
-            },
+            Self::Deadline(deadline, ends) => SearchStop::Deadline { deadline, ends },
             Self::Window(deadline, stop_after) => SearchStop::Window {
                 deadline,
                 stop_after,
@@ -202,7 +240,7 @@ impl<'a> SharedStop<'a> {
 pub(crate) enum SearchStop<'a> {
     Deadline {
         deadline: &'a Deadline,
-        stop_at_soft_deadline: bool,
+        ends: StopEnds,
     },
     Window {
         deadline: &'a Deadline,
@@ -224,10 +262,7 @@ impl<'a> SearchStop<'a> {
     /// is a callback.
     pub(crate) fn share(&self) -> Option<SharedStop<'a>> {
         match self {
-            Self::Deadline {
-                deadline,
-                stop_at_soft_deadline,
-            } => Some(SharedStop::Deadline(deadline, *stop_at_soft_deadline)),
+            Self::Deadline { deadline, ends } => Some(SharedStop::Deadline(deadline, *ends)),
             Self::Window {
                 deadline,
                 stop_after,
@@ -265,7 +300,7 @@ impl<'a> SearchStop<'a> {
         match self {
             Self::Deadline {
                 deadline,
-                stop_at_soft_deadline: false,
+                ends: StopEnds::Hard | StopEnds::Finishing,
             } => {
                 !deadline.grace.is_zero()
                     && deadline.state.load(Ordering::Relaxed) & DEADLINE_ROUTES_CANCELED == 0
@@ -280,16 +315,13 @@ impl<'a> SearchStop<'a> {
     #[inline(never)]
     pub(crate) fn reached(&mut self) -> bool {
         match self {
-            Self::Deadline {
-                deadline,
-                stop_at_soft_deadline,
-            } => {
-                if *stop_at_soft_deadline {
-                    deadline.soft_expired()
-                } else {
-                    deadline.expired()
+            Self::Deadline { deadline, ends } => match ends {
+                StopEnds::Soft => deadline.soft_expired(),
+                StopEnds::Hard if deadline.searches_end_at_soft_deadline => {
+                    deadline.soft_expired() || deadline.expired()
                 }
-            }
+                StopEnds::Hard | StopEnds::Finishing => deadline.expired(),
+            },
             Self::Window {
                 deadline,
                 stop_after,

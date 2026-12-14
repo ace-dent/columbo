@@ -67,3 +67,37 @@ fn a_monitored_callback_shares_the_stop_it_checks() {
     assert!(monitored.reached());
     assert_eq!(checks, 1, "only this thread's checks report");
 }
+
+#[test]
+fn a_deadline_can_end_its_searches_at_the_soft_deadline_and_keep_the_grace_to_finish() {
+    let spent = || Deadline::with_grace(Instant::now(), Duration::ZERO, Duration::from_secs(60));
+
+    let plain = spent();
+    assert!(!plain.hard_stop().reached());
+    assert!(!plain.finishing_stop().reached());
+
+    let cut = spent().ending_searches_at_soft_deadline();
+    assert!(cut.hard_stop().reached());
+    assert!(cut.bounded_stop(false).reached());
+    assert!(!cut.finishing_stop().reached());
+    assert!(cut.hard_stop().permits_bounded_finalization());
+    assert!(cut.finishing_stop().permits_bounded_finalization());
+    let worker = cut.hard_stop().share().expect("workers check the deadline");
+    assert!(worker.stop().reached());
+    let finishing = cut
+        .finishing_stop()
+        .share()
+        .expect("workers check the deadline");
+    assert!(!finishing.stop().reached());
+
+    let open = Deadline::with_grace(
+        Instant::now(),
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    )
+    .ending_searches_at_soft_deadline();
+    assert!(!open.hard_stop().reached());
+    open.cancel_routes();
+    assert!(open.hard_stop().reached());
+    assert!(open.finishing_stop().reached());
+}
