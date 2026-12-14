@@ -236,7 +236,14 @@ fn unsettled_max_passes_continue_with_default_passes() {
     };
     let mut optimized =
         optimize_pass(DEFAULT_RERUN_RAW, Format::Raw, Format::Raw, &default, 1).unwrap();
-    replan_with_default_passes(DEFAULT_RERUN_RAW, Format::Raw, &max, 1, &mut optimized);
+    replan_with_default_passes(
+        DEFAULT_RERUN_RAW,
+        Format::Raw,
+        &max,
+        1,
+        &mut optimized,
+        Some(std::time::Instant::now() + default.timeout),
+    );
     assert_eq!(
         optimized.data,
         default_rerun_fixed_point(DEFAULT_RERUN_RAW, default.timeout)
@@ -263,41 +270,45 @@ fn unsettled_max_passes_continue_with_default_passes() {
 #[test]
 fn max_ends_at_or_below_default_rerun_whether_it_runs_beside_or_after() {
     // Default reruns the file beside Max on a host with two or more CPUs, and
-    // the streams' own runs replace it on one; both hold Max at or below
-    // Default rerun by hand, with the savings counted against the input.
+    // the streams' own runs replace it on one. With time, both hold Max at or
+    // below Default rerun by hand; with none, no rerun starts, and both hold
+    // it at or below Default's own result. The savings count against the
+    // input.
     for timeout in [std::time::Duration::ZERO, Options::default().timeout] {
-        let fixed = default_rerun_fixed_point(DEFAULT_RERUN_RAW, timeout);
+        let limit = if timeout.is_zero() {
+            let default = Options {
+                timeout,
+                ..Options::default()
+            };
+            optimize_pass(DEFAULT_RERUN_RAW, Format::Raw, Format::Raw, &default, 1)
+                .unwrap()
+                .data
+        } else {
+            default_rerun_fixed_point(DEFAULT_RERUN_RAW, timeout)
+        };
         let max = Options {
             exhaustive: true,
             timeout,
             ..Options::default()
         };
-        let (beside, _) = optimize_max_run_beside_default_rerun(
-            DEFAULT_RERUN_RAW,
-            Format::Raw,
-            Format::Raw,
-            &max,
-            std::time::Instant::now(),
-        )
-        .unwrap();
-        let (alone, _) = optimize_max_run(
-            DEFAULT_RERUN_RAW,
-            Format::Raw,
-            Format::Raw,
-            &max,
-            std::time::Instant::now(),
-            None,
-        )
-        .unwrap();
-        for (path, optimized) in [("beside", &beside), ("alone", &alone)] {
+        for beside in [true, false] {
+            let (optimized, _) = optimize_max_run_after_default(
+                DEFAULT_RERUN_RAW,
+                Format::Raw,
+                Format::Raw,
+                &max,
+                std::time::Instant::now(),
+                beside,
+            )
+            .unwrap();
             assert!(
-                optimized.data.len() <= fixed.len(),
-                "{path}, timeout {timeout:?}"
+                optimized.data.len() <= limit.len(),
+                "beside {beside}, timeout {timeout:?}"
             );
             assert_eq!(
                 optimized.bits_saved,
                 8 * (DEFAULT_RERUN_RAW.len() - optimized.data.len()) as u64,
-                "{path}, timeout {timeout:?}"
+                "beside {beside}, timeout {timeout:?}"
             );
         }
     }
@@ -316,12 +327,13 @@ fn a_max_run_beside_the_rerun_compares_the_streams_fixed_points_last() {
     let kept = optimize_pass(DEFAULT_RERUN_RAW, Format::Raw, Format::Raw, &max, 1).unwrap();
     let fixed = default_rerun_fixed_point(DEFAULT_RERUN_RAW, max.timeout);
     assert!(kept.data.len() <= fixed.len());
-    let (beside, _) = optimize_max_run_beside_default_rerun(
+    let (beside, _) = optimize_max_run_after_default(
         DEFAULT_RERUN_RAW,
         Format::Raw,
         Format::Raw,
         &max,
         std::time::Instant::now(),
+        true,
     )
     .unwrap();
     assert!(beside.size() <= kept.size());
@@ -640,35 +652,4 @@ fn a_structural_zip_outweighs_a_zlib_like_prefix() {
     assert_eq!(detect(&input), Detection::Confirmed(Format::Zip));
     let optimized = optimize(&input, Format::Auto, &Options::default()).unwrap();
     assert_eq!(optimized.data, input);
-}
-
-#[test]
-fn a_waiting_max_run_wakes_when_the_rerun_reports_its_first_size() {
-    let first = FirstDefaultSize {
-        size: Mutex::new(None),
-        waiter: thread::current(),
-    };
-    thread::scope(|scope| {
-        scope.spawn(|| {
-            // Report only after Max has started waiting.
-            thread::sleep(std::time::Duration::from_millis(50));
-            first.report(Some((5, 40)));
-            // The first report stands.
-            first.report(Some((4, 32)));
-        });
-        assert_eq!(first.wait(), Some((5, 40)));
-    });
-
-    // A rerun that ends without a first result still wakes Max.
-    let none = FirstDefaultSize {
-        size: Mutex::new(None),
-        waiter: thread::current(),
-    };
-    thread::scope(|scope| {
-        scope.spawn(|| {
-            let _report = ReportFirstOnExit(&none);
-            thread::sleep(std::time::Duration::from_millis(50));
-        });
-        assert_eq!(none.wait(), None);
-    });
 }

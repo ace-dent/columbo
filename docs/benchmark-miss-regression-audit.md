@@ -9,7 +9,7 @@ means Columbo is larger. A guard failure means only that the build did not
 reproduce an older Columbo result; its output can still be much smaller than
 DeflOpt's, Defluff's or deft4j's.
 
-The 13 December 2026 entry, the 12 December entry, the 5 December entry, the 2 December entry, the 24 November entry, the 23 November entry, the 20 November entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
+The 14 December 2026 entry, the 13 December entry, the 12 December entry, the 5 December entry, the 2 December entry, the 24 November entry, the 23 November entry, the 20 November entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
 their evidence; older ones are summarized under
 [Earlier refreshes](#earlier-refreshes), and their full text is in this file's
 Git history.
@@ -37,6 +37,106 @@ Conventions:
   floors for the latest 100 unique `(format, source)` identities; a recurring
   file is deduplicated on insertion.
 - Private machine-readable states live under `work/`, which Git ignores.
+
+<a id="m16-inside-the-allowance-14-december"></a>
+
+## Default re-plans inside the allowance on 14 December 2026
+
+### Starting state
+
+After [13 December](#terminal-stage-13-december) (`de21bf8`, build
+`02c1625b…`), Max's Default re-plans
+([M16](routes-and-methods.md#m16-default-re-plans)) still started whatever
+the deadline: on a stream once its allowance was spent, and on the whole file
+after a pass the deadline cut, each Default pass with the full allowance. On
+APNGs they were most of the time past the timeout.
+
+### Causes
+
+A build with switches ran 19 deadline-bound files (10 APNGs, 5 PNGs, 2 GZIP
+and 2 ZIP files; 4.65 MB of output, 346 seconds of allowance) under each
+setting, 10 seconds apart after a 15-minute cool-down. The reserve, by which
+Max's passes end before the timeout, was passed in from Default's time
+measured on the file beforehand:
+
+| Setting | Bytes | Seconds past the timeouts | Files past the hard stop |
+| --- | ---: | ---: | ---: |
+| As committed | 0 | 30.7 | 4 |
+| No Default run starts after the timeout | +765 | 16.4 | 0 |
+| The same, reserve of Default's time | +481 | 13.8 | 0 |
+| The same, reserve of twice Default's time | +381 | 9.3 | 0 |
+| The same, reserve of the grace | +392 | 0.6 | 0 |
+
+- **Dropping the late runs alone loses their bytes.** On the 10 APNGs it cost
+  364 bytes, and a reserve of twice Default's time 25.
+- **A reserve of the grace gives up search time.** Most files then ended
+  0.3–0.7 seconds before the timeout, and `animation_icos4d.ref.png` 6
+  seconds before its 73.
+- **The single-stream files' overrun is other work.** On the 9 files that are
+  not APNGs, dropping the late runs saved 1.5 of 15.6 seconds; the rest is
+  M15's passes and late closes.
+- **`BNDT_on_X____stack__https___t_co_3VRfGVC7bX____X.png` has two results at
+  10 seconds**, near 828,459 and 828,698 bytes. In six runs per setting the
+  committed build reached the smaller in four, and the reserve settings
+  almost never; at 20 and 40 seconds every setting reached 828,459 or less.
+
+### Accepted change
+
+A Max run starts with Default's own run over the file and times it. Max's
+passes then have the allowance that is left less twice that time, at most
+half of what is left, and no Default run of M16 starts after the file's
+timeout, on a stream or on the file; one that is running finishes. The pass
+that collects the fixed points beside the search still runs, as it only
+installs finished work. Default's first result is kept as a competitor and
+is the first pass of the rerun beside Max
+([M16](routes-and-methods.md#m16-default-re-plans)). Default is unchanged.
+
+A run the timeout cuts can now end above `Default --repeat`, which was
+accepted: `--repeat` is the way to those bytes.
+
+Each file run by the committed build, the switch build with the reserve
+passed in and the new build in turn, 10 seconds apart after a 15-minute
+cool-down:
+
+| Build | Bytes | Larger / smaller | Seconds past the timeouts | Files past the hard stop |
+| --- | ---: | ---: | ---: | ---: |
+| As committed | 0 | – | 26.7 | 4 |
+| Reserve passed in, twice Default's time | +18 | 10 / 3 | 9.3 | 0 |
+| Measured reserve | +28 | 8 / 2 | 9.5 | 0 |
+
+On the 10 APNGs the measured reserve is 57 bytes larger and the time past
+the timeouts fell from 11.3 to 0.8 seconds; on the other 9 files it is 29
+bytes smaller, and 15.5 seconds fell to 8.8. Measuring Default's time with a
+run of its own, which takes that time from Max's search, cost nothing that
+these runs resolve against passing the reserve in. The executable is 16
+bytes larger.
+
+### Rows that grew
+
+Each lost a Default re-plan that had started after the timeout; these are
+single runs.
+
+| File | Allowance | Bytes | Elapsed before | Elapsed after |
+| --- | ---: | ---: | ---: | ---: |
+| `1217060_193913_….png` | 11 s | +30 | 13.8 s | 11.1 s |
+| `2885870_412485_….png` | 10 s | +23 | 12.3 s | 10.3 s |
+| `skinsrc.zip` | 10 s | +19 | 11.8 s | 11.0 s |
+| `2715650_284409_….png` | 56 s | +4 | 58.0 s | 56.2 s |
+| `2285820_293640_….png` | 10 s | +3 | 10.8 s | 10.1 s |
+| `asyoulik-gzip.txt.gz` | 10 s | +3 | 10.3 s | 10.3 s |
+| `clock.png` | 10 s | +2 | 10.3 s | 9.8 s |
+| `WindowsBatchFileMarkup.tmbundle.zip` | 10 s | +1 | 11.5 s | 11.3 s |
+
+`BNDT_on_X____stack__https___t_co_3VRfGVC7bX____X.png` was 52 bytes smaller
+in this batch, where the committed build's run reached its larger result,
+and `animation_icos4d.ref.png` 5 bytes smaller.
+
+### Not changed
+
+The hundred-file guard and the published benchmark reports were not rerun.
+M15's passes and the late closes still run past the timeout on single-stream
+files. With `--repeat`, each Max run starts with a Default run, which was
+not measured.
 
 <a id="terminal-stage-13-december"></a>
 

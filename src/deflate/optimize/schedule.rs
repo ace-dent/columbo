@@ -881,9 +881,9 @@ fn prepare_source_blocks(
 ///   so Max's candidate is run by Default in the same way, unless it is no
 ///   smaller than Default's result, which the fixed point already reruns.
 ///
-/// The smallest of the three is kept. Like R19 and R20, both run whatever the
-/// deadline; each costs a few Default runs of the stream, not a share of the
-/// allowance.
+/// The smallest of the three is kept. Neither starts a Default run after the
+/// file's timeout; the file's Max passes end a reserve before it, which leaves
+/// them room.
 ///
 /// When Default reruns the whole file beside Max's first pass, the fixed point
 /// runs beside Max's search ([`spawn_default_fixed_point`]) and the stream
@@ -981,6 +981,12 @@ fn repeat_default_runs_on(
     options.verbose = false;
     let mut best: Option<Candidate> = None;
     loop {
+        // No Default run starts after the file's timeout.
+        if crate::deflate::current_settled_streams()
+            .is_some_and(|settled| settled.default_replans_ended())
+        {
+            return Ok(best);
+        }
         let current = best.as_ref().unwrap_or(start);
         let next = optimize_stream(&current.data, &options, decoded_limit, default_floor, grace)?;
         if !is_strictly_better(

@@ -62,6 +62,9 @@ pub(crate) struct SettledStreams {
     /// The finished fixed points that a last Default pass puts in place of
     /// their streams.
     final_streams: Mutex<Vec<FinalStream>>,
+    /// The running Max file's timeout, after which no Default re-plan (M16)
+    /// starts.
+    default_replans_end: Mutex<Option<std::time::Instant>>,
 }
 
 /// A stream's decoded content and the strictness its encodings keep, which
@@ -179,6 +182,21 @@ impl SettledStreams {
     /// Whether Max calls keep a record.
     pub(crate) fn keeps_max_streams(&self) -> bool {
         self.records_max
+    }
+
+    /// Note the instant after which no Default re-plan (M16) of the running
+    /// Max file starts.
+    pub(crate) fn set_default_replans_end(&self, end: std::time::Instant) {
+        if let Ok(mut replans_end) = self.default_replans_end.lock() {
+            *replans_end = Some(end);
+        }
+    }
+
+    /// Whether that instant has passed.
+    pub(crate) fn default_replans_ended(&self) -> bool {
+        self.default_replans_end
+            .lock()
+            .is_ok_and(|end| end.is_some_and(|end| std::time::Instant::now() >= end))
     }
 
     /// From now on, Max calls copy what earlier runs recorded.
