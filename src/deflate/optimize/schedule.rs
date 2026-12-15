@@ -635,6 +635,14 @@ impl StreamDeadlines {
                     .ending_searches_at_soft_deadline()
             }
             TerminalShare::None => Deadline::with_grace(started, options.timeout, grace),
+            // The twentieth this share reserves is for linear finalization,
+            // so a search in flight ends with the primary window as well. An
+            // APNG frame keeps its stage grace, which comes out of its own
+            // lane's later frames.
+            TerminalShare::Finalization if default_floor != DefaultFloor::ApngMax => {
+                Deadline::with_grace(started, options.timeout.saturating_mul(19) / 20, grace)
+                    .ending_searches_at_soft_deadline()
+            }
             TerminalShare::Finalization => {
                 Deadline::with_grace(started, options.timeout.saturating_mul(19) / 20, grace)
             }

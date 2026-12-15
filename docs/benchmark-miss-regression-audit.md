@@ -9,7 +9,7 @@ means Columbo is larger. A guard failure means only that the build did not
 reproduce an older Columbo result; its output can still be much smaller than
 DeflOpt's, Defluff's or deft4j's.
 
-The two 14 December 2026 entries, the 13 December entry, the 12 December entry, the 5 December entry, the 2 December entry, the 24 November entry, the 23 November entry, the 20 November entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
+The 15 December 2026 entry, the two 14 December entries, the 13 December entry, the 12 December entry, the 5 December entry, the 2 December entry, the 24 November entry, the 23 November entry, the 20 November entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
 their evidence; older ones are summarized under
 [Earlier refreshes](#earlier-refreshes), and their full text is in this file's
 Git history.
@@ -37,6 +37,83 @@ Conventions:
   floors for the latest 100 unique `(format, source)` identities; a recurring
   file is deduplicated on insertion.
 - Private machine-readable states live under `work/`, which Git ignores.
+
+<a id="finalization-share-searches-15-december"></a>
+
+## Finalization-share searches at the primary deadline on 15 December 2026
+
+### Starting state
+
+After [route searches ended at the timeout](#route-searches-14-december)
+(`f987c17`, build `1a31d63c…`), large single-image PNGs still finished up to
+6 seconds past their timeouts. Their streams lie outside the 1 MiB terminal
+class, so they hold a finalization share
+([G0t](routes-and-methods.md#g0t-max-terminal-share)), which that entry left
+unchanged.
+
+### Causes
+
+A build that logs each stage ran `file08.png` at 28 seconds. It ended at 29.8
+seconds:
+
+- **The follow-up routes searched through the grace**: the floor-seeded
+  continuation and the deft4j-derived refinement were in flight at the primary
+  soft deadline (19/20 of the allowance) and searched 3.6 seconds on, to the
+  primary hard stop.
+- **Finishing work** then took 0.9 seconds.
+
+The twentieth the share reserves is for linear finalization, and the grace
+after the primary window was meant for work that completes a held result.
+
+### Accepted change
+
+A stream with a finalization share ends its primary routes' searches at the
+primary soft deadline and returns its best complete candidate; the routes'
+finishing work keeps the grace
+([Time limits](routes-and-methods.md#time-limits)). An `ApngMax` frame is
+excepted, as its stage grace comes out of its own lane's later frames, and
+cutting it cost 403 bytes on ten APNGs in the earlier entry.
+
+Ten PNGs with a finalization share, each run once by the committed build and
+the new build in turn, 10 seconds apart:
+
+| File | Allowance | Bytes before | Bytes after | Change | Elapsed before | Elapsed after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `Partnership_Card___John_Lewis_Finance.png` | 141 s | 2,676,762 | 2,676,762 | 0 | 147.1 s | 142.4 s |
+| `IMG_8555.PNG` | 68 s | 846,273 | 846,160 | −113 | 71.9 s | 68.7 s |
+| `sample-boat-400x300.png` | 40 s | 698,602 | 698,599 | −3 | 42.6 s | 39.9 s |
+| `interlaced_odd_width.png` | 37 s | 649,079 | 649,079 | 0 | 38.6 s | 38.2 s |
+| `file08.png` | 28 s | 412,341 | 412,311 | −30 | 29.8 s | 27.6 s |
+| `BNDT_on_X____stack__https___t_co_3VRfGVC7bX____X.png` | 10 s | 828,663 | 828,613 | −50 | 10.3 s | 10.4 s |
+| `grayscale_alpha_16_should_be_grayscale_alpha_16.png` | 10 s | 316,407 | 316,407 | 0 | 10.1 s | 10.1 s |
+| `rgb_16_should_be_grayscale_8.png` | 10 s | 115,063 | 115,049 | −14 | 11.1 s | 9.8 s |
+| `interlaced_0_to_1_other_filter_mode.png` | 10 s | 115,494 | 115,480 | −14 | 11.2 s | 9.9 s |
+| `Matrix.png` | 10 s | 96,734 | 96,734 | 0 | 9.6 s | 9.6 s |
+
+In all, 224 bytes smaller, 6 files smaller and none larger, and 18.8 seconds
+past the timeouts became 3.8. No file ran past its hard stop in either build,
+and none is above Default. The executable's size is unchanged.
+
+These are single runs. The BNDT PNG's 50 bytes are inside its run-to-run
+range (828,656–828,666 over twelve runs in the earlier entry). Why the other
+five files got smaller was not traced; the time a search no longer takes
+past the primary window is left to the terminal finish, which may account
+for it.
+
+### Guard
+
+The hundred-file guard fails the same 13 rows as the committed build and no
+other. Two of them moved toward their floors:
+`rgb_16_should_be_grayscale_8.png` from +26 to +12 bytes and
+`interlaced_0_to_1_other_filter_mode.png` from +23 to +9. The 68-file
+benchmark sample was not rerun, as the ten files cover the class the change
+reaches.
+
+### Not changed
+
+`Partnership_Card___John_Lewis_Finance.png`, `interlaced_odd_width.png` and
+`IMG_8555.PNG` still end 1.4, 1.2 and 0.7 seconds past their timeouts. That
+remainder was not traced.
 
 <a id="route-searches-14-december"></a>
 

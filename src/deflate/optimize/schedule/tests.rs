@@ -4,6 +4,7 @@
 use std::time::{Duration, Instant};
 
 use super::super::test_support::comparison_candidate;
+use super::super::MAX_TERMINAL_HEADER_MAX_BYTES;
 use super::*;
 use crate::deflate::stop::timeout_grace;
 
@@ -42,6 +43,37 @@ fn reserved_terminal_work_gives_the_primary_window_no_grace() {
         assert_eq!(deadlines.terminal.duration, options.timeout, "{floor:?}");
         assert_eq!(deadlines.terminal.grace, grace, "{floor:?}");
         assert!(std::ptr::eq(deadlines.terminal_work(), &deadlines.terminal));
+    }
+}
+
+#[test]
+fn a_finalization_share_ends_route_searches_with_the_primary_window() {
+    // One byte past the terminal class leaves only the finalization share.
+    let mut parsed = parsed_source();
+    parsed.consumed = MAX_TERMINAL_HEADER_MAX_BYTES + 1;
+    // The primary window has passed by the time it is read, and the grace
+    // has not.
+    let options = max_options(Duration::from_nanos(20));
+    let grace = Duration::from_secs(60);
+    for (floor, searches_end) in [
+        (DefaultFloor::Complete, true),
+        (DefaultFloor::CompleteThenBounded, true),
+        (DefaultFloor::Established, true),
+        // An APNG frame keeps its stage grace for a search in flight.
+        (DefaultFloor::ApngMax, false),
+    ] {
+        let deadlines = StreamDeadlines::new(Instant::now(), grace, &options, floor, &parsed);
+        assert_eq!(deadlines.share, TerminalShare::Finalization, "{floor:?}");
+        assert_eq!(deadlines.primary.duration, Duration::from_nanos(19));
+        assert_eq!(deadlines.primary.grace, grace, "{floor:?}");
+        assert_eq!(
+            deadlines.primary.hard_stop().reached(),
+            searches_end,
+            "{floor:?}"
+        );
+        // Finishing work and linear finalization keep the grace.
+        assert!(!deadlines.primary.finishing_stop().reached(), "{floor:?}");
+        assert!(!deadlines.terminal.hard_stop().reached(), "{floor:?}");
     }
 }
 

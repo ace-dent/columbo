@@ -1389,6 +1389,15 @@ Five rules turn the timeout into stopping points
   through the whole grace, and a rule that only started no new trial changed
   nothing
   ([route searches](benchmark-miss-regression-audit.md#route-searches-14-december)).
+- **Route searches under a finalization share.** The same rule ends the
+  primary routes' searches of a stream with a
+  [G0t](#g0t-max-terminal-share) finalization share at its primary soft
+  deadline, 19/20 of the allowance. The twentieth that share reserves is for
+  linear finalization, yet the follow-up routes of a large single-image PNG
+  searched through the grace after it and finished up to 6 seconds past the
+  timeout. An `ApngMax` frame is excepted: a search in flight keeps the
+  frame's stage grace, which comes out of its own lane's later frames
+  ([finalization-share searches](benchmark-miss-regression-audit.md#finalization-share-searches-15-december)).
 - **Linear finalization.** Cheap linear steps may start after the soft deadline,
   until the hard stop: the fixed-tree boundary slide (R1c), the finishing steps
   from the distance-alphabet ladder (R13) through the terminal token replay
@@ -1434,8 +1443,9 @@ active work hands over its best complete candidate by 199 seconds. Under a G0t
 search share in Max, primary routes stop at 125 seconds (4/5 of the allowance,
 less the grace) with no grace of their own, while terminal work keeps the full
 199 seconds. Under a finalization share,
-primary routes start until 171 seconds (19/20) and stop by 190 seconds, 9
-seconds (1/20 of 180) before the full hard stop.
+primary routes start and search until 171 seconds (19/20), and their
+finishing work stops by 190 seconds, 9 seconds (1/20 of 180) before the full
+hard stop. An `ApngMax` frame's searches may also run until 190 seconds.
 
 **Zero timeout.** A zero timeout also has zero grace, so the soft deadline and
 the hard stop both fall at the start. G0 never opens, timed work stops at its
@@ -10319,20 +10329,25 @@ routes, and the full allowance for terminal work and for the timeout report.
     3 seconds or less reaches.
 - **Finalization share:** the primary deadline ends at 19/20 of the allowance
   and keeps the call's grace, so primary work still stops 1/20 of the allowance
-  before the full hard stop. Every grace Columbo computes, a container slice's
-  included, exceeds 1/20 of the allowance, so a primary route that uses its
-  whole time ends after the full soft deadline, and only linear finalization
-  uses the last twentieth. An `Established` continuation applies this share to
-  its own allowance.
+  before the full hard stop. A primary route's search ends at that primary
+  soft deadline and returns its best complete candidate; the grace is left to
+  the route's finishing work
+  ([Time limits](#time-limits)). An `ApngMax` frame's searches keep the grace.
+  Every grace Columbo computes, a container slice's
+  included, exceeds 1/20 of the allowance, so a frame's primary route that
+  uses its whole time ends after the full soft deadline. Only linear
+  finalization uses the last twentieth. An `Established` continuation applies
+  this share to its own allowance.
 - **Example:** a standalone stream with a 10-second allowance has a grace of 2 s
   (1 s plus 10% of the timeout), so the full soft deadline falls at 10 s and the
   full hard stop at 12 s. Under the search share, primary routes may start until
   6 s (8 s less the grace) and must stop at 6 s, leaving 6–12 s to terminal
   work, whose Max-only searches start trials until 10 s. Under the
-  finalization share, primary routes may start until 9.5 s and run until 11.5 s
-  at most. A route that uses that whole time ends after the full soft deadline,
-  so no sweep method that needs G0 can start. Only linear finalization uses the
-  last 0.5 s, one twentieth of the allowance.
+  finalization share, primary routes may start and search until 9.5 s, and
+  their finishing work may run until 11.5 s at most; an `ApngMax` frame's
+  searches may run until 11.5 s too. A route that uses that whole time ends
+  after the full soft deadline, so no sweep method that needs G0 can start.
+  Only linear finalization uses the last 0.5 s, one twentieth of the allowance.
 - **The primary deadline governs:**
   - the start and stop of every primary route through M10d: the bounded phase
     and its window, the follow-up, the topology merges and their losing-topology
@@ -10369,6 +10384,11 @@ routes, and the full allowance for terminal work and for the timeout report.
   fifth of their time. On 13 December the search share's primary deadline
   moved earlier by the grace to return it
   ([terminal stage evidence](benchmark-miss-regression-audit.md#terminal-stage-13-december)).
+  On 15 December the finalization share's primary searches began to end at
+  the primary soft deadline, outside APNG frames. Unlike the rejected form
+  without grace, the routes' finishing work keeps the grace, and ten large
+  PNGs lost no bytes
+  ([finalization-share searches](benchmark-miss-regression-audit.md#finalization-share-searches-15-december)).
 
 See: [Time limits](#time-limits),
 [Floors and the Max guarantee](#floors-and-the-max-guarantee).
