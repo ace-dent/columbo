@@ -148,8 +148,35 @@ Run on the new build after the change, with scratch states and reports.
 | `medium/parachute.png` | +6 | +5 | +5 | +5 |
 | `css-ig-net/bomb.png` | +6 | +5 | +5 | +5 |
 
-Twelve fail without this change and are open. Which commit the oldest saved
-build was made from was not verified.
+Twelve fail without this change, and none is a route that stopped being
+reached. The oldest saved build is `5a888447…`, of
+[12 December](#search-trials-12-december); a failure passes when any of
+three attempts does, so a row at the edge of a window can pass one build and
+fail the next, as `motorcycle.png` does.
+
+- **Eight are the deadline-bound rows of earlier entries**, which return
+  with more time: the two `oxipng` rows of
+  [23 November](#benchmark-regressions-23-november), and `motorcycle.png`,
+  `parachute.png`, `bomb.png` and the three `sample_…-fs8.png` rows of
+  [5 December](#deadline-rows-5-december).
+- **`ctzn0g04.png` is a floor no longer offered**: its 25 bytes came from
+  the uncompressed text chunk rewrite, which `a3b670c` removed.
+- **`art.png` and `RAW1.png` are 10-second windows** that the two earlier
+  changes moved inside the allowance. Each repeats on three runs per build
+  at 10 seconds and returns at 20 and 40:
+
+| File | 10 s | 20 s | 40 s | Elapsed at 10 s, before → now |
+| --- | ---: | ---: | ---: | --- |
+| `css-ig-net/art.png` | +5 | 0 | 0 | 10.1 → 9.8 s |
+| `medium/RAW1.png` | +18 | −1 | −1 | 12.4 → 9.9 s |
+
+- **`dossier-blue-papier-fs8.png` has a floor its own build does not
+  repeat.** Every saved build gives 15,472 bytes at 10, 20 and 40 seconds,
+  including `773dd264…` (`05bf9e1`), from before the floor. The floor of
+  15,452 came from the 4 December report's build `0b23eab1…` (`611116d`);
+  rebuilt from that commit, the executable has the same hash and gives
+  15,472 at 10 seconds twice and at 20. The floor was one run's result and
+  is kept.
 
 ### Accepted loss
 
