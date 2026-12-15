@@ -110,6 +110,68 @@ median of 828,663. `animation_icos4d.ref.png`, 315 bytes larger under the
 every-mode form, gave 1,467,005–1,467,010 before and 1,467,002–1,467,006
 after in six runs each.
 
+### Guard and benchmark samples
+
+Run on the new build after the change, with scratch states and reports.
+
+- **Benchmark sample.** 68 files, each run by the previous and the new build
+  in turn, 10 seconds apart: the smallest and the largest file of each format
+  and family in the DeflOpt and deft4j benchmarks (62), and six size-spaced
+  files of the APNG benchmark. The new build is 103 bytes smaller in all
+  (70,072,514), with 5 files larger and 8 smaller, no errors, no file above
+  Default and none past its hard stop. Time past the timeouts fell from 30.0
+  to 16.7 seconds; what is left is on large single-image PNGs with a terminal
+  share, such as `Partnership_Card___John_Lewis_Finance.png` at 147 seconds
+  of 141 in both builds. The larger files are `bonemetal_224px.png` +10,
+  `findword.zip` +4, `csgoChat_128_hugs.png` +3, `Lines.playdate-pulp.zip` +1
+  and one APNG sticker +1; three of them are APNGs, which the change does not
+  reach.
+- **Defluff.** All 66 pairs complete with no miss, each byte-identical to the
+  published row.
+- **Hundred-file guard.** 13 of 100 floors fail, all 10-second Max rows on
+  single-image PNGs. Rerunning the 13 under the saved builds shows where
+  each first fails (bytes over the floor; – holds the floor):
+
+| File | Before `de21bf8` | `de21bf8` | `3f08166` | This change |
+| --- | ---: | ---: | ---: | ---: |
+| `medium/wolf.png` | – | – | – | +23 |
+| `medium/RAW1.png` | +1 | – | +19 | +18 |
+| `css-ig-net/art.png` | – | +5 | +5 | +5 |
+| `css-ig-net/motorcycle.png` | – | +4 | +4 | +4 |
+| `css-ig-net/dossier-blue-papier-fs8.png` | +26 | +20 | +20 | +20 |
+| `oxipng/rgb_16_should_be_grayscale_8.png` | +26 | +26 | +26 | +26 |
+| `PngSuite/ctzn0g04.png` | +25 | +25 | +25 | +25 |
+| `oxipng/interlaced_0_to_1_other_filter_mode.png` | +23 | +23 | +23 | +23 |
+| `css-ig-net/sample_69-fs8.png` | +13 | +12 | +12 | +12 |
+| `css-ig-net/sample_64-fs8.png` | +12 | +12 | +12 | +12 |
+| `css-ig-net/sample_55-fs8.png` | +11 | +11 | +11 | +11 |
+| `medium/parachute.png` | +6 | +5 | +5 | +5 |
+| `css-ig-net/bomb.png` | +6 | +5 | +5 | +5 |
+
+Twelve fail without this change and are open. Which commit the oldest saved
+build was made from was not verified.
+
+### Accepted loss
+
+`medium/wolf.png` at 10 seconds is 37 bytes larger than the previous build's
+result, in every one of six runs per build, and was accepted. Its early
+lineage runs one source-max search from 0.2 seconds to its stop, and that
+search gains about 40 bytes between 10 and 11 seconds of work; the previous
+build crossed that only by searching for 11.6 seconds. The finishing steps
+after the search take 11 ms, so no step that keeps the grace holds those
+bytes. A longer allowance recovers them:
+
+| Allowance | Previous build | Elapsed | New build | Elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| 10 s | 11,216 | 11.6 s | 11,253 | 9.9 s |
+| 11 s | not run | | 11,211 | 11.0 s |
+| 20 s | 11,212–11,213 | 22.4 s | 11,210 | 20.0 s |
+| 40 s | 11,211 | 43.9 s | 11,210 | 40.0 s |
+
+The 10-second row is six runs per build, the 20 and 40-second rows three,
+and the 11-second row one. Default gives 11,271 bytes. The guard floor of
+11,230 bytes is kept.
+
 <a id="m16-inside-the-allowance-14-december"></a>
 
 ## Default re-plans inside the allowance on 14 December 2026
