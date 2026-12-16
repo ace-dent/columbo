@@ -2894,7 +2894,11 @@ fn finish_terminal_searches(
     // at the floors: as for M10d, no container member or metadata stream may
     // use time reserved for later streams. All of this is linear finalization
     // until the hard stop after the endpoints are complete, so it can only
-    // make the result smaller; a tie keeps the endpoint.
+    // make the result smaller; a tie keeps the endpoint. A Max stream reserves
+    // part of its file's allowance for Default re-plans, so its own grace can
+    // reach past the file's timeout: no close starts after that, and one in
+    // flight finishes. An APNG frame's allowance is a slice of its lane's, so
+    // its closes keep to the frame's own hard stop.
     let mut distinct: Vec<Candidate> = Vec::new();
     for replaced in unstarted.into_iter().chain(swept) {
         if replaced.data != finished.data && distinct.iter().all(|kept| kept.data != replaced.data)
@@ -2903,7 +2907,7 @@ fn finish_terminal_searches(
         }
     }
     for replaced in &distinct {
-        if !terminal_work.can_finalize() {
+        if !kept_close_may_start(context.default_floor, terminal_work) {
             break;
         }
         let closed = improve_with_terminal_tree_floors(
@@ -2918,7 +2922,7 @@ fn finish_terminal_searches(
     if context.default_floor.finalizes_replaced_candidates() {
         let finalization = terminal_deadline.finalization_only();
         for replaced in distinct.into_iter().rev() {
-            if !terminal_work.can_finalize() {
+            if !kept_close_may_start(context.default_floor, terminal_work) {
                 break;
             }
             let mut replaced = finish_candidate_by(context, &finalization, replaced)?;
@@ -2928,6 +2932,16 @@ fn finish_terminal_searches(
     }
     finished.replaced_parents.clear();
     Ok(finished)
+}
+
+/// Whether the final close of another kept candidate may start: linear
+/// finalization still may and, outside an APNG frame, the file's timeout has
+/// not passed.
+fn kept_close_may_start(default_floor: DefaultFloor, terminal_work: DefaultFloorWork<'_>) -> bool {
+    terminal_work.can_finalize()
+        && (default_floor == DefaultFloor::ApngMax
+            || !crate::deflate::current_settled_streams()
+                .is_some_and(|settled| settled.default_replans_ended()))
 }
 
 /// The terminal methods, then the tree floors once more (R18), then, for

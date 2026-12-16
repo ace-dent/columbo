@@ -78,6 +78,40 @@ fn a_finalization_share_ends_route_searches_with_the_primary_window() {
 }
 
 #[test]
+fn no_kept_close_starts_after_the_file_timeout() {
+    // The stream's own deadline has passed and its grace has not, so linear
+    // finalization may still start.
+    let deadline = Deadline::with_grace(Instant::now(), Duration::ZERO, Duration::from_secs(60));
+    let work = DefaultFloorWork::Timed(&deadline);
+    let floor = DefaultFloor::CompleteThenBounded;
+    assert!(work.can_finalize());
+    assert!(kept_close_may_start(floor, work));
+
+    let settled = std::sync::Arc::new(crate::deflate::SettledStreams::default());
+    let within_as = |floor, settled: &std::sync::Arc<crate::deflate::SettledStreams>| {
+        crate::deflate::with_settled_streams(Some(std::sync::Arc::clone(settled)), || {
+            kept_close_may_start(floor, work)
+        })
+    };
+    let within = |settled| within_as(floor, settled);
+    // A file with no timeout noted, or one still ahead, starts the close.
+    assert!(within(&settled));
+    settled.set_default_replans_end(Instant::now() + Duration::from_secs(60));
+    assert!(within(&settled));
+    // Once the file's timeout has passed, none starts.
+    settled.set_default_replans_end(Instant::now());
+    assert!(!within(&settled));
+    // An APNG frame keeps to its own hard stop.
+    assert!(within_as(DefaultFloor::ApngMax, &settled));
+    // Nor once the stream's hard stop has, whatever the file's timeout.
+    let spent = Deadline::with_grace(Instant::now(), Duration::ZERO, Duration::ZERO);
+    assert!(!kept_close_may_start(
+        floor,
+        DefaultFloorWork::Timed(&spent)
+    ));
+}
+
+#[test]
 fn a_call_holding_a_file_grace_moves_by_its_own_allowance_grace() {
     let parsed = parsed_source();
     let started = Instant::now();

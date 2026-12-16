@@ -1402,7 +1402,8 @@ Five rules turn the timeout into stopping points
   until the hard stop: the fixed-tree boundary slide (R1c), the finishing steps
   from the distance-alphabet ladder (R13) through the terminal token replay
   (R17), the bounded-depth tree floor, and the closes Max still owes the
-  candidates it kept ([M14](#m14-replaced-candidate-close)). A stream whose
+  candidates it kept ([M14](#m14-replaced-candidate-close)), none of which
+  starts after the file's timeout outside an APNG frame. A stream whose
   search used its whole allowance therefore
   still gets them. Before R1c could start late, Max never slid the
   final incumbent of its largest streams, although Default slid them
@@ -11017,7 +11018,9 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
   4. Close each distinct kept candidate that step 3 could not start, as the
      oldest, and each that R1 or R1b–R11 replaced during any of these
      finishes and that is still unclosed, as linear finalization until the
-     full allowance's hard stop:
+     full allowance's hard stop. Outside an `ApngMax` frame, no close
+     starts after the file's timeout either; one in flight then finishes. The
+     order is:
      first each with the tree floors; then, in a stream that owns its time
      (`Complete`, `CompleteThenBounded`) or an `ApngMax` frame, each again,
      newest first, with the finishing steps that need no G0, R1c and R13–R17
@@ -11030,7 +11033,14 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
   as do steps 2 and 4. Step 2's closes between sweeps start under that same G0
   and run under the full allowance's hard stop. An `ApngMax` frame's full
   allowance is its slice plus its share of the file's grace, so step 4 stays
-  within the file's budget.
+  within the file's budget. A Max stream's allowance ends before its file's
+  timeout by the reserve for Default re-plans
+  ([M16](#m16-default-re-plans)), so its grace can reach past that timeout.
+  Step 4 therefore starts no close after the file's timeout. On two large PNGs
+  its closes ran up to 0.9 seconds past the timeout, and holding the starts
+  changed no byte. An `ApngMax` frame is excepted: its allowance is already
+  a slice of the file's, and the rule saved no time on ten APNGs
+  ([kept-candidate closes](benchmark-miss-regression-audit.md#kept-candidate-closes-16-december)).
 - **Why:** neither the tree floors nor R1–R18 is monotone in its starting size,
   and a deadline just before any replacement would have handed the replaced
   candidate to the floors and finish of step 2. Finishing each kept

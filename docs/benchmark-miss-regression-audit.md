@@ -9,7 +9,7 @@ means Columbo is larger. A guard failure means only that the build did not
 reproduce an older Columbo result; its output can still be much smaller than
 DeflOpt's, Defluff's or deft4j's.
 
-The 15 December 2026 entry, the two 14 December entries, the 13 December entry, the 12 December entry, the 5 December entry, the 2 December entry, the 24 November entry, the 23 November entry, the 20 November entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
+The 16 December 2026 entry, the 15 December entry, the two 14 December entries, the 13 December entry, the 12 December entry, the 5 December entry, the 2 December entry, the 24 November entry, the 23 November entry, the 20 November entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
 their evidence; older ones are summarized under
 [Earlier refreshes](#earlier-refreshes), and their full text is in this file's
 Git history.
@@ -37,6 +37,97 @@ Conventions:
   floors for the latest 100 unique `(format, source)` identities; a recurring
   file is deduplicated on insertion.
 - Private machine-readable states live under `work/`, which Git ignores.
+
+<a id="kept-candidate-closes-16-december"></a>
+
+## Kept-candidate closes at the file's timeout on 16 December 2026
+
+### Starting state
+
+After [finalization-share searches ended at the primary deadline](#finalization-share-searches-15-december)
+(`387fb4b`, build `bcc0fa7c…`), the three longest PNGs of that entry still
+ended 0.7–1.4 seconds past their timeouts.
+
+### Causes
+
+A build that logs each stage ran the three files once:
+
+| File | Timeout | Searches end | Terminal finishing | Ends |
+| --- | ---: | ---: | ---: | ---: |
+| `interlaced_odd_width.png` | 37 s | 32.4 s | 32.3–37.9 s | 38.2 s |
+| `IMG_8555.PNG` | 68 s | 61.6 s | 61.5–68.0 s | 68.7 s |
+| `Partnership_Card___John_Lewis_Finance.png` | 141 s | 126.6 s | 126.4–141.7 s | 142.4 s |
+
+- **No search runs late.** Every route search ends at the primary soft
+  deadline.
+- **The terminal finishing outruns its time.** A Max stream's allowance ends
+  before the file's timeout by the reserve for Default re-plans
+  ([M16](routes-and-methods.md#m16-default-re-plans)), and its grace reaches
+  past that timeout. On the Partnership PNG the finishing takes 15.4 seconds
+  (5.7 on the incumbent, 2.5 on its parents, 6.9 on the final closes of the
+  kept candidates, [M14](routes-and-methods.md#m14-replaced-candidate-close)
+  step 4) against 14.8 set aside: the last twentieth of the stream's window
+  plus the reserve. `interlaced_odd_width.png` started two closes of about
+  0.4 seconds after its timeout.
+- **A Default re-plan follows.** On two files it is the pass that collects
+  the Default fixed points computed beside Max, which runs whatever the
+  clock: 0.3 and 0.7 seconds. On `IMG_8555.PNG` it is the stream's own
+  re-plan, started 0.04 seconds before the timeout.
+
+### Rejected: the collecting pass inside the timeout
+
+Starting the collecting pass only before the file's timeout cut 1.7 seconds
+on 29 rows (7.2 to 5.5 past the timeouts) for 351 bytes. `IMG_8555.PNG`, six
+runs per build in turn:
+
+| Build | Bytes | Elapsed |
+| --- | --- | --- |
+| Committed | 845,781–845,783 in 2 runs, 846,155–846,160 in 4 | 69.1–69.2 s on the smaller runs, 68.7 s on the others |
+| Collecting pass held | 846,155–846,161 in all 6 | 68.1–68.8 s |
+
+The pass puts finished work in place, about 375 bytes on this file when it
+lands late and 15 on the Partnership PNG, for under a second. It stays as it
+is.
+
+### Accepted change
+
+Outside an APNG frame, M14 starts no final close of a kept candidate after
+the file's timeout; a close in flight finishes
+([M14](routes-and-methods.md#m14-replaced-candidate-close)). Five large PNGs,
+two runs per build in turn, 10 seconds apart after a 15-minute cool-down:
+
+| File | Timeout | Elapsed before | Elapsed after | Bytes |
+| --- | ---: | ---: | ---: | --- |
+| `interlaced_odd_width.png` | 37 s | 38.5–38.6 s | 37.7–37.9 s | Identical |
+| `Partnership_Card___John_Lewis_Finance.png` | 141 s | 142.5–144.0 s | 142.6–143.4 s | Identical |
+| `IMG_8555.PNG` | 68 s | 69.3–70.3 s | 69.1–69.2 s | 845,781 twice before; 845,795 and 845,781 after |
+| `file08.png` | 28 s | 27.7 s | 27.7 s | Identical |
+| `sample-boat-400x300.png` | 40 s | 39.9–40.0 s | 39.9–40.5 s | Identical |
+
+The gain is about 0.7 seconds on one file, and no row lost a byte to it. The
+executable's size is unchanged.
+
+A form that also ends a close in flight at the timeout saved about 1.1
+seconds on `interlaced_odd_width.png` and 0.6–2.1 on the Partnership PNG with
+the same bytes on four files, and gave `IMG_8555.PNG` 845,793 and 846,162. It
+was not applied: it stops running work, and that last result was not
+repeated to tell it from the file's own two values.
+
+### Guard and APNGs
+
+The hundred-file guard, run on the in-flight form, fails the same 13 rows by
+the same bytes as the committed build and no other.
+
+A build with the rule in every stream, APNG frames included, ran ten APNGs
+once beside the committed build: 35 bytes larger in all (3 larger, 3 smaller,
+the largest `2885870_412485_….png` at +41, inside the 286,375–286,490 that
+file gives the committed builds), and 4.8 seconds past the timeouts in both.
+With no time to gain there, APNG frames keep their closes as they were.
+
+### Not changed
+
+What is left past the timeout on these files, 0.4–0.9 seconds, is a close in
+flight and the collecting pass.
 
 <a id="finalization-share-searches-15-december"></a>
 

@@ -184,8 +184,9 @@ impl SettledStreams {
         self.records_max
     }
 
-    /// Note the instant after which no Default re-plan (M16) of the running
-    /// Max file starts.
+    /// Note the running Max file's timeout, the instant after which no
+    /// Default re-plan (M16) and no final close of a kept candidate (M14)
+    /// starts.
     pub(crate) fn set_default_replans_end(&self, end: std::time::Instant) {
         if let Ok(mut replans_end) = self.default_replans_end.lock() {
             *replans_end = Some(end);
