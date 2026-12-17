@@ -115,8 +115,9 @@ repeated to tell it from the file's own two values.
 
 ### Guard and APNGs
 
-The hundred-file guard, run on the in-flight form, fails the same 13 rows by
-the same bytes as the committed build and no other.
+The hundred-file guard on the accepted build (`ac678ab`) fails the same 13
+rows by the same bytes as the build before it and no other, as it did on the
+in-flight form.
 
 A build with the rule in every stream, APNG frames included, ran ten APNGs
 once beside the committed build: 35 bytes larger in all (3 larger, 3 smaller,
