@@ -160,7 +160,7 @@ fn optimize_max_run_after_default(
         replans_end: started + options.timeout,
     };
     if let Some(settled) = crate::deflate::current_settled_streams() {
-        settled.set_default_replans_end(window.replans_end);
+        settled.set_default_replans_end(window.replans_end, reserve);
     }
     if beside {
         optimize_max_run_beside_default_rerun(input, detected, options, window, default_first)

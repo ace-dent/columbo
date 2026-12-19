@@ -63,8 +63,9 @@ pub(crate) struct SettledStreams {
     /// their streams.
     final_streams: Mutex<Vec<FinalStream>>,
     /// The running Max file's timeout, after which no Default re-plan (M16)
-    /// starts.
-    default_replans_end: Mutex<Option<std::time::Instant>>,
+    /// starts, and the instant half of M16's reserve before it, which leaves
+    /// the Default passes over Max's result one Default pass's time.
+    default_replans_end: Mutex<Option<(std::time::Instant, std::time::Instant)>>,
 }
 
 /// A stream's decoded content and the strictness its encodings keep, which
@@ -186,10 +187,10 @@ impl SettledStreams {
 
     /// Note the running Max file's timeout, the instant after which no
     /// Default re-plan (M16) and no final close of a kept candidate (M14)
-    /// starts.
-    pub(crate) fn set_default_replans_end(&self, end: std::time::Instant) {
+    /// starts, with M16's `reserve` before it.
+    pub(crate) fn set_default_replans_end(&self, end: std::time::Instant, reserve: Duration) {
         if let Ok(mut replans_end) = self.default_replans_end.lock() {
-            *replans_end = Some(end);
+            *replans_end = Some((end, end.checked_sub(reserve / 2).unwrap_or(end)));
         }
     }
 
@@ -197,7 +198,15 @@ impl SettledStreams {
     pub(crate) fn default_replans_ended(&self) -> bool {
         self.default_replans_end
             .lock()
-            .is_ok_and(|end| end.is_some_and(|end| std::time::Instant::now() >= end))
+            .is_ok_and(|end| end.is_some_and(|(end, _)| std::time::Instant::now() >= end))
+    }
+
+    /// Whether a Default re-plan of a runner-up (M16) may start: while more
+    /// than half of the reserve is left before the file's timeout.
+    pub(crate) fn runner_up_replans_open(&self) -> bool {
+        self.default_replans_end
+            .lock()
+            .is_ok_and(|end| end.is_some_and(|(_, end)| std::time::Instant::now() < end))
     }
 
     /// From now on, Max calls copy what earlier runs recorded.

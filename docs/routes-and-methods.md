@@ -10093,7 +10093,7 @@ terminal methods and S for the source-max state order
 | M13 | Rewritten-seed refinement | Max, every policy | After M12, before M2 late | [M13](#m13-rewritten-seed-refinement); [method](#floor-seeded-and-rewritten-seed-refinement-m7-m7a-m13) |
 | M14 | Replaced-candidate close | Max, every policy | Terminal stage, after the incumbent's R1–R18 finish | [M14](#m14-replaced-candidate-close) |
 | M15 | Repeated passes | Max, the whole file | After a pass that changed the file, while time remains | [M15](#m15-repeated-passes) |
-| M16 | Default re-plans | Max, `Complete` and `CompleteThenBounded` streams; the whole file | Default's run first, which sets the reserve; after Max's selection; after a pass M15 could not follow; beside the run for a file of one stream or image; no run starts after the timeout | [M16](#m16-default-re-plans) |
+| M16 | Default re-plans | Max, `Complete` and `CompleteThenBounded` streams; the whole file | Default's run first, which sets the reserve; after Max's selection; after a pass M15 could not follow; beside the run for a file of one stream or image; no run starts after the timeout, and no runner-up re-plan with half of the reserve or less left | [M16](#m16-default-re-plans) |
 | R1 | Original-match restoration | Both modes | First in every sweep | [Original-match restoration (R1)](#original-match-restoration-r1) |
 | R1b | Strict distance completion | Both modes; strict only | After R1 | [Strict distance completion (R1b)](#strict-distance-completion-r1b) |
 | R1c | Fixed-tree boundary slide | Both modes | After R5 (Default; R1b under `ApngDefault`) or R22 (Max); again after each R13–R17 win | [Fixed-tree boundary slide (R1c)](#fixed-tree-boundary-slide-r1c) |
@@ -11027,6 +11027,12 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
      followed by the tree floors (R18), under a deadline that lets no route
      start. A strictly smaller result replaces the endpoint; a tie keeps the
      endpoint.
+
+  A stream with a Default re-plan (`Complete`, `CompleteThenBounded`; a
+  standalone stream or a single PNG image) keeps the four smallest distinct
+  endpoints that lose in steps 3 and 4, bytes only, with the loser between
+  the candidate's stage and the source topology's. They are the runners-up
+  that [M16](#m16-default-re-plans) re-plans.
 - **Timing:** step 3 starts each candidate under the G0 of the deadline that
   governs terminal work: the full allowance with a G0t share, the primary
   deadline without one. The work inside a started step uses the full allowance,
@@ -11245,7 +11251,20 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
     usually comes from the early lineage, so the main lineage's candidate is
     often Default's result: re-planning it as well repeated the fixed point's
     work for 5–6 seconds.
-  - The smallest of Max's candidate and the two is kept.
+  - *Runner-up re-plans.* The re-plan is not monotone in its starting size,
+    like the finishing steps ([M14](#m14-replaced-candidate-close)): a
+    candidate a few bytes larger can end well below the winner's re-plan. So
+    after the winner, Default re-plans the terminal stage's runners-up the
+    same way, smallest first: the four smallest distinct endpoints that lost
+    to Max's candidate, each only when it is strictly smaller than Default's
+    result. On `file06.png` at 25 seconds the 285,106-byte winner is a Default
+    fixed point, while runners-up a few bytes above it re-plan to 285,015 and
+    284,951 bytes. A runner-up re-plan starts only while more than half of
+    the reserve is left before the file's timeout: that half is one Default
+    pass's time, kept for the file passes over Max's result. Without it, on
+    `Nutcracker.png` at 10 seconds two runner-up re-plans took the 340 ms in
+    which a file pass saves 2 bytes.
+  - The smallest of Max's candidate and these is kept.
 - **Effect on the file:** while each makes the file strictly smaller, Default
   passes run over Max's output, each with the full allowance as a Default run
   would have. They reach APNG frames and archive members, which have no stream
@@ -11297,12 +11316,15 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
   run and the reserve. On 19 deadline-bound files that was 3–36% of a
   10-second allowance and 3–6% of longer ones. Past the timeout remains at
   most the Default run in flight. It does not grow with the allowance.
+  The runner-up re-plans spend at most the first half of the reserve, which on
+  a PNG otherwise goes to the image's reclaim pass.
   For a file of one stream or image, the fixed point runs during Max,
   on a core Max leaves idle. The
   streams' fixed points beside the search cost their own Default runs on a
   core Max leaves idle: 1.3% more CPU on 120 DeflOpt rows, and 15% on large
   single images, where they rarely win, for 0.8–1.7% more wall time.
-- **Reports:** the stream steps `Default re-plan` and `Default fixed point`,
+- **Reports:** the stream steps `Default re-plan`, once for the winner and
+  once for each runner-up re-planned, and `Default fixed point`,
   or `Default fixed point skipped · runs beside Max, compared last`; each file
   pass prints `Pass     N · Default · bytes` and then reports like a Default
   run, and a stream a kept fixed point replaces reports `Default fixed point`.
@@ -11403,6 +11425,21 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
   2 smaller, and the time past the timeouts fell from 26.7 to 9.5 seconds;
   no file passed its hard stop where 4 had
   ([audit](benchmark-miss-regression-audit.md#m16-inside-the-allowance-14-december)).
+
+  **Runner-up re-plans,** measured on 19 December 2026 against `4089453`,
+  distribution builds alternating per file, 10 seconds apart
+  ([audit](benchmark-miss-regression-audit.md#runner-up-re-plans-19-december)):
+
+  | Rows | Bytes | Bits | Smaller / larger | Wall | Past the timeouts |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | 30 deadline-bound timed deft4j rows: 25 PNGs, 5 GZIP files | −171 | −1,359 | 4 / 2 | +0.7% | 0.38 → 0.53 s |
+
+  `file06.png` is 155 bytes smaller, `file10.png` 12, `Pay_a_customs_charge…png`
+  8 and `sucre-d-orge-fs8.png` 1. The two larger rows are not the rule's:
+  `ask_02.png` (+4) gives the earlier build 36,096 and 36,108 bytes and this
+  one 36,100 in every run, and `dance.png` (+1) is an APNG, whose frames have
+  no stream re-plan. The five GZIP files and 19 PNGs are identical. The
+  executable's size is unchanged.
 
 #### S0: source-max state order
 

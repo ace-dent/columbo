@@ -917,6 +917,7 @@ fn improve_with_default_replans(
     let DefaultStart {
         candidate: default_result,
         fixed_point,
+        alternates,
     } = default_start;
     let replanned = if allowance_spent && candidate.is_strictly_smaller_than(&default_result) {
         let step = context.progress.start("Default re-plan");
@@ -926,8 +927,33 @@ fn improve_with_default_replans(
     } else {
         None
     };
+    let replan_start = (candidate.data.len(), candidate.bits);
     if let Some(replanned) = replanned {
         candidate.replace_if_smaller(replanned);
+    }
+    // The re-plan is not monotone in its starting size, so the closed
+    // endpoints that lost to the candidate are re-planned as well, smallest
+    // first. Each starts only while more than half of M16's reserve is left,
+    // which keeps one Default pass's time for the passes over Max's result.
+    if allowance_spent {
+        for alternate in &alternates {
+            if !crate::deflate::current_settled_streams()
+                .is_some_and(|settled| settled.runner_up_replans_open())
+            {
+                break;
+            }
+            if (alternate.data.len(), alternate.bits) == replan_start
+                || !alternate.is_strictly_smaller_than(&default_result)
+            {
+                continue;
+            }
+            let step = context.progress.start("Default re-plan");
+            let replanned = repeat_default_runs(context, alternate, grace, "Default re-plan")?;
+            step.finish(context.report_optional(replanned.as_ref()));
+            if let Some(replanned) = replanned {
+                candidate.replace_if_smaller(replanned);
+            }
+        }
     }
     let fixed = match fixed_point {
         // Max installs the file's record for every call, so it is there.
@@ -1028,6 +1054,8 @@ struct DefaultStart {
     /// The fixed point running beside Max's search: its stream's bytes and
     /// meaningful bits, when it is strictly smaller than its start.
     fixed_point: Option<FixedPointRun>,
+    /// Closed endpoints of the terminal stage that lost to Max's candidate.
+    alternates: Vec<Candidate>,
 }
 
 /// Start the Default fixed point (M16) on its own thread, while Max searches,
@@ -1188,10 +1216,14 @@ fn select_candidate(
         run_deferred_source_max_split(context, deadlines, &parent, &mut candidate)?;
     }
     let source_topology = build_default_source_topology(context, &eligibility, &candidate)?;
-    let mut candidate = finish_terminal_searches(context, deadlines, candidate)?;
+    // Only a stream with a Default re-plan (M16) keeps the stage's losers.
+    let mut alternates = note_default.then(Vec::new);
+    let mut candidate =
+        finish_terminal_searches(context, deadlines, candidate, alternates.as_mut())?;
     if let Some(source_topology) = source_topology {
-        let finished = finish_terminal_searches(context, deadlines, source_topology)?;
-        candidate.replace_if_smaller(finished);
+        let finished =
+            finish_terminal_searches(context, deadlines, source_topology, alternates.as_mut())?;
+        keep_smaller(&mut candidate, finished, alternates.as_mut());
     }
     let slid_default = state.default.slid.take();
     if note_default {
@@ -1227,6 +1259,7 @@ fn select_candidate(
     let default_start = default_result.map(|candidate| DefaultStart {
         candidate,
         fixed_point,
+        alternates: alternates.unwrap_or_default(),
     });
     Ok((candidate, exact, default_start))
 }
@@ -2836,6 +2869,7 @@ fn finish_terminal_searches(
     context: &RouteContext<'_>,
     deadlines: &StreamDeadlines,
     mut candidate: Candidate,
+    mut alternates: Option<&mut Vec<Candidate>>,
 ) -> Result<Candidate> {
     let RouteContext {
         source,
@@ -2877,7 +2911,7 @@ fn finish_terminal_searches(
             improve_with_terminal_tree_floors(source, options, terminal_work, progress, parent)?;
         let mut parent = finish_closed_candidate(context, deadlines, parent)?;
         swept.append(&mut parent.replaced_parents);
-        finished.replace_if_smaller(parent);
+        keep_smaller(&mut finished, parent, alternates.as_deref_mut());
     }
     // The terminal sweeps keep each candidate a method that needs a route
     // start replaced: a deadline just before that method would have handed it
@@ -2917,7 +2951,7 @@ fn finish_terminal_searches(
             progress,
             replaced.clone(),
         )?;
-        finished.replace_if_smaller(closed);
+        keep_smaller(&mut finished, closed, alternates.as_deref_mut());
     }
     if context.default_floor.finalizes_replaced_candidates() {
         let finalization = terminal_deadline.finalization_only();
@@ -2927,11 +2961,45 @@ fn finish_terminal_searches(
             }
             let mut replaced = finish_candidate_by(context, &finalization, replaced)?;
             replaced.replaced_parents.clear();
-            finished.replace_if_smaller(replaced);
+            keep_smaller(&mut finished, replaced, alternates.as_deref_mut());
         }
     }
     finished.replaced_parents.clear();
     Ok(finished)
+}
+
+/// Keep the smaller of `finished` and `contender`, and the other, bytes only,
+/// among the `alternates` the Default re-plan (M16) may start from: the four
+/// smallest distinct losers, smallest first.
+fn keep_smaller(
+    finished: &mut Candidate,
+    contender: Candidate,
+    alternates: Option<&mut Vec<Candidate>>,
+) {
+    const ALTERNATES: usize = 4;
+    let mut loser = if contender.is_strictly_smaller_than(finished) {
+        std::mem::replace(finished, contender)
+    } else {
+        contender
+    };
+    let Some(alternates) = alternates else {
+        return;
+    };
+    if loser.data == finished.data || alternates.iter().any(|kept| kept.data == loser.data) {
+        return;
+    }
+    loser.replaced_parents.clear();
+    loser.plans = Vec::new();
+    loser.block_report = None;
+    // Smallest first; a tie keeps the earlier one first.
+    let position = alternates
+        .iter()
+        .position(|kept| loser.is_strictly_smaller_than(kept))
+        .unwrap_or(alternates.len());
+    if position < ALTERNATES {
+        alternates.truncate(ALTERNATES - 1);
+        alternates.insert(position, loser);
+    }
 }
 
 /// Whether the final close of another kept candidate may start: linear

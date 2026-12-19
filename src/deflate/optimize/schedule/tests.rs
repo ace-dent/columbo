@@ -96,10 +96,10 @@ fn no_kept_close_starts_after_the_file_timeout() {
     let within = |settled| within_as(floor, settled);
     // A file with no timeout noted, or one still ahead, starts the close.
     assert!(within(&settled));
-    settled.set_default_replans_end(Instant::now() + Duration::from_secs(60));
+    settled.set_default_replans_end(Instant::now() + Duration::from_secs(60), Duration::ZERO);
     assert!(within(&settled));
     // Once the file's timeout has passed, none starts.
-    settled.set_default_replans_end(Instant::now());
+    settled.set_default_replans_end(Instant::now(), Duration::ZERO);
     assert!(!within(&settled));
     // An APNG frame keeps to its own hard stop.
     assert!(within_as(DefaultFloor::ApngMax, &settled));
@@ -441,4 +441,67 @@ fn a_fixed_point_that_ran_beside_max_replaces_a_larger_stream_in_the_last_pass()
     let settled = crate::deflate::SettledStreams::default();
     settled.keep_beside_fixed_point(beside((fixed.len(), bits)));
     assert!(!settled.finish_beside_fixed_points());
+}
+
+#[test]
+fn the_terminal_stage_keeps_its_smallest_losers_for_the_default_replan() {
+    let sizes = |alternates: &[Candidate]| -> Vec<usize> {
+        alternates.iter().map(|kept| kept.data.len()).collect()
+    };
+    let mut finished = comparison_candidate(50, 400, 0);
+    let mut alternates = Vec::new();
+    // A larger contender loses and is kept; a smaller one wins, and the
+    // candidate it replaces is kept instead.
+    keep_smaller(
+        &mut finished,
+        comparison_candidate(60, 480, 1),
+        Some(&mut alternates),
+    );
+    keep_smaller(
+        &mut finished,
+        comparison_candidate(40, 320, 2),
+        Some(&mut alternates),
+    );
+    assert_eq!(finished.data.len(), 40);
+    assert_eq!(sizes(&alternates), [50, 60]);
+    // The same bytes again, as the candidate or as a kept loser, add nothing.
+    keep_smaller(
+        &mut finished,
+        comparison_candidate(40, 320, 2),
+        Some(&mut alternates),
+    );
+    keep_smaller(
+        &mut finished,
+        comparison_candidate(60, 480, 1),
+        Some(&mut alternates),
+    );
+    assert_eq!(sizes(&alternates), [50, 60]);
+    // Only the four smallest stay, smallest first.
+    for (bytes, marker) in [(70, 3), (45, 4), (55, 5)] {
+        keep_smaller(
+            &mut finished,
+            comparison_candidate(bytes, 8 * bytes as u64, marker),
+            Some(&mut alternates),
+        );
+    }
+    assert_eq!(finished.data.len(), 40);
+    assert_eq!(sizes(&alternates), [45, 50, 55, 60]);
+    // A stream without the re-plan keeps only the smaller.
+    keep_smaller(&mut finished, comparison_candidate(30, 240, 6), None);
+    assert_eq!(finished.data.len(), 30);
+    assert_eq!(sizes(&alternates), [45, 50, 55, 60]);
+}
+
+#[test]
+fn runner_up_replans_leave_half_of_the_default_reserve() {
+    let settled = crate::deflate::SettledStreams::default();
+    // No Max file is running.
+    assert!(!settled.runner_up_replans_open());
+    let reserve = Duration::from_secs(60);
+    settled.set_default_replans_end(Instant::now() + reserve, reserve);
+    assert!(settled.runner_up_replans_open());
+    // With half of the reserve left, the file's Default passes keep the rest.
+    settled.set_default_replans_end(Instant::now() + reserve / 2, reserve);
+    assert!(!settled.runner_up_replans_open());
+    assert!(!settled.default_replans_ended());
 }

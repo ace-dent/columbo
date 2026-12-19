@@ -9,7 +9,7 @@ means Columbo is larger. A guard failure means only that the build did not
 reproduce an older Columbo result; its output can still be much smaller than
 DeflOpt's, Defluff's or deft4j's.
 
-The 16 December 2026 entry, the 15 December entry, the two 14 December entries, the 13 December entry, the 12 December entry, the 5 December entry, the 2 December entry, the 24 November entry, the 23 November entry, the 20 November entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
+The 19 December 2026 entry, the 16 December entry, the 15 December entry, the two 14 December entries, the 13 December entry, the 12 December entry, the 5 December entry, the 2 December entry, the 24 November entry, the 23 November entry, the 20 November entry, the 10 November entry, the 5 November entry, the 3 November entry, the 31 October entry, the 30 October entry, the two 29 October entries, the 27 October entry, the 26 October entry, the two of 25 October and the three of 24 October are the current state. Entries from 30 September keep
 their evidence; older ones are summarized under
 [Earlier refreshes](#earlier-refreshes), and their full text is in this file's
 Git history.
@@ -37,6 +37,145 @@ Conventions:
   floors for the latest 100 unique `(format, source)` identities; a recurring
   file is deduplicated on insertion.
 - Private machine-readable states live under `work/`, which Git ignores.
+
+<a id="runner-up-re-plans-19-december"></a>
+
+## Runner-up re-plans on 19 December 2026
+
+### Starting state
+
+The public benchmarks were refreshed on 18 December with the build of
+`4089453` (`ad44ed96…`), the first full run since the Max timing changes of
+12–16 December. Against the previous published build (`66f81265…`):
+
+| Benchmark | Rows | Misses | Max bytes / bits | Smaller / larger | Runtime | Past the timeouts |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Defluff | 66 | 0 | Identical | 0 / 0 | | |
+| DeflOpt, Max at Default + 5 s | 1,914 | 3 | −30 / −151 | 130 / 106 | 7,986 → 6,965 s | 783 → 14 s |
+| Timed deft4j | 1,621 | 12 | −744 / −5,855 | 184 / 99 | 12,966 → 11,628 s | 1,025 → 17 s |
+| APNG deft4j, Max | 2,431 | 0 | −8,116 / −65,061 | 1,541 / 643 | 53,915 → 49,043 s | 4,918 → 243 s |
+
+All 3,454 Default and Defluff rows are byte-identical, and no Max row ends
+above its Default row. The 15 misses are the same rows as before and are by
+design: 14 strict misses, which match or beat their references with
+`--strict 0`, and `oxipng/c2pa-signed.png`. Seven APNG Max rows
+(`4130480_447260…` to `4130540_1536756…`) ran beside other work and are 264
+bytes larger in the report than in quiet reruns.
+
+### Rows that grew
+
+The largest losses were rerun alone on a quiet host. At twice their timeouts,
+against the earlier build's published rows,
+`grayscale_alpha_8_reduce_alpha.png`, `interlaced_grayscale_16…png` and
+`interlaced_grayscale_8…png` are equal, `wolf.png`, `4.2.03.PNG` and three
+APNGs 5–198 bytes smaller, and `Pay_a_customs_charge…png`, `728880_101087…png`
+and `black817…png` 5–40 bytes larger and `2459330_229270…png` 181. At four
+times, `IMG_8555.png` is 297 bytes smaller and `2459330_229270…png` 188. These
+are searches that the earlier build ran past the timeout, and they return
+with the time.
+
+Two rows did not move with time and were run six times per build in turn:
+
+| File | Timeout | Earlier build | This build |
+| --- | ---: | --- | --- |
+| `IMG_8555.png` | 10 s | 846,115–846,116 bytes in 15.3–16.8 s | 846,273 in 11.2–12.3 s |
+| `file06.png` | 25 s | 287,602 in 27.9–28.0 s | 287,757 in 24.4–24.7 s |
+
+`IMG_8555.png` is the file of the earlier entries, which ends at one of two
+values with its timing; its smaller one came from 5–7 seconds past the
+timeout, and it is back by 40 seconds. `file06.png` stays 135 bytes larger at
+50 seconds and 136 at 100.
+
+### Causes
+
+`file06.png` by commit, one run each:
+
+| Build | 25 s | 100 s |
+| --- | ---: | ---: |
+| `2b3a97f` | 287,602 | 287,602 |
+| `de21bf8` | 287,602 | 287,677 |
+| `3f08166` (M16 inside the allowance) | 287,775 | 287,748 |
+| `4089453` | 287,757 | 287,738 |
+
+The earlier build's own result is 75 bytes worse at 100 seconds than at 25,
+so the smaller file was never a matter of time. With `--verbose`, `de21bf8`
+ends the image's stream with a Default re-plan of its 285,113-byte winner,
+past the timeout, that reaches 284,951 bytes. `3f08166` no longer starts it
+there. The current build runs it inside the timeout, but on a winner two
+finishing steps further on, 285,106 bytes, which Default leaves unchanged;
+Default run by hand on the output saves nothing either. The Default re-plan
+is not monotone in its starting size, and M16 re-planned only the winner.
+
+### Accepted change
+
+M16 also re-plans the terminal stage's runners-up: the four smallest distinct
+endpoints that lost to Max's candidate, smallest first, each only when it is
+strictly smaller than Default's result
+([M16](routes-and-methods.md#m16-default-re-plans)). On `file06.png` the
+winner's re-plan finds nothing and the runners-up reach 285,015 and 284,951
+bytes; the file ends at 287,602 bytes in 24.9 seconds.
+
+The first form started a runner-up re-plan until the file's timeout. On 91
+deadline-bound timed deft4j rows it was 232 bytes smaller than the published
+rows (15 smaller, 2 larger), and `Nutcracker.png` was 2 bytes larger in each
+of three runs per build: two runner-up re-plans took the last 340 ms before its
+10-second timeout, and the file pass that saves the 2 bytes did not start. A
+runner-up re-plan therefore starts only while more than half of M16's reserve
+is left. The reserve is twice the time of Default's own run, so the half kept
+is one Default pass's time, for the file passes over Max's result.
+
+That form against the build of `4089453`, each file by both builds in turn,
+10 seconds apart on a quiet host: 30 deadline-bound timed deft4j rows, the 12
+that differed in the first sample outside the APNG folders, `sample_64-fs8.png`
+from the guard and 17 others, 5 of them GZIP files.
+
+| | Before | After |
+| --- | ---: | ---: |
+| Bytes | | −171 |
+| Bits | | −1,359 |
+| Rows smaller / larger | | 4 / 2 |
+| Runtime | 341.9 s | 344.2 s |
+| Past the timeouts | 0.38 s | 0.53 s |
+
+`file06.png` is 155 bytes smaller, `file10.png` 12, `Pay_a_customs_charge…png`
+8 and `sucre-d-orge-fs8.png` 1; `Nutcracker.png` is equal. The two larger rows
+are not the rule's: `ask_02.png` (+4) gave the earlier build 36,096 bytes here
+and 36,108 in three runs before, and gives this one 36,100 in every run;
+`dance.png` (+1) is an APNG, whose frames have no stream re-plan. The
+executable's size is unchanged at 1,205,808 bytes.
+
+Only a stream with a re-plan keeps runners-up. The measured build collected
+them in every stream and dropped them where there is none; the final build
+gives the same bytes on six of the rows, `file06.png` and `Nutcracker.png`
+among them.
+
+### Guard
+
+The refresh recorded seven new floors and replaced the `RAW1.png` floor with
+one a byte looser, which was put back to 41,040 bytes. On the guard as it now
+stands, the build of `4089453` fails 18 of 100: the 13 rows of the
+[16 December entry](#kept-candidate-closes-16-december), `wolf.png` now 38
+bytes above a floor 15 bytes tighter, and five new floors from rows the
+earlier build ran past their timeouts,
+`grayscale_alpha_8_reduce_alpha.png` (+35), `Pay_a_customs_charge…png` (+79),
+`T_Brick_house_islands.png` (+4), `paintbrush.png` (+2) and
+`interlaced_grayscale_16…png` (+1).
+
+The final build fails 18 too. Fifteen rows are byte-identical to the earlier
+build's, and two fail by less: `dossier-blue-papier-fs8.png` is 20 bytes
+smaller, at its floor in bytes and 2 bits above it, and
+`Pay_a_customs_charge…png` 10 bytes smaller. `interlaced_grayscale_16…png`
+meets its floor, and `contrast.png` fails by 4 bytes, as it did on the
+measured build. That is the row's own spread: run alone three times per build
+in turn, both builds give 6,565 bytes, the published row's size, where the
+guard run of the earlier build had met the 6,561-byte floor.
+
+### Not changed
+
+- The rows that return with more time keep their results: the searches they
+  lost ran past the timeout.
+- `IMG_8555.png` at 10 seconds is the same 846,273 bytes with the rule.
+- The misses, which are by design.
 
 <a id="kept-candidate-closes-16-december"></a>
 
