@@ -467,8 +467,8 @@ pub(super) fn print_usage(output: &mut dyn Write, color: bool) -> io::Result<()>
         output,
         concat!(
             "      --threads <n>      use at most n cores (default: all); Default output",
-            "\n                         does not depend on it, and Max still runs some",
-            "\n                         searches side by side"
+            "\n                         does not depend on it; Max runs some searches side",
+            "\n                         by side and can use more than n"
         )
     )?;
     writeln!(output)?;
