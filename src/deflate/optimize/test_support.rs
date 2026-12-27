@@ -9,6 +9,7 @@ use super::terminal::{
     refine_with_terminal_header_search_cached, TerminalHeaderSearch, TerminalParseCache,
 };
 use super::{Candidate, StreamIdentity};
+use crate::deflate::model::Token;
 use crate::deflate::stop::{timeout_grace, Deadline, SearchStop};
 use crate::{Options, Result};
 
@@ -77,4 +78,20 @@ pub(super) fn comparison_candidate(bytes: usize, bits: u64, marker: u8) -> Candi
         max_planner_is_stable: false,
         replaced_parents: Vec::new(),
     }
+}
+
+/// A literal-only block whose 40 symbols each occur 20–22 times. Raw-count
+/// trees mix two code lengths irregularly; both smoothers equalize the counts,
+/// which makes the code-length header cheaper than the payload it costs.
+pub(super) fn near_uniform_literal_tokens() -> Vec<Token> {
+    let mut state = 0_u64;
+    let mut tokens = Vec::new();
+    for symbol in 0..40_u8 {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let count = 20 + ((state >> 33) as u32) % 3;
+        tokens.extend(std::iter::repeat(Token::Literal(symbol)).take(count as usize));
+    }
+    tokens
 }

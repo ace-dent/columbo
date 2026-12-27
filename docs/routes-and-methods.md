@@ -358,7 +358,8 @@ Routes and modes:
   ([Raw-stream route tree](#raw-stream-route-tree)).
 - **Terminal methods**: R1–R22, bounded passes applied to a complete incumbent
   after the main search. R19 and R20 are outside the finish: they run once, on
-  the candidate that every route has finished, R19 in relaxed mode only
+  the candidate that every route has finished, R19 in relaxed mode only, and
+  R14 runs once more after them
   ([Relaxed distance code (R19)](#relaxed-distance-code-r19),
   [Payload/header chain (R20)](#payloadheader-chain-r20)).
 - **Sweep**: one ordered pass of the terminal methods R1, R1b, R2–R11, R21, R22
@@ -1614,8 +1615,8 @@ can, and it may replace that result only by winning against it:
   them to a worse fixed point
   ([strict completion as a final competitor](benchmark-miss-regression-audit.md#strict-completion-as-a-final-competitor)).
   When neither applies, a bytes-only copy of the endpoint, taken before R6–R9,
-  is the final competitor: Default closes its endpoint with R19 and R20, which
-  are not monotone in their starting size, so a parent that R6–R9 or a later
+  is the final competitor: Default closes its endpoint with R19, R20 and R14,
+  which are not monotone in their starting size, so a parent that R6–R9 or a later
   Max route made smaller can close larger than Default's endpoint does
   ([Payload/header chain (R20)](#payloadheader-chain-r20)). For the same reason
   Max closes its own candidate before comparing the slid endpoint with it, and
@@ -2148,7 +2149,7 @@ The terminal methods R1–R22 close the second table in label order; the
 | [Length-symbol exchange (R11)](#header-directed-match-response-and-length-exchange-r10-r11) | Moves a used length symbol's code length to an unused length symbol, then re-spells every match as literals and proven submatches. | Max | 🟡 | **Columbo** |
 | [Sweep repetition (R12)](#sweep-repetition-r12) | Repeats the terminal sweep after a strict improvement while G0 allows, rerunning only methods whose input changed. | Max | 🟢–🟡 | **Columbo** |
 | [Distance-alphabet ladder (R13)](#distance-alphabet-ladder-r13) | Spells every match outside a kept set of distance symbols as literals; estimates up to 88 kept sets per block and prices the best two exactly. | Both | 🟡 | Inspired by **zenflate**'s runs-only guard; **Columbo** method |
-| [Smoothed-tree finish (R14)](#smoothed-tree-finish-r14) | Adopts the cheapest smoothed-family tree for each non-stored block with tokens when strictly smaller; fixed blocks may become dynamic. | Both | 🟡 | Smoothers by **Google Brotli** and **Google Zopfli**; every-block comparison as in **ECT** and **zenzop**; **Columbo** placement |
+| [Smoothed-tree finish (R14)](#smoothed-tree-finish-r14) | Adopts the cheapest smoothed-family tree for each non-stored block with tokens when strictly smaller; fixed blocks may become dynamic; runs once more as the last step. | Both | 🟡 | Smoothers by **Google Brotli** and **Google Zopfli**; every-block comparison as in **ECT** and **zenzop**; **Columbo** placement |
 | [Entropy cuts (R15)](#entropy-cuts-r15) | Cuts non-stored blocks where symbol statistics change: a linear entropy scan proposes each cut, exact pricing decides, kept halves are cut again. | Both | 🟡 | Top-down recursive splitting as in **Google Zopfli**'s block splitter; linear entropy scan and terminal placement **Columbo** |
 | [Terminal merges (R16)](#terminal-merges-r16) | Once the sweeps settle, merges neighbors that price strictly smaller as one block than as encoded; a win re-slides and re-cuts. | Both | 🟡 | **Columbo** |
 | [Terminal token replay (R17)](#terminal-token-replay-r17) | Replays the Default extended token floor on finished dynamic blocks with their final codes, so re-cut or merged blocks get token search. | Both | 🟡 | **DeflOpt**-style table replay; **Columbo** floor and placement |
@@ -2757,6 +2758,15 @@ fewer bytes, or equal bytes and fewer meaningful bits.
   extra time of two passes.
 - The compact payload-tree floor still runs its own smoothed pass and closure
   earlier, in the terminal tree floors; R14 comes in addition.
+- R14 also closes every finished candidate. R15–R17 change blocks after the
+  finish last prices R14, so 34 of 381 completed Default PNG outputs still held
+  6,113 bits of R14 savings. Run right after R17, one more R14 won 1–39 bits on
+  four files and left R18, R2, R4 or R20 less to find, and they ended 1–2 bytes
+  larger. Run last, after R20, it redirects nothing and grew no output.
+- Two more count transforms, from lastpng, were not worth adding to R14:
+  rounding counts to multiples of 2–32, and averaging runs within a tolerance
+  plus a quarter of their mean
+  ([closing pass](research/smoothed-tree-finish-validation.md#follow-up-a-closing-pass)).
 
 **Measured.** Final placement against `c28f1ad`, Default: 141 bytes on 19 of 365
 raw streams, 27,472 bytes on 262 of 1,052 PNGs, 20,301 bytes on 89 of 202 GZIP,
@@ -2765,7 +2775,10 @@ larger; CPU +0.6–2.7%. The PNG saving exceeds the probe's 17,959-byte headroom
 because R1c slides again under the new trees. A Max sample of 25 PNGs at 60
 seconds saved 4,136 bytes on 19 files; its one 1-byte loss did not reproduce
 serially. The one-pass repeat, against `a880bcf`, added 4,297 PNG, 1,120
-container and 1,034 relaxed bytes, none larger.
+container and 1,034 relaxed bytes, none larger. The closing pass, against
+`df467a5`, added 2,984 bytes on 75 of 1,052 PNGs, 759 bytes on 23 of 200
+container files and 505 bytes on 12 of 381 relaxed inputs, nothing on 365 raw
+streams, none larger, for about 0.5% more CPU.
 
 **Columbo's gates and bounds**
 
@@ -2774,6 +2787,8 @@ container and 1,034 relaxed bytes, none larger.
   Default's exact finish inside Max's mandatory floors
   ([Terminal sweep order](#terminal-sweep-order)). Under `ApngDefault`, and in
   `ApngMax`'s exact endpoint, it also runs once after a late R5 win, before R17.
+  In both modes it runs once more, with no deadline, after R20 on each finished
+  candidate ([Payload/header chain (R20)](#payloadheader-chain-r20)).
   In Max it runs only when
   nothing earlier in the sweep changed the candidate, or once no further sweep
   can start. Linear finalization: may start until the hard stop, without G0. In
@@ -2783,7 +2798,8 @@ container and 1,034 relaxed bytes, none larger.
   token.
 - **Bounds:** two families × seven depths per block; no work budget; polls the
   stop between blocks.
-- **After a win:** one more R1c, and the R13–R15 repeat above.
+- **After a win:** one more R1c, and the R13–R15 repeat above; after the closing
+  pass, only R1c.
 
 Validation: [smoothed-tree finish](research/smoothed-tree-finish-validation.md).
 Provenance: smoothers by **Google Brotli** (MIT) and **Google Zopfli**
@@ -2963,7 +2979,8 @@ finding one more R2 swap per block, pass after pass.
 3. Repeat while a round finds a plan strictly below the block's best so far.
 
 **Acceptance.** Kept only if the whole re-emitted stream is strictly smaller.
-Nothing runs after it, so it redirects no search and no output grows.
+Only the closing [R14](#smoothed-tree-finish-r14) runs after it, which keeps
+nothing larger, so it redirects no search and no output grows.
 
 **Pitfalls and lessons.**
 
@@ -9361,8 +9378,8 @@ the relaxed-mode check in step 15 do work; every other step runs only in Max.
     closes of sweep-replaced candidates. Default then finishes the D4 lineage.
 15. Max's exact policies compare Default's slid final competitor, or its
     first-route cut when smaller. Relaxed mode then runs R19 on the result, and
-    both modes the payload/header chain (R20), in Max on Default's endpoints
-    too; under `Complete` and `CompleteThenBounded`, Max then reruns Default's
+    both modes the payload/header chain (R20) and R14 once more, in Max on
+    Default's endpoints too; under `Complete` and `CompleteThenBounded`, Max then reruns Default's
     result through Default to its fixed point, beside its search when Default
     reruns the whole file beside it, and its own result too once the allowance
     is spent, starting no run after the file's timeout
@@ -9845,12 +9862,14 @@ not kept ([Shared terminal rules](#shared-terminal-rules),
 
 **After every route.** Both modes then run, once, on the candidate that every
 route and comparison selected: the relaxed distance code (R19), in relaxed mode
-only, then the payload/header chain (R20). Max also runs both on each Default
+only, then the payload/header chain (R20), then the smoothed-tree finish (R14)
+once more, with R1c after a win. Max also runs them on each Default
 endpoint it keeps, so it compares with Default's finished form. Max closes its
 own candidate before the slid Default endpoint is compared with it, then keeps
 the smallest of every form, since a larger candidate can close smaller
 ([Relaxed distance code (R19)](#relaxed-distance-code-r19),
-[Payload/header chain (R20)](#payloadheader-chain-r20)).
+[Payload/header chain (R20)](#payloadheader-chain-r20),
+[Smoothed-tree finish (R14)](#smoothed-tree-finish-r14)).
 
 **Max's mandatory Default endpoints.** Under `Complete`, `CompleteThenBounded`,
 `SharedExact` and `ApngMax`, Max builds Default's finish without a deadline but
@@ -9862,8 +9881,8 @@ splits it into two candidates, and only the first then gets the timed R6–R9:
   (stopping after a pass with no win), R16 with its R1c and R15, R17 and R18. It
   is kept as a final competitor when R1b won, or when it is strictly smaller
   than the parent before R6–R9; otherwise a bytes-only copy of the parent taken
-  before R6–R9 is, since that is then Default's endpoint. It is closed with R19
-  and R20 and compared only after Max's own terminal stage, so it never becomes
+  before R6–R9 is, since that is then Default's endpoint. It is closed with
+  R19, R20 and R14 and compared only after Max's own terminal stage, so it never becomes
   the parent of Max's terminal searches.
 - Default's first-route cut, except under `ApngMax`: D3 and the tree floors on
   the ordinary planner's candidate, then Default's closing sweep and R18 under a
@@ -10109,7 +10128,7 @@ terminal methods and S for the source-max state order
 | R11 | Length-symbol exchange | Max's own sweeps only | After R10, when R1–R10 changed nothing in the sweep | [Header-directed match response and length exchange (R10, R11)](#header-directed-match-response-and-length-exchange-r10-r11) |
 | R12 | Sweep repetition | Max | Repeats the sweep after a strict improvement while G0 allows | [Sweep repetition (R12)](#sweep-repetition-r12) |
 | R13 | Distance-alphabet ladder | Both modes | After R1c | [Distance-alphabet ladder (R13)](#distance-alphabet-ladder-r13) |
-| R14 | Smoothed-tree finish | Both modes | After R13; under `ApngDefault` also after a late R5 win | [Smoothed-tree finish (R14)](#smoothed-tree-finish-r14) |
+| R14 | Smoothed-tree finish | Both modes | After R13; under `ApngDefault` also after a late R5 win; once more after R20, on the candidate every route has finished | [Smoothed-tree finish (R14)](#smoothed-tree-finish-r14) |
 | R15 | Entropy cuts | Both modes | After R14; again after an R16 win | [Entropy cuts (R15)](#entropy-cuts-r15) |
 | R16 | Terminal merges | Both modes | Once the sweeps settle | [Terminal merges (R16)](#terminal-merges-r16) |
 | R17 | Terminal token replay | Both modes | After R16; under `ApngDefault` also after R14 following a late R5 win | [Terminal token replay (R17)](#terminal-token-replay-r17) |
@@ -11238,7 +11257,7 @@ which deadline applies. The diagrams in [Bounded max](#bounded-max) and
   can end above `Default --repeat`, which was accepted.
 - **Effect on a stream:**
   - *Default fixed point.* The smallest form of Default's own result that Max
-    keeps, from the complete and slid endpoints with and without R19 and R20,
+    keeps, from the complete and slid endpoints with and without R19, R20 and R14,
     is run by Default again, under the stream's policy and allowance, while
     each run is strictly smaller in bytes, then in meaningful bits. Max's
     forms of Default's result can be smaller than Default's own result, so

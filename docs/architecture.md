@@ -115,7 +115,8 @@ Code comments and the route documentation rely on these project terms.
   remains. R16 and R17 follow the settled sweeps, and the late tree floor (R18)
   ends the finish; Default then fits headers once more (R2–R5) if the stream
   changed after the sweep's fit. In relaxed mode the relaxed distance code (R19) then runs
-  once on the selected candidate, and in both modes the payload/header chain (R20) after it
+  once on the selected candidate, and in both modes the payload/header chain (R20) after it,
+  then the smoothed-tree finish (R14) once more
   ([terminal sweep order](routes-and-methods.md#terminal-sweep-order)).
 - **Default / Max**: the two search modes. Max (`--max`, `Options::exhaustive`)
   adds slower routes. Either mode can run the whole file again on its own

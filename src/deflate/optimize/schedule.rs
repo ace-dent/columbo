@@ -43,9 +43,10 @@ use super::{
     is_strictly_better, join_route, narrow_source_route_eligible, normalize_258_aliases,
     parallel_route_is_bounded, parse_validated_rewrite, prebuild_bounded_floor,
     prepare_compact_source_split_seed, refine_bounded_deft4j_lineage,
-    refine_with_compact_balanced_tree_floor, refine_with_compact_proven_feedback,
-    refine_with_compact_source_split_floor, refine_with_compact_source_split_floor_until,
-    refine_with_max_planner, refine_with_no_split_route, refine_with_payload_header_chain,
+    refine_with_closing_smoothed_trees, refine_with_compact_balanced_tree_floor,
+    refine_with_compact_proven_feedback, refine_with_compact_source_split_floor,
+    refine_with_compact_source_split_floor_until, refine_with_max_planner,
+    refine_with_no_split_route, refine_with_payload_header_chain,
     refine_with_relaxed_distance_codes, refine_with_terminal_source_split_floor_until,
     release_kept_validated_parse, replace_optional_if_smaller, replace_optional_keeping_parent,
     source_run_match_count_exceeds, spawn_route, BoundedFollowUpCandidates, BoundedPhaseCandidates,
@@ -538,8 +539,7 @@ fn keep_strict_floor(
     Ok((report, won))
 }
 
-/// R19, then the payload/header chain (R20), on a complete stream held as
-/// bytes.
+/// [`close_finished_candidate`] on a complete stream held as bytes.
 fn close_stream_bytes(
     data: &mut Vec<u8>,
     bits: &mut u64,
@@ -548,10 +548,8 @@ fn close_stream_bytes(
     identity: StreamIdentity,
 ) -> Result<()> {
     let candidate = Candidate::from_bytes(std::mem::take(data), *bits, "Strict floor");
-    let relaxed = refine_with_relaxed_distance_codes(&candidate, options, decoded_limit, identity)?
+    let closed = close_finished_candidate(&candidate, options, decoded_limit, identity)?
         .unwrap_or(candidate);
-    let closed = refine_with_payload_header_chain(&relaxed, options, decoded_limit, identity)?
-        .unwrap_or(relaxed);
     *bits = closed.bits;
     *data = closed.data;
     Ok(())
@@ -776,8 +774,8 @@ struct DefaultEndpoints {
     /// Default's exact endpoint (after its final R1c, R13–R18 and, for
     /// [`HeaderFit::AfterTreeFloors`], R2–R5, or with R1b; otherwise a
     /// bytes-only copy taken before R6–R9 strengthen `complete`). It is
-    /// closed with R19 and R20 as Default closes it and compared only after
-    /// Max's terminal searches, so it never becomes their parent.
+    /// closed with R19, R20 and R14 as Default closes it and compared only
+    /// after Max's terminal searches, so it never becomes their parent.
     slid: Option<Candidate>,
     /// Under `SharedExact`, a copy of the endpoint Default itself selects,
     /// which the caller receives beside Max's result.
@@ -1060,7 +1058,7 @@ struct DefaultStart {
 
 /// Start the Default fixed point (M16) on its own thread, while Max searches,
 /// from the start it would have after Max's search: the smallest of Default's
-/// endpoints `complete` and `slid` and their R19/R20 closes. The endpoints are
+/// endpoints `complete` and `slid` and their closed forms. The endpoints are
 /// final once built, and nothing Max finds later changes the fixed point.
 /// Only when Default reruns the whole file beside Max: Max then works on one
 /// stream at a time, on a few cores, and the fixed point no longer waits for
@@ -1198,8 +1196,8 @@ fn select_candidate(
     // redirect the rewritten-seed refinement. The comparison runs whatever the
     // deadline, so no shorter run finishes what it replaces, and Max keeps
     // nothing here.
-    // Default's own result has R19 and R20 applied to it, so Max keeps that
-    // form of each endpoint as a competitor too.
+    // Default's own result has R19, R20 and the closing R14 applied to it, so
+    // Max keeps that form of each endpoint as a competitor too.
     let mut closed_default = None;
     let mut default_result = None;
     if let Some(complete_default) = state.default.complete.take() {
@@ -1266,9 +1264,9 @@ fn select_candidate(
 
 /// Close Max's candidate and Default's slid endpoint each on its own, then keep
 /// the smallest of them, their closed forms and the closed complete endpoint.
-/// R19 and R20 are not monotone in their starting size, so the slid endpoint
-/// must not replace Max's candidate before that candidate is closed: a larger
-/// candidate can close smaller. Each of the two is closed once.
+/// The closing steps are not monotone in their starting size, so the slid
+/// endpoint must not replace Max's candidate before that candidate is closed: a
+/// larger candidate can close smaller. Each of the two is closed once.
 fn close_final_competitors(
     candidate: Candidate,
     slid_default: Option<Candidate>,
@@ -1292,8 +1290,9 @@ fn close_final_competitors(
     Ok(candidate)
 }
 
-/// R19, then the payload/header chain (R20), on one finished candidate:
-/// `None` when neither makes it smaller. R19 runs only in relaxed mode.
+/// R19, the payload/header chain (R20), then the closing smoothed trees (R14
+/// once more), on one finished candidate: `None` when none makes it smaller.
+/// R19 runs only in relaxed mode.
 fn close_candidate(
     context: &RouteContext<'_>,
     candidate: &Candidate,
@@ -1321,14 +1320,26 @@ fn close_candidate(
         relaxed
     };
     let step = context.progress.start("Payload/header chain");
+    let mut parse_cache = TerminalParseCache::default();
     let chained = refine_with_payload_header_chain(
         relaxed.as_ref().unwrap_or(candidate),
         context.options,
         context.source.decoded_limit,
         context.source.identity,
+        &mut parse_cache,
     )?;
     step.finish(context.report_optional(chained.as_ref()));
-    Ok(chained.or(relaxed))
+    let chained = chained.or(relaxed);
+    let step = context.progress.start("Closing smoothed trees");
+    let smoothed = refine_with_closing_smoothed_trees(
+        chained.as_ref().unwrap_or(candidate),
+        context.options,
+        context.source.decoded_limit,
+        context.source.identity,
+        &mut parse_cache,
+    )?;
+    step.finish(context.report_optional(smoothed.as_ref()));
+    Ok(smoothed.or(chained))
 }
 
 /// [`close_candidate`] without a report or a route context, for another
@@ -1344,13 +1355,23 @@ fn close_finished_candidate(
     } else {
         refine_with_relaxed_distance_codes(candidate, options, decoded_limit, identity)?
     };
+    let mut parse_cache = TerminalParseCache::default();
     let chained = refine_with_payload_header_chain(
         relaxed.as_ref().unwrap_or(candidate),
         options,
         decoded_limit,
         identity,
+        &mut parse_cache,
+    )?
+    .or(relaxed);
+    let smoothed = refine_with_closing_smoothed_trees(
+        chained.as_ref().unwrap_or(candidate),
+        options,
+        decoded_limit,
+        identity,
+        &mut parse_cache,
     )?;
-    Ok(chained.or(relaxed))
+    Ok(smoothed.or(chained))
 }
 
 /// Build Default's source topology (D4), returned only when it is already

@@ -13,8 +13,8 @@ use super::default_floor::slid_default_endpoint;
 use super::gates::compact_strict_literal_tree_eligible;
 use super::terminal::{improve_with_terminal_searches, TerminalHeaderSearch};
 use super::test_support::{
-    comparison_candidate, corpus_file, deadline_with_grace, png_raw_deflate,
-    refine_with_terminal_header_search,
+    comparison_candidate, corpus_file, deadline_with_grace, near_uniform_literal_tokens,
+    png_raw_deflate, refine_with_terminal_header_search,
 };
 use super::tree_floor::{
     refine_with_bounded_depth_tree_floor, refine_with_compact_payload_tree_floor,
@@ -265,22 +265,6 @@ fn candidate_replacement_is_byte_first_strict_and_stable_on_ties() {
     };
     assert!(comparison_candidate(1, 8, 9).is_strictly_smaller_than_source(source));
     assert!(!comparison_candidate(2, 7, 10).is_strictly_smaller_than_source(source));
-}
-
-/// A literal-only block whose 40 symbols each occur 20–22 times. Raw-count
-/// trees mix two code lengths irregularly; both smoothers equalize the counts,
-/// which makes the code-length header cheaper than the payload it costs.
-fn near_uniform_literal_tokens() -> Vec<Token> {
-    let mut state = 0_u64;
-    let mut tokens = Vec::new();
-    for symbol in 0..40_u8 {
-        state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        let count = 20 + ((state >> 33) as u32) % 3;
-        tokens.extend(std::iter::repeat(Token::Literal(symbol)).take(count as usize));
-    }
-    tokens
 }
 
 #[test]

@@ -3,10 +3,12 @@
 
 use std::time::{Duration, Instant};
 
-use super::super::test_support::comparison_candidate;
-use super::super::MAX_TERMINAL_HEADER_MAX_BYTES;
+use super::super::test_support::{comparison_candidate, near_uniform_literal_tokens};
+use super::super::{emit_plans, MAX_TERMINAL_HEADER_MAX_BYTES};
 use super::*;
-use crate::deflate::stop::timeout_grace;
+use crate::deflate::block::plan_block;
+use crate::deflate::model::{SourceBlockType, Token};
+use crate::deflate::stop::{timeout_grace, SearchStop};
 
 /// One stored byte followed by an empty final fixed block.
 const TWO_BLOCK_RAW: &[u8] = &[0x00, 0x01, 0x00, 0xfe, 0xff, b'x', 0x03, 0x00];
@@ -504,4 +506,71 @@ fn runner_up_replans_leave_half_of_the_default_reserve() {
     settled.set_default_replans_end(Instant::now() + reserve / 2, reserve);
     assert!(!settled.runner_up_replans_open());
     assert!(!settled.default_replans_ended());
+}
+
+#[test]
+fn finished_candidates_close_with_smoothed_trees() {
+    // Blocks whose smoothed trees are cheaper than their ordinary plan, as R15
+    // to R17 can leave them after the finish last prices R14.
+    let tokens = near_uniform_literal_tokens();
+    let plain: Vec<u8> = tokens
+        .iter()
+        .map(|token| match token {
+            Token::Literal(value) => *value,
+            Token::Match { .. } => unreachable!(),
+        })
+        .collect();
+    let block = ParsedBlock::from_tokens(
+        tokens.into(),
+        plain.into(),
+        Vec::new(),
+        SourceBlockType::Dynamic,
+    );
+    let ordinary = plan_block(&block, 0, &Options::default(), &mut SearchStop::never());
+    let (data, bits) = emit_plans(&[], &vec![ordinary; 9], true).unwrap();
+    let parsed = parse_stream(&data, 1 << 20).unwrap();
+    let identity = StreamIdentity {
+        decoded_size: parsed.decoded_size,
+        crc32: parsed.crc32,
+        adler32: parsed.adler32,
+    };
+    let parent = Candidate::from_bytes(data, bits, "test");
+
+    for strict in [false, true] {
+        let options = Options {
+            strict,
+            ..Options::default()
+        };
+        let chained = refine_with_payload_header_chain(
+            &parent,
+            &options,
+            1 << 20,
+            identity,
+            &mut TerminalParseCache::default(),
+        )
+        .unwrap()
+        .unwrap_or_else(|| parent.clone());
+        let closed = close_finished_candidate(&parent, &options, 1 << 20, identity)
+            .unwrap()
+            .unwrap();
+        assert!(closed.is_strictly_smaller_than(&chained), "{strict}");
+        let reparsed = parse_validated_rewrite(&closed.data, 1 << 20, identity, &[]).unwrap();
+        assert_eq!(closed.bits, reparsed.meaningful_bits);
+
+        // The strict floor closes its bytes the same way.
+        let (mut data, mut bits) = (parent.data.clone(), parent.bits);
+        close_stream_bytes(&mut data, &mut bits, &options, 1 << 20, identity).unwrap();
+        assert_eq!((data, bits), (closed.data.clone(), closed.bits));
+
+        // Smoothed trees left as they are find nothing more.
+        assert!(refine_with_closing_smoothed_trees(
+            &closed,
+            &options,
+            1 << 20,
+            identity,
+            &mut TerminalParseCache::default(),
+        )
+        .unwrap()
+        .is_none());
+    }
 }

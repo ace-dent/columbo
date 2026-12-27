@@ -474,7 +474,7 @@ pub(super) fn build_complete_default_floor(
 /// Keep Default's endpoint, bytes only, as Max's final competitor when `slid`
 /// holds none.
 ///
-/// Default closes its endpoint with R19 and R20, which are not monotone in
+/// Default closes its endpoint with R19, R20 and R14, which are not monotone in
 /// their starting size: R6–R9, or a later Max route, can make `complete`
 /// smaller and leave it closing larger than Default's endpoint. Max closes
 /// this copy as Default does and compares it last, so it does not end above

@@ -5,8 +5,8 @@
 //! (R1), the terminal methods R1b–R11, R21 and R22, the boundary slide (R1c) and
 //! the finishing steps R13–R17. Max repeats the sweep while it improves (R12).
 //! Also the final header fit (R2–R5 after R18), the relaxed distance code
-//! (R19), the payload/header chain (R20) and the parse cache that the methods
-//! share.
+//! (R19), the payload/header chain (R20), the closing smoothed trees (R14 once
+//! more) and the parse cache that the methods share.
 
 use std::time::{Duration, Instant};
 
@@ -1930,15 +1930,18 @@ pub(super) fn refine_with_relaxed_distance_codes(
 ///
 /// R2 elsewhere keeps its single round. Chained in the sweep or in a header
 /// fit, the deeper fit left R4, R5, the tree finish and the token replay
-/// less to find, and four of 365 raw streams ended up to 9 bytes larger. Last, it redirects nothing, so no output can grow. Like R19, no
-/// deadline skips it: its first round has R2's price budget, and each later
-/// round follows one that saved a bit. Max applies it to its own result and
-/// to each Default endpoint it keeps, so Max can still compare with Default.
+/// less to find, and four of 365 raw streams ended up to 9 bytes larger. Last
+/// but for the closing smoothed trees, which only shrink its result, it
+/// redirects no search. Like R19, no deadline skips it: its first round has
+/// R2's price budget, and each later round follows one that saved a bit. Max
+/// applies it to its own result and to each Default endpoint it keeps, so Max
+/// can still compare with Default.
 pub(super) fn refine_with_payload_header_chain(
     candidate: &Candidate,
     options: &Options,
     decoded_limit: u64,
     identity: StreamIdentity,
+    parse_cache: &mut TerminalParseCache,
 ) -> Result<Option<Candidate>> {
     refine_with_terminal_header_search_cached(
         TerminalHeaderSearch::PayloadChain,
@@ -1947,9 +1950,45 @@ pub(super) fn refine_with_payload_header_chain(
         decoded_limit,
         identity,
         &mut SearchStop::never(),
-        &mut TerminalParseCache::default(),
+        parse_cache,
         None,
     )
+}
+
+/// The closing smoothed trees: R14 once more, and R1c after a win, on a
+/// candidate that every route has finished, after R20. Returns the rewrite
+/// only when it is strictly smaller.
+///
+/// R15–R17 cut, merge and re-spell blocks after the finish last prices R14,
+/// and R18 prices only the bounded-depth trees of most streams. Run right
+/// after R17 instead, R14 left R18, the closing header fit and R20 less to
+/// find, and four of 432 files ended 1–2 bytes larger. Last, it redirects
+/// nothing, so no output can grow. Like R20, no deadline skips it, and Max
+/// applies it to its own result and to each Default endpoint it keeps.
+pub(super) fn refine_with_closing_smoothed_trees(
+    candidate: &Candidate,
+    options: &Options,
+    decoded_limit: u64,
+    identity: StreamIdentity,
+    parse_cache: &mut TerminalParseCache,
+) -> Result<Option<Candidate>> {
+    let mut refine = |search, candidate: &Candidate| {
+        refine_with_terminal_header_search_cached(
+            search,
+            candidate,
+            options,
+            decoded_limit,
+            identity,
+            &mut SearchStop::never(),
+            parse_cache,
+            None,
+        )
+    };
+    let Some(smoothed) = refine(TerminalHeaderSearch::SmoothedTrees, candidate)? else {
+        return Ok(None);
+    };
+    let slid = refine(TerminalHeaderSearch::BoundarySlide, &smoothed)?;
+    Ok(Some(slid.unwrap_or(smoothed)))
 }
 
 /// Whether some dynamic block may use fewer than two distance symbols, so

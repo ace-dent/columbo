@@ -173,3 +173,65 @@ one earlier one-pass run of 748,590.
 All 1,992 outputs of the one-pass arm decoded identically with Python's
 `zlib`, `gzip` and `zipfile`. All tests pass, including the private-corpus
 regressions in debug and release.
+
+## Follow-up: a closing pass
+
+Date: 27 December 2026. Baseline: `df467a5`. R14 now runs once more, with R1c
+after a win, as the last step on every finished candidate, after R20.
+
+### Origin
+
+A review of [lastpng](https://github.com/homm/lastpng) at `ada8ab9`, a PNG
+encoder, found two count transforms Columbo lacks: rounding every count to a
+multiple of 2, 4, 8, 16 or 32, and averaging runs whose counts stay within 1, 2
+or 4 plus a quarter of the running mean. Added to R14 at depths 15–9, they saved
+1,047 bytes on 45 of 365 PNGs but grew 10, for about 9% more CPU. On 381
+completed Default PNG outputs they held 2,171 bits beyond Columbo's own
+families, 0.0017% of 126.8 Mbit, so they were not added.
+
+The same probe found 6,113 bits on 34 of those outputs for the families R14
+already has: R15–R17 cut, merge and re-spell blocks after the finish last prices
+R14.
+
+### Placement
+
+| Placement, 432 files | PNG (367): smaller / larger, bytes | Containers (65): smaller / larger, bytes |
+| --- | --- | --- |
+| After R17 | 31 / 0, +607 | 9 / 4, +72 net |
+| **Last, after R20** | **23 / 0, +592** | **7 / 0, +62** |
+
+After R17, the four larger files ended 1–2 bytes above the baseline. In each,
+R14 won bits that later steps then failed to match from the new parent:
+
+| File | R14 won | Later steps | Stream |
+| --- | ---: | --- | ---: |
+| `gbcard6-deflopt.zip` | 39 bits | R4 saved 30 bits instead of 45 | +4 bits |
+| `happy.png`, two frames | 5 and 1 bits | R18 found nothing in one; R20 saved less in both | +10, +2 bits |
+| `11cd88ff…-deft4j-t25s.png` | 1 bit | R20 saved less | +4 bits |
+| `csgoChat_128_chickendance-deft4j-t28s.png` | 6 bits | R20 saved 21 bits instead of 44 | +21 bits |
+
+### Measurements
+
+| Default set | Files | Smaller / larger | Saved |
+| --- | ---: | --- | ---: |
+| PNG | 1,052 | 75 / 0 | 2,984 bytes (0.0065%) |
+| GZIP, zlib, ZIP and APNG | 200 | 23 / 0 | 759 bytes (0.0035%) |
+| Raw streams | 365 | 0 / 0 | 0 |
+| Relaxed | 381 | 12 / 0 | 505 bytes (0.0069%) |
+
+One more container has a ZIP layout that Columbo rejects. The three Partnership
+card copies hold 1,280 of the PNG bytes. CPU rose 0.5% over 27 files run
+serially, taking the minimum of three runs per arm.
+
+**Max.** On the 25-PNG sample at 10 seconds, two runs saved 678 and 674 bytes,
+677 of them on one Partnership card copy; 70 small streams changed by 4 bytes in
+all. Eight results grew by 1–22 bytes; seven, rerun three or six times per arm,
+showed no consistent loss, and the eighth grew by 1 byte in one of two runs. The
+baseline's outputs of the 25-PNG sample still held 10,793 bits of R14 savings
+over the two runs, and the new ones none.
+
+Every output decoded identically with Python's `zlib`, `gzip` and `zipfile` or
+with `unzip`, except two legacy ZIPs that neither supports, whose outputs are
+unchanged. `finished_candidates_close_with_smoothed_trees`
+(`src/deflate/optimize/schedule/tests.rs`) covers the pass in strict and
+relaxed mode.
