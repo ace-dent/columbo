@@ -119,13 +119,13 @@ Its output must match an ordinary build's byte for byte. It is slower, and is
 not for distribution.
 
 `tests/threads.rs` runs the executable without a limit and with `--threads 1`,
-`4` and `8` on a generated PNG, APNG, GZIP and ZIP, which take the image and
-member workers, and checks that the output never changes. A limit at or above
-the machine's cores runs as no limit. The Default test runs with the other
-tests. The Max test uses the longest timeout, 4,000 seconds, since a search its
-timeout cuts short may end elsewhere. It is ignored because a debug build would
-take hours: its first run alone takes over four minutes. A release build runs
-it in about 7 minutes:
+`2`, `4` and `8` on a generated PNG, APNG, GZIP and two ZIPs, one of them
+uneven, which take the image and member workers, and checks that the output
+never changes. A limit at or above the machine's cores runs as no limit. The
+Default test runs with the other tests. The Max test uses the longest timeout,
+4,000 seconds, since a search its timeout cuts short may end elsewhere. It is
+ignored because a debug build would take hours: its first run alone takes over
+four minutes. A release build runs it in about 13 minutes:
 
 ```sh
 cargo test --release --test threads -- --ignored

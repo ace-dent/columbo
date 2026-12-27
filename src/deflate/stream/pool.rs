@@ -204,13 +204,21 @@ impl Replies {
 
     /// Wait for slot `index` to settle and take its reply, if it has one.
     fn take(&self, index: usize) -> Option<Reply> {
-        let slots = lock(&self.slots);
-        let mut slots = self
-            .ready
-            .wait_while(slots, |slots| {
-                matches!(slots.get(index), Some(Slot::Pending))
-            })
-            .unwrap_or_else(PoisonError::into_inner);
+        let pending = |slots: &mut Vec<Slot>| matches!(slots.get(index), Some(Slot::Pending));
+        let mut slots = lock(&self.slots);
+        if pending(&mut slots) {
+            drop(slots);
+            let lent = workers::lend();
+            slots = lock(&self.slots);
+            slots = self
+                .ready
+                .wait_while(slots, pending)
+                .unwrap_or_else(PoisonError::into_inner);
+            // Workers settle under this lock, so wait for a core without it.
+            drop(slots);
+            drop(lent);
+            slots = lock(&self.slots);
+        }
         match std::mem::replace(slots.get_mut(index)?, Slot::Empty) {
             Slot::Planned(reply) => Some(reply),
             Slot::Pending | Slot::Empty => None,
@@ -269,7 +277,7 @@ pub(crate) fn with_pool<R>(
     let Some(shared) = stop.filter(|_| wanted && !active) else {
         return body();
     };
-    let count = workers::workers(workers::cores().min(8));
+    let count = workers::workers_beside_caller(8);
     if count == 0 {
         return body();
     }
@@ -279,7 +287,9 @@ pub(crate) fn with_pool<R>(
 /// Run `body` with `count` workers that plan the requests it makes.
 pub(super) fn run_pool<R>(shared: SharedStop<'_>, count: usize, body: impl FnOnce() -> R) -> R {
     let queues: Arc<[Queue]> = (0..count.max(1)).map(|_| Queue::default()).collect();
-    std::thread::scope(|scope| {
+    // The scope ends by waiting for the workers, on a lent core.
+    let mut lent = None;
+    let result = std::thread::scope(|scope| {
         for queue in queues.iter() {
             scope.spawn(move || work(queue, shared));
         }
@@ -298,8 +308,12 @@ pub(super) fn run_pool<R>(shared: SharedStop<'_>, count: usize, body: impl FnOnc
             });
         });
         let _detach = Detach;
-        body()
-    })
+        let result = body();
+        lent = Some(workers::lend());
+        result
+    });
+    drop(lent);
+    result
 }
 
 /// Counts a plan request out of its queue's outstanding requests when dropped.
@@ -321,11 +335,13 @@ fn work(queue: &Queue, shared: SharedStop<'_>) {
         let request = match request {
             Request::Plan(request) => request,
             Request::Batch(batch) => {
+                let _core = workers::core();
                 batch.run();
                 continue;
             }
         };
         let _finished = Finished(&queue.outstanding);
+        let _core = workers::core();
         // A dropped speculation's requests settle empty unplanned.
         if request.ticket.abandoned() {
             continue;

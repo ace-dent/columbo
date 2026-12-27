@@ -11777,7 +11777,9 @@ Parallelism comes from scoped worker threads at the fixed sites below, all
 inside one file's work; the CLI spinner is the only other thread. Each site has
 its own size bounds and joins every thread it started before the wrapper is
 rebuilt. `--threads <n>` caps the cores the planning steps count and the ZIP,
-GZIP and PNG lanes; Max's route workers are not capped.
+GZIP and PNG lanes, and a [core gate](research/parallel-default-finish.md#core-gate)
+keeps the lanes and the planning steps' workers at work within `n`; Max's route
+workers are not capped.
 
 Some work never overlaps. A standalone raw or zlib stream uses the `Complete`
 floor policy, which has no bounded phase, so it starts no worker at all. GZIP

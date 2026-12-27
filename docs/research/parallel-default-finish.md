@@ -450,6 +450,37 @@ the emit, and the bounded grouping's prices.
   would limit each other's pools, so under test the limit never applies; the
   counter's own tests check it directly.
 
+### Core gate
+
+`R_CORES` limits each pool, not their sum: every container worker's pool may
+take all the cores the counted workers leave. With `--threads 16` on a 64-core
+host, eight PNG image workers could each start eight pool workers, and an APNG
+kept about 20 cores busy
+([issue 16](https://github.com/ace-dent/columbo/issues/16)). A single stream's
+caller also worked beside a pool as large as the limit, so `--threads 1` could
+use two cores.
+
+Since 27 December 2026, a gate keeps the threads at work within `--threads`. A
+container worker holds a core while it runs, and a pool worker waits for one
+before each job and frees it after. A container worker lends its core while it
+waits for workers: for a reply, for a step's or a run's workers, and for its
+pool to end. A pool whose caller is no container worker starts one worker fewer
+than the limit.
+
+- **No deadlock.** The gate hands out the limit or a core per container worker
+  at work, whichever is more, as the two branches of a ZIP Max race may run
+  more of those than the limit. A container worker that waits has lent its
+  core, so a job can always run, and no job waits for another.
+- **Pool sizes.** A pool still starts as many workers as `R_CORES` grants, so
+  more threads than the limit may exist, waiting. The large member of an uneven
+  archive thus keeps enough workers for the cores its small siblings free.
+- **Not gated.** Max's routes, the Default rerun and fixed point beside Max
+  take no core, as `R_CORES` does not count them; their pools' jobs do. Without
+  `--threads`, or with a limit at or above the system's cores, the gate is
+  open.
+
+[Core gate results](#core-gate-results) has the measurements.
+
 ### Planning call's finish
 
 Each planning call ends by tightening every plan after the last one whose bits
@@ -1282,6 +1313,49 @@ Rejected variants, against the same build with `R_CORES` off:
   17.27 s against 16.19 s (17.52 s off).
 
 Executable size: 1,172,896 bytes, unchanged.
+
+### Core gate results
+
+27 December 2026, release builds of `8c8be6c` without and with the gate, on
+eight cores, each input alone, arms alternating, medians of five runs (three
+for the last two inputs). "Over" is the share of samples, about 1 ms apart, with
+more threads running than the limit. `3-frame APNG` is three 2536 × 180 frames
+cut from `Partnership_Card___John_Lewis_Finance.png`:
+
+| Input | Limit | Wall | Over |
+| --- | ---: | --- | --- |
+| `ks2.zip` | 4 | 0.558 → 0.561 s | 0.3 → 0.2% |
+| | 6 | 0.760 → 0.766 s | 0% |
+| | none | 0.490 → 0.494 s | |
+| 3-frame APNG | 4 | 0.868 → 0.870 s | 1.9 → 0% |
+| | 6 | 0.764 → 0.768 s | 3.5 → 0.3% |
+| | none | 0.750 → 0.752 s | |
+| `kzipmix-20200115-linux.tar.gz` | 1 | 0.989 → 1.209 s | 27.7 → 0% |
+| | 4 | 0.489 → 0.530 s | 27.5 → 0% |
+| | none | 0.448 → 0.447 s | |
+| `indycar.png` | 1 | 1.455 → 1.429 s | 0.6 → 0% |
+| | 4 | 0.633 → 0.736 s | 1.2 → 0% |
+| | none | 0.542 → 0.529 s | |
+
+- Threads starting up or reading their queue hold no core, which leaves the few
+  samples still over.
+- A single stream is slower under a limit because it used one core more than
+  the limit before.
+- Output: identical on 54 PNG, APNG, GZIP and ZIP inputs at limits of 1, 2, 3,
+  5 and 7 and without one.
+- Max at `-t 10`, `ks2.zip` and a 3-frame APNG at limits of 2 and 4, one run
+  each: the same bytes, and wall times within 0.07 s.
+- The host has eight cores, so the reported case, a limit of 16 on 64 cores,
+  was not measured.
+
+Rejected variant:
+
+- **Equal shares.** Each container worker's pools took an equal share of the
+  cores left. That kept to the limit, but `ks2.zip` took 0.51 → 0.78 s at
+  `--threads 8`: its large members' pools start while the small members are
+  still counted, and keep that size.
+
+Executable size: 1,205,808 → 1,205,824 bytes.
 
 ### Stop checks
 

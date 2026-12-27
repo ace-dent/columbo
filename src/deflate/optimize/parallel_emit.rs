@@ -20,7 +20,7 @@ use super::super::bitstream::BitWriter;
 use super::super::block::emit_block;
 use super::super::model::PlannedBlock;
 use super::super::parse::limited_runs;
-use super::super::workers::least_work;
+use super::super::workers::{core, least_work, lend};
 
 /// Plan tokens below which a run is not worth a worker: starting one costs
 /// about 24 µs of CPU, and emitting 2.5–4 ns per token, so 65,536 tokens give
@@ -76,6 +76,7 @@ fn emit_runs(
             .map(|((range, &start), &end)| {
                 let range = range.clone();
                 scope.spawn(move || {
+                    let _core = core();
                     emit_run(input, plans, range, start, end, last)
                         .ok()
                         .flatten()
@@ -87,6 +88,7 @@ fn emit_runs(
                 .ok()
                 .flatten(),
         ];
+        let _lent = lend();
         emitted.extend(
             workers
                 .into_iter()

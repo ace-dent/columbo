@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static DIRECTORY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// The limits compared with a run without one.
-const LIMITS: [&str; 3] = ["1", "4", "8"];
+const LIMITS: [&str; 4] = ["1", "2", "4", "8"];
 
 /// The longest timeout Columbo takes: far beyond what these inputs need, even
 /// on a debug build, so no Max route or slice is cut short.
@@ -86,15 +86,19 @@ fn assert_same_output_at_every_limit(name: &str, input: &[u8], mode: &[&str]) {
 
 /// The inputs, each image or member `length` bytes: a PNG, an APNG of three
 /// images, a GZIP of three members and a ZIP of eight equal members, which
-/// take the image and member workers.
+/// take the image and member workers, and a ZIP of one large member and three
+/// small ones, whose workers end early and leave their cores to its pool.
 fn inputs(length: usize) -> Vec<(&'static str, Vec<u8>)> {
     let text = |seed| sample_text(seed, length);
     let texts = |seeds: std::ops::Range<u32>| seeds.map(text).collect::<Vec<_>>();
+    let mut uneven = texts(16..19);
+    uneven.insert(1, sample_text(19, 4 * length));
     vec![
         ("image.png", png(&texts(1..2))),
         ("animation.png", png(&texts(2..5))),
         ("members.gz", gzip(&texts(5..8))),
         ("archive.zip", zip(&texts(8..16))),
+        ("uneven.zip", zip(&uneven)),
     ]
 }
 

@@ -140,7 +140,10 @@ fn parse_runs(
             .map(|range| {
                 let range = range.clone();
                 let starts = &starts;
-                scope.spawn(move || parse_run(input, decoded_limit, plans, starts, range))
+                scope.spawn(move || {
+                    let _core = workers::core();
+                    parse_run(input, decoded_limit, plans, starts, range)
+                })
             })
             .collect::<Vec<_>>();
         let mut parsed = vec![parse_run(
@@ -150,6 +153,7 @@ fn parse_runs(
             &starts,
             first.clone(),
         )];
+        let _lent = workers::lend();
         parsed.extend(
             workers
                 .into_iter()

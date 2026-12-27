@@ -1423,6 +1423,7 @@ fn speculate_blocks(
     if workers < 2 {
         return Some(Vec::new());
     }
+    let _lent = workers::lend();
     std::thread::scope(|scope| {
         for _ in 0..workers {
             let Some(shared) = stop.share() else {
@@ -1435,7 +1436,11 @@ fn speculate_blocks(
                 let whole = budget.shared(search);
                 loop {
                     let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if index >= blocks.len() || stop.reached() {
+                    if index >= blocks.len() {
+                        break;
+                    }
+                    let _core = workers::core();
+                    if stop.reached() {
                         break;
                     }
                     crate::deflate::block::clear_alignment_sensitive();
